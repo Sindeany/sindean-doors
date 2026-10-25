@@ -3,6 +3,7 @@
  * The client may collect order fields. The server owns identity, canonical
  * number, commercial status, and material state inside orders.create.
  */
+import { isSafeConfigKey, isStoredPhysicalDimension } from "@shared/factory-config";
 
 export const FACTORY_ORDER_ENTRY_PATH = "/admin/orders/new";
 
@@ -51,7 +52,8 @@ export type FactoryOrderErrorCode =
   | "total_doors"
   | "base_price"
   | "total_price"
-  | "dimension";
+  | "dimension"
+  | "config_key";
 
 export type FactoryOrderFieldError = {
   field: string;
@@ -409,7 +411,7 @@ function parseDimension(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^\d+(\.\d+)?$/.test(trimmed)) return null;
   const value = Number(trimmed);
-  if (!Number.isFinite(value) || value < 0) return null;
+  if (!isStoredPhysicalDimension(value)) return null;
   return value;
 }
 
@@ -459,6 +461,9 @@ export function validateFactoryOrderForm(
   const dimensions: Record<string, number> = {};
   for (const [key, value] of Object.entries(input.dimensions)) {
     if (!value.trim()) continue;
+    if (!isSafeConfigKey(key)) {
+      errors.push({ field: `dimensions.${key}`, code: "config_key" });
+    }
     const parsed = parseDimension(value);
     if (parsed === null) {
       errors.push({ field: `dimensions.${key}`, code: "dimension" });
@@ -467,6 +472,19 @@ export function validateFactoryOrderForm(
     dimensions[key] = parsed;
   }
 
+  for (const key of Object.keys(selections)) {
+    if (!isSafeConfigKey(key)) errors.push({ field: `selections.${key}`, code: "config_key" });
+  }
+  for (const [groupId, group] of Object.entries(subSelections)) {
+    if (!isSafeConfigKey(groupId)) {
+      errors.push({ field: `subSelections.${groupId}`, code: "config_key" });
+    }
+    for (const subId of Object.keys(group)) {
+      if (!isSafeConfigKey(subId)) {
+        errors.push({ field: `subSelections.${groupId}.${subId}`, code: "config_key" });
+      }
+    }
+  }
   if (errors.length > 0 || totalDoors === null || basePrice === null || totalPrice === null) {
     return { ok: false, errors };
   }

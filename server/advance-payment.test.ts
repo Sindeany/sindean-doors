@@ -117,7 +117,54 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
   if (table === schema.doorOrders) {
     const id = numericValues(values)[0];
     const row = state.orders.get(id);
-    return row ? [row] : [];
+    return row
+      ? [
+          {
+            ...row,
+            productId: "interior-door",
+            totalDoors: 1,
+            selections: {},
+            dimensions: {},
+            approvedBomRuleSetId: null,
+          },
+        ]
+      : [];
+  }
+  if (table === schema.bomLineages) {
+    const scope = values.find((value) => typeof value === "string");
+    if (scope != null && scope !== "factory") return [];
+    return [
+      { id: 1, lineageCode: "factory-door", scopeKind: "factory", productId: null, scopeKey: "factory" },
+    ];
+  }
+  if (table === schema.bomRuleSets) {
+    const status = values.find((value) => value === "published" || value === "draft");
+    if (status === "draft") return [];
+    return [{ id: 1, lineageId: 1, version: 1, status: "published", name: "Door materials" }];
+  }
+  if (table === schema.bomRules) {
+    return [
+      {
+        id: 1,
+        ruleSetId: 1,
+        inventoryItemId: 1,
+        sortOrder: 1,
+        enabled: true,
+        kind: "fixed_per_order",
+        quantity: 1,
+        dimensionKey: null,
+        secondaryDimensionKey: null,
+        selectionKey: null,
+        selectionValue: null,
+        appliesPer: null,
+        wasteNumerator: 0,
+        wasteDenominator: 1,
+        expectedUnit: "piece",
+      },
+    ];
+  }
+  if (table === schema.inventoryItems) {
+    return [{ id: 1, unit: "piece", currentQty: 10, reservedQty: 0 }];
   }
   if (table === schema.advancePolicies) {
     return state.policies.filter((row) => row.isCurrent === 1);
@@ -158,16 +205,20 @@ function queryFrom(table: unknown) {
   return {
     where(clause: unknown) {
       const run = async () => readRows(table, clause);
-      return {
+      const chain = {
         for(mode: string) {
           if (mode !== "update") throw new Error(`expected FOR UPDATE, got ${mode}`);
-          return { limit: async (n: number) => (await run()).slice(0, n) };
+          return chain;
+        },
+        orderBy() {
+          return chain;
         },
         limit: async (n: number) => (await run()).slice(0, n),
         then(onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
           return run().then(onFulfilled, onRejected);
         },
       };
+      return chain;
     },
   };
 }

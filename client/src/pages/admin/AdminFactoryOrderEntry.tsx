@@ -78,6 +78,7 @@ const COPY = {
     internalRef: "مرجع داخلي",
     status: "الحالة التجارية",
     another: "إنشاء طلب آخر",
+    bomReady: "القواعد المنشورة حالياً تقبل هذا الطلب. الربط يتم عند الاعتماد، وليس الآن:",
     customer_name: "اسم العميل مطلوب",
     customer_phone: "رقم الجوال مطلوب",
     customer_email: "البريد غير صالح",
@@ -85,7 +86,8 @@ const COPY = {
     total_doors: "أدخل عدداً صحيحاً أكبر من صفر",
     base_price: "أدخل السعر الأساسي كعدد صحيح بالريال",
     total_price: "أدخل الإجمالي كعدد صحيح بالريال",
-    dimension: "أدخل قياساً رقمياً",
+    dimension: "أدخل قياساً أكبر من صفر. الكسور تبقى كما هي ولا تُقرَّب.",
+    config_key: "معرف الخيار غير صالح لجدول المواد. لا تُغيَّر معرفات الكتالوج.",
   },
   en: {
     title: "New factory order",
@@ -128,6 +130,7 @@ const COPY = {
     internalRef: "Internal ref",
     status: "Commercial status",
     another: "Create another",
+    bomReady: "The rules published now can evaluate this order. Binding happens at approval, not yet:",
     customer_name: "Customer name is required",
     customer_phone: "Phone is required",
     customer_email: "Email is not valid",
@@ -135,7 +138,8 @@ const COPY = {
     total_doors: "Enter a whole number greater than zero",
     base_price: "Enter the base price as whole riyals",
     total_price: "Enter the total as whole riyals",
-    dimension: "Enter a numeric measurement",
+    dimension: "Enter a measurement greater than zero. Fractions are kept and are not rounded.",
+    config_key: "This option id is not valid for the BOM. Catalog ids are not rewritten.",
   },
   zh: {
     title: "新建工厂订单",
@@ -177,6 +181,7 @@ const COPY = {
     internalRef: "内部编号",
     status: "商务状态",
     another: "再创建一单",
+    bomReady: "当前已发布规则可以计算此订单。绑定发生在批准时，而不是现在：",
     customer_name: "客户姓名为必填",
     customer_phone: "电话为必填",
     customer_email: "邮箱无效",
@@ -184,7 +189,8 @@ const COPY = {
     total_doors: "请输入大于零的整数",
     base_price: "基础价格须为整数里亚尔",
     total_price: "合计须为整数里亚尔",
-    dimension: "请输入数字尺寸",
+    dimension: "请输入大于零的尺寸。小数会保留，不会四舍五入。",
+    config_key: "该选项标识不能用于物料表，目录标识不会被改写。",
   },
 } as const;
 
@@ -208,6 +214,8 @@ function messageFor(copy: Copy, code: FactoryOrderErrorCode): string {
       return copy.total_price;
     case "dimension":
       return copy.dimension;
+    case "config_key":
+      return copy.config_key;
   }
 }
 
@@ -262,6 +270,10 @@ export default function AdminFactoryOrderEntry() {
   const [errors, setErrors] = useState<FactoryOrderFieldError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [success, setSuccess] = useState<FactoryOrderSuccessView | null>(null);
+  const readinessQuery = trpc.bomRules.previewOrderReadiness.useQuery(
+    { orderId: success?.orderId ?? 0 },
+    { enabled: access === "allowed" && success != null, retry: false }
+  );
 
   const sections = useMemo(
     () => staffOptionSectionsFromCatalog(optionsQuery.data),
@@ -379,6 +391,16 @@ export default function AdminFactoryOrderEntry() {
             <p className="text-sm text-gray-600">
               {success.reviewLabel}. {success.approvalLabel}.
             </p>
+            {readinessQuery.data?.ready === false && (
+              <p className="text-sm text-red-700" role="alert" data-testid="factory-order-bom-readiness">
+                {readinessQuery.data.message}
+              </p>
+            )}
+            {readinessQuery.data?.ready === true && (
+              <p className="text-sm text-emerald-800" data-testid="factory-order-bom-readiness">
+                {copy.bomReady} {readinessQuery.data.lineageCode} v{readinessQuery.data.version}
+              </p>
+            )}
             <p className="text-xs text-gray-400" dir="ltr">
               {copy.internalRef} #{success.orderId}
             </p>
@@ -567,6 +589,17 @@ export default function AdminFactoryOrderEntry() {
               <p className="text-sm text-red-700" role="alert">
                 {submitError}
               </p>
+            )}
+            {errors.some((error) => error.code === "config_key") && (
+              <ul className="text-sm text-red-700" role="alert">
+                {errors
+                  .filter((error) => error.code === "config_key")
+                  .map((error) => (
+                    <li key={error.field}>
+                      {error.field}: {messageFor(copy, error.code)}
+                    </li>
+                  ))}
+              </ul>
             )}
 
             <Button type="submit" disabled={createOrder.isPending} aria-busy={createOrder.isPending}>

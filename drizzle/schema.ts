@@ -99,9 +99,21 @@ export const doorOrders = mysqlTable("door_orders", {
     () => advancePolicies.id,
     { onDelete: "restrict" }
   ),
+  /**
+   * Published BOM rule set chosen at commercial approval.
+   * Null on drafts and on approvals made before this binding existed.
+   * Snapshot generation uses this row and does not follow a later publication.
+   */
+  approvedBomRuleSetId: int("approved_bom_rule_set_id").references(() => bomRuleSets.id, {
+    onDelete: "restrict",
+  }),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-});
+}, (table) => ({
+  approvedBomRuleSetIdx: index("door_orders_approved_bom_rule_set_idx").on(
+    table.approvedBomRuleSetId
+  ),
+}));
 
 export type DoorOrder = typeof doorOrders.$inferSelect;
 export type NewDoorOrder = typeof doorOrders.$inferInsert;

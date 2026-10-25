@@ -318,6 +318,39 @@ describe("catalog configuration", () => {
     expect(result.payload.selections).toEqual({ material: "wood", frame_width: "10cm" });
   });
 
+  it("keeps a fractional centimeter and does not rewrite catalog ids", () => {
+    const fractional = validateFactoryOrderForm(
+      readyForm({
+        dimensions: { width: "90.5", door_leaf_height: "210" },
+        selections: { hinge: "hidden_hinge", Hinge: "butterfly", frame_width: "10cm" },
+        subSelections: { style: { molding_side: "one_side" } },
+      })
+    );
+    expect(fractional.ok).toBe(true);
+    if (!fractional.ok) return;
+    expect(fractional.payload.dimensions).toEqual({ width: 90.5, door_leaf_height: 210 });
+    expect(fractional.payload.selections.hinge).toBe("hidden_hinge");
+    expect(fractional.payload.selections.Hinge).toBe("butterfly");
+    expect(fractional.payload.selections.frame_width).toBe("10cm");
+    expect(fractional.payload.subSelections).toEqual({ style: { molding_side: "one_side" } });
+
+    const invalid = validateFactoryOrderForm(
+      readyForm({
+        selections: { "door-type": "wood", عرض: "oak" },
+        dimensions: { "8cm": "90", width: "0" },
+      })
+    );
+    expect(invalid.ok).toBe(false);
+    if (invalid.ok) return;
+    expect(invalid.errors.map((error) => error.field).sort()).toEqual([
+      "dimensions.8cm",
+      "dimensions.width",
+      "selections.door-type",
+      "selections.عرض",
+    ]);
+    expect(JSON.stringify(invalid.errors)).not.toContain("door_type");
+  });
+
   it("drops sub-selections when the parent choice changes", () => {
     const selected = setSingleSelection(emptyFactoryOrderForm(), materialField, "wood");
     const withSub = {

@@ -8,6 +8,7 @@ import {
   createDraftBomRuleSet,
   createNextBomRuleVersion,
   createOrderBomSnapshot,
+  previewOrderBomReadiness,
   publishBomRuleSet,
   setDraftBomRules,
   updateDraftBomRuleSet,
@@ -15,7 +16,8 @@ import {
   type BomTx,
 } from "./bom-rules.js";
 import { db } from "./db.js";
-import { requireStaffRole, router } from "./trpc.js";
+import { runRepeatableTransaction } from "./repeatable-transaction.js";
+import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
 
 const lineageCode = z.string().trim().min(1).max(64);
 const ruleName = z.string().trim().min(1).max(255);
@@ -109,12 +111,7 @@ function rethrow(error: unknown): never {
 
 async function runBom<T>(work: (tx: BomTx) => Promise<T>): Promise<T> {
   try {
-    return await db.transaction((tx) => work(tx));
-  } catch (error) {
-    if (!isDeadlockError(error)) rethrow(error);
-  }
-  try {
-    return await db.transaction((tx) => work(tx));
+    return await runRepeatableTransaction(work, isDeadlockError);
   } catch (error) {
     rethrow(error);
   }
@@ -219,6 +216,21 @@ export const bomRulesRouter = router({
    * The client may send only the order id. Quantities, configuration,
    * rule version, and the actor come from the server.
    */
+  previewOrderReadiness: requireAnyStaffRole([
+    "sales_person",
+    "sales_coordinator",
+    "admin",
+    "production_manager",
+  ])
+    .input(z.object({ orderId: z.number().int().positive() }).strict())
+    .query(async ({ input }) => {
+      try {
+        return await db.transaction((tx) => previewOrderBomReadiness(tx, input.orderId));
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
   createOrderSnapshot: productionManager
     .input(z.object({ orderId: z.number().int().positive() }).strict())
     .mutation(async ({ input, ctx }) => {

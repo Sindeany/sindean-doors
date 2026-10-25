@@ -1,15 +1,22 @@
 import { and, eq } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
+import { BomDomainError, evaluateOrderBomReadiness } from "./bom-rules.js";
 import { orderHasReservationHistory } from "./reservation.js";
 
 /**
- * Commercial transitions lock the existing order first, then append one audit row.
- * They do not lock order_number_counters or inventory. Approval, BOM snapshot,
- * reservation, and Material Release can keep that order-first lock order.
+ * Commercial transitions lock the existing order first.
+ * Approval then locks the applicable BOM lineage and published rule set before
+ * inventory rows, and only then writes the order and its audit row.
  * This module must never allocate a canonical number.
  */
-export const COMMERCIAL_LOCK_ORDER = ["door_orders.id", "audit_events.insert"] as const;
+export const COMMERCIAL_LOCK_ORDER = [
+  "door_orders.id",
+  "bom_lineages.scope_key",
+  "bom_rule_sets.id",
+  "inventory_items.id",
+  "audit_events.insert",
+] as const;
 
 export const COMMERCIAL_STATUSES = [
   "draft",
@@ -96,6 +103,54 @@ export class CommercialOrderError extends Error {
   }
 }
 
+/** Maps lock, deadlock, and immutability failures to CONFLICT. Other errors pass through. */
+export function commercialConflictFromDatabaseError(error: unknown): CommercialOrderError | null {
+  const queue: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current as {
+      errno?: unknown;
+      code?: unknown;
+      sqlState?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    const errno = typeof record.errno === "number" ? record.errno : null;
+    const code = typeof record.code === "string" ? record.code : "";
+    const sqlState = typeof record.sqlState === "string" ? record.sqlState : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (message.includes("Approved BOM rule set is immutable")) {
+      return new CommercialOrderError("CONFLICT", "نسخة قواعد المواد المعتمدة ثابتة");
+    }
+    if (
+      errno === 1062 ||
+      errno === 1205 ||
+      errno === 1213 ||
+      errno === 1451 ||
+      errno === 1452 ||
+      errno === 1644 ||
+      errno === 3819 ||
+      sqlState === "45000" ||
+      code === "ER_DUP_ENTRY" ||
+      code === "ER_LOCK_WAIT_TIMEOUT" ||
+      code === "ER_LOCK_DEADLOCK" ||
+      code === "ER_SIGNAL_EXCEPTION" ||
+      code === "ER_NO_REFERENCED_ROW_2" ||
+      code === "ER_ROW_IS_REFERENCED_2" ||
+      code === "ER_CHECK_CONSTRAINT_VIOLATED" ||
+      message.includes("Deadlock found") ||
+      message.includes("Lock wait timeout")
+    ) {
+      return new CommercialOrderError("CONFLICT", "تعارض في تحديث الطلب");
+    }
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return null;
+}
+
 export type CommercialSnapshot = {
   commercialStatus: CommercialStatus;
   materialState: MaterialState;
@@ -150,6 +205,11 @@ export async function applyCommercialCommand(
       materialState: schema.doorOrders.materialState,
       priorityAt: schema.doorOrders.priorityAt,
       reservationAdvancePolicyId: schema.doorOrders.reservationAdvancePolicyId,
+      productId: schema.doorOrders.productId,
+      totalDoors: schema.doorOrders.totalDoors,
+      selections: schema.doorOrders.selections,
+      dimensions: schema.doorOrders.dimensions,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.id, orderId))
@@ -217,13 +277,32 @@ export async function applyCommercialCommand(
     }
   }
 
+  let approvedBomRuleSetId: number | undefined;
+  if (command === "approve") {
+    try {
+      const readiness = await evaluateOrderBomReadiness(tx, {
+        productId: order.productId,
+        totalDoors: order.totalDoors,
+        selections: order.selections,
+        dimensions: order.dimensions,
+      });
+      approvedBomRuleSetId = readiness.ruleSetId;
+    } catch (error) {
+      if (error instanceof BomDomainError) {
+        throw new CommercialOrderError("CONFLICT", error.message);
+      }
+      throw error;
+    }
+  }
+
   const before: CommercialSnapshot = {
     commercialStatus: order.commercialStatus,
     materialState: order.materialState,
   };
-  const after: CommercialSnapshot = {
+  const after: CommercialSnapshot & { approvedBomRuleSetId?: number } = {
     commercialStatus: transition.to,
     materialState: nextMaterialState(command, order.materialState),
+    ...(approvedBomRuleSetId !== undefined ? { approvedBomRuleSetId } : {}),
   };
 
   await tx
@@ -231,6 +310,7 @@ export async function applyCommercialCommand(
     .set({
       commercialStatus: after.commercialStatus,
       materialState: after.materialState,
+      ...(approvedBomRuleSetId !== undefined ? { approvedBomRuleSetId } : {}),
       ...(command === "approve" ? { priorityAt: order.priorityAt ?? now } : {}),
       updatedAt: now,
     })

@@ -15,6 +15,30 @@ type OrderRow = {
   status: string;
   priorityAt: number | null;
   reservationAdvancePolicyId: number | null;
+  productId: string;
+  totalDoors: number;
+  selections: Record<string, string>;
+  dimensions: Record<string, unknown> | null;
+  approvedBomRuleSetId: number | null;
+  acceptedTotalMinor: bigint | null;
+};
+
+type BomRuleRow = {
+  id: number;
+  ruleSetId: number;
+  inventoryItemId: number;
+  sortOrder: number;
+  enabled: boolean;
+  kind: string;
+  quantity: number;
+  dimensionKey: string | null;
+  secondaryDimensionKey: string | null;
+  selectionKey: string | null;
+  selectionValue: string | null;
+  appliesPer: string | null;
+  wasteNumerator: number;
+  wasteDenominator: number;
+  expectedUnit: string;
 };
 
 const state = vi.hoisted(() => ({
@@ -26,6 +50,39 @@ const state = vi.hoisted(() => ({
   childOrderIds: [] as number[],
   childCanonicalNumbers: [] as string[],
   reservationOrderIds: [] as number[],
+  payments: [] as Array<{ id: number; doorOrderId: number; amountMinor: bigint }>,
+  lineages: [
+    {
+      id: 1,
+      lineageCode: "factory-door",
+      scopeKind: "factory",
+      productId: null,
+      scopeKey: "factory",
+    },
+  ] as Array<Record<string, unknown>>,
+  ruleSets: [
+    { id: 1, lineageId: 1, version: 1, status: "published", name: "Door materials" },
+  ] as Array<Record<string, unknown>>,
+  rules: [
+    {
+      id: 1,
+      ruleSetId: 1,
+      inventoryItemId: 1,
+      sortOrder: 1,
+      enabled: true,
+      kind: "fixed_per_order",
+      quantity: 1,
+      dimensionKey: null,
+      secondaryDimensionKey: null,
+      selectionKey: null,
+      selectionValue: null,
+      appliesPer: null,
+      wasteNumerator: 0,
+      wasteDenominator: 1,
+      expectedUnit: "piece",
+    },
+  ] as BomRuleRow[],
+  items: [{ id: 1, unit: "piece", currentQty: 80 }] as Array<Record<string, unknown>>,
 }));
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -47,6 +104,41 @@ function clauseValues(clause: unknown): unknown[] {
   return values;
 }
 
+function columnPairs(clause: unknown): Array<{ column: string; value: unknown }> {
+  const pairs: Array<{ column: string; value: unknown }> = [];
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const record = node as { queryChunks?: unknown[] };
+    if (!Array.isArray(record.queryChunks)) return;
+    let column = "";
+    let value: unknown;
+    let hasValue = false;
+    for (const chunk of record.queryChunks) {
+      if (
+        chunk &&
+        typeof chunk === "object" &&
+        "name" in chunk &&
+        "table" in chunk &&
+        typeof (chunk as { name?: unknown }).name === "string"
+      ) {
+        column = (chunk as { name: string }).name;
+      }
+      if (chunk && typeof chunk === "object" && "encoder" in chunk && "value" in chunk) {
+        value = (chunk as { value: unknown }).value;
+        hasValue = true;
+      }
+    }
+    if (column && hasValue) pairs.push({ column, value });
+    record.queryChunks.forEach(visit);
+  };
+  visit(clause);
+  return pairs;
+}
+
+function nextRowId(rows: Array<Record<string, unknown>>): number {
+  return rows.reduce((max, row) => Math.max(max, Number(row.id) || 0), 0) + 1;
+}
+
 function orderTx() {
   return {
     select() {
@@ -59,7 +151,15 @@ function orderTx() {
                 ? "audit_events"
                 : table === schema.reservationLines
                   ? "reservation_lines"
-                  : "other";
+                  : table === schema.bomLineages
+                    ? "bom_lineages"
+                    : table === schema.bomRuleSets
+                      ? "bom_rule_sets"
+                      : table === schema.bomRules
+                        ? "bom_rules"
+                        : table === schema.inventoryItems
+                          ? "inventory_items"
+                          : "other";
           state.touched.push(`select:${tableName}`);
           return {
             where(clause: unknown) {
@@ -68,18 +168,39 @@ function orderTx() {
                 if (table === schema.doorOrders) {
                   const id = values.find((value) => typeof value === "number");
                   const row = typeof id === "number" ? state.orders.get(id) : undefined;
-                  return row
-                    ? [
-                        {
-                          id: row.id,
-                          canonicalNumber: row.canonicalNumber,
-                          commercialStatus: row.commercialStatus,
-                          materialState: row.materialState,
-                          priorityAt: row.priorityAt,
-                          reservationAdvancePolicyId: row.reservationAdvancePolicyId,
-                        },
-                      ]
-                    : [];
+                  return row ? [row] : [];
+                }
+                if (table === schema.bomLineages) {
+                  const scope = values.find((value) => typeof value === "string");
+                  const id = values.find((value) => typeof value === "number");
+                  return state.lineages.filter(
+                    (row) =>
+                      (scope == null || row.scopeKey === scope) &&
+                      (typeof id !== "number" || row.id === id)
+                  );
+                }
+                if (table === schema.bomRuleSets) {
+                  const pairs = columnPairs(clause);
+                  return state.ruleSets
+                    .filter((row) =>
+                      pairs.every((pair) => {
+                        if (pair.column === "id") return row.id === pair.value;
+                        if (pair.column === "lineage_id") return row.lineageId === pair.value;
+                        if (pair.column === "rule_set_status") return row.status === pair.value;
+                        return true;
+                      })
+                    )
+                    .sort((left, right) => Number(right.version) - Number(left.version));
+                }
+                if (table === schema.bomRules) {
+                  const ruleSetId = values.find((value) => typeof value === "number");
+                  return state.rules
+                    .filter((row) => row.ruleSetId === ruleSetId)
+                    .sort((left, right) => left.sortOrder - right.sortOrder);
+                }
+                if (table === schema.inventoryItems) {
+                  const itemId = values.find((value) => typeof value === "number");
+                  return state.items.filter((row) => row.id === itemId);
                 }
                 if (table === schema.reservationLines) {
                   const orderId = values.find((value) => typeof value === "number");
@@ -105,13 +226,20 @@ function orderTx() {
                   (typeof canonical === "string" && state.childCanonicalNumbers.includes(canonical));
                 return blocked ? [{ id: 1 }] : [];
               };
-              return {
+              const node = {
                 for(mode: string) {
                   if (mode !== "update") throw new Error(`expected FOR UPDATE, got ${mode}`);
-                  return { limit: read };
+                  return node;
+                },
+                orderBy() {
+                  return node;
                 },
                 limit: read,
+                then(ok: (rows: unknown[]) => unknown, bad?: (error: unknown) => unknown) {
+                  return read().then(ok, bad);
+                },
               };
+              return node;
             },
           };
         },
@@ -122,6 +250,13 @@ function orderTx() {
         set(values: Record<string, unknown>) {
           return {
             async where(clause: unknown) {
+              if (table === schema.bomRuleSets) {
+                const id = clauseValues(clause).find((value) => typeof value === "number");
+                const row = state.ruleSets.find((entry) => entry.id === id);
+                if (!row) throw new Error("missing rule set");
+                Object.assign(row, values);
+                return;
+              }
               if (table !== schema.doorOrders) {
                 throw new Error("lifecycle updated an unexpected table");
               }
@@ -141,6 +276,10 @@ function orderTx() {
               if ("priorityAt" in values) {
                 row.priorityAt = values.priorityAt == null ? null : Number(values.priorityAt);
               }
+              if ("approvedBomRuleSetId" in values) {
+                row.approvedBomRuleSetId =
+                  values.approvedBomRuleSetId == null ? null : Number(values.approvedBomRuleSetId);
+              }
             },
           };
         },
@@ -154,6 +293,16 @@ function orderTx() {
             state.audits.push(row);
             return [{ insertId: state.audits.length }];
           }
+          if (table === schema.bomRuleSets) {
+            const id = nextRowId(state.ruleSets);
+            state.ruleSets.push({ ...row, id });
+            return [{ insertId: id }];
+          }
+          if (table === schema.bomRules) {
+            const id = nextRowId(state.rules as unknown as Array<Record<string, unknown>>);
+            state.rules.push({ ...(row as unknown as BomRuleRow), id });
+            return [{ insertId: id }];
+          }
           throw new Error("lifecycle inserted an unexpected table");
         },
       };
@@ -161,6 +310,11 @@ function orderTx() {
     delete(table: unknown) {
       return {
         async where(clause: unknown) {
+          if (table === schema.bomRules) {
+            const ruleSetId = clauseValues(clause).find((value) => typeof value === "number");
+            state.rules = state.rules.filter((row) => row.ruleSetId !== ruleSetId);
+            return;
+          }
           if (table !== schema.doorOrders) throw new Error("unexpected delete");
           const id = clauseValues(clause).find((value) => typeof value === "number");
           if (typeof id === "number") state.orders.delete(id);
@@ -256,6 +410,12 @@ function seed(partial: Partial<OrderRow> = {}) {
     status: partial.status ?? "new",
     priorityAt: partial.priorityAt ?? null,
     reservationAdvancePolicyId: partial.reservationAdvancePolicyId ?? null,
+    productId: partial.productId ?? "interior-door",
+    totalDoors: partial.totalDoors ?? 1,
+    selections: partial.selections ?? {},
+    dimensions: partial.dimensions === undefined ? {} : partial.dimensions,
+    approvedBomRuleSetId: partial.approvedBomRuleSetId ?? null,
+    acceptedTotalMinor: partial.acceptedTotalMinor ?? null,
   });
 }
 
@@ -283,6 +443,31 @@ beforeEach(() => {
   state.childOrderIds = [];
   state.childCanonicalNumbers = [];
   state.reservationOrderIds = [];
+  state.payments = [];
+  state.lineages = [
+    { id: 1, lineageCode: "factory-door", scopeKind: "factory", productId: null, scopeKey: "factory" },
+  ];
+  state.ruleSets = [{ id: 1, lineageId: 1, version: 1, status: "published", name: "Door materials" }];
+  state.rules = [
+    {
+      id: 1,
+      ruleSetId: 1,
+      inventoryItemId: 1,
+      sortOrder: 1,
+      enabled: true,
+      kind: "fixed_per_order",
+      quantity: 1,
+      dimensionKey: null,
+      secondaryDimensionKey: null,
+      selectionKey: null,
+      selectionValue: null,
+      appliesPer: null,
+      wasteNumerator: 0,
+      wasteDenominator: 1,
+      expectedUnit: "piece",
+    },
+  ];
+  state.items = [{ id: 1, unit: "piece", currentQty: 80 }];
   validateStaffSession.mockReset();
   sessions.clear();
 });
@@ -356,7 +541,18 @@ describe("commercial lifecycle authorization", () => {
       afterJson: { commercialStatus: "approved", materialState: "pending_materials" },
     });
     expect(JSON.stringify(state.audits[0])).not.toContain("999");
-    expect(state.touched.every((entry) => entry === "select:door_orders")).toBe(true);
+    expect(
+      state.touched.every((entry) =>
+        [
+          "select:door_orders",
+          "select:bom_lineages",
+          "select:bom_rule_sets",
+          "select:bom_rules",
+          "select:inventory_items",
+        ].includes(entry)
+      )
+    ).toBe(true);
+    expect(state.touched).toContain("select:bom_rule_sets");
   });
 });
 
@@ -628,5 +824,130 @@ describe("legacy status and hard delete", () => {
     seed({ commercialStatus: null });
     await expect(admin.orders.delete({ id: 7 })).resolves.toEqual({ success: true });
     expect(state.orders.has(7)).toBe(false);
+  });
+});
+
+describe("commercial approval BOM readiness", () => {
+  const admin = () => caller(staff(["admin"], 55));
+
+  async function publishSuccessor(
+    sourceRuleSetId: number,
+    rules: Array<{
+      kind: "linear_dimension" | "fixed_per_order";
+      inventoryItemId: number;
+      quantity: number;
+      dimensionKey?: string;
+      wasteNumerator?: number;
+      wasteDenominator?: number;
+    }>
+  ) {
+    const next = await admin().bomRules.createNextVersion({ ruleSetId: sourceRuleSetId });
+    await admin().bomRules.setRules({ ruleSetId: next.ruleSetId, rules });
+    await admin().bomRules.publish({ ruleSetId: next.ruleSetId });
+    return next;
+  }
+
+  it("blocks approval when the published linear rule cannot count a fractional width", async () => {
+    await publishSuccessor(1, [
+      { kind: "linear_dimension", inventoryItemId: 1, quantity: 2, dimensionKey: "width" },
+    ]);
+    seed({
+      commercialStatus: "admin_review",
+      dimensions: { width: 90.5 },
+      acceptedTotalMinor: 5000n,
+    });
+    state.payments.push({ id: 1, doorOrderId: 7, amountMinor: 1000n });
+    await expect(admin().orders.approve({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("90.5"),
+    });
+    expect(state.orders.get(7)).toMatchObject({
+      commercialStatus: "admin_review",
+      materialState: "not_started",
+      approvedBomRuleSetId: null,
+      acceptedTotalMinor: 5000n,
+      dimensions: { width: 90.5 },
+    });
+    expect(state.payments).toEqual([{ id: 1, doorOrderId: 7, amountMinor: 1000n }]);
+    expect(state.audits.some((row) => row.eventType === "order.commercial.approved")).toBe(false);
+    expect(state.items[0]?.currentQty).toBe(80);
+    await expect(admin().orders.reject({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "rejected",
+    });
+    expect(state.payments).toHaveLength(1);
+    expect(state.orders.get(7)?.dimensions).toEqual({ width: 90.5 });
+  });
+
+  it("approves an integer width against the linear rule and binds that published version", async () => {
+    const linear = await publishSuccessor(1, [
+      { kind: "linear_dimension", inventoryItemId: 1, quantity: 2, dimensionKey: "width" },
+    ]);
+    seed({ commercialStatus: "admin_review", dimensions: { width: 90 } });
+    await expect(admin().orders.approve({ orderId: 7 })).resolves.toMatchObject({
+      applied: true,
+      commercialStatus: "approved",
+      materialState: "pending_materials",
+    });
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBe(linear.ruleSetId);
+    expect(state.audits.at(-1)).toMatchObject({
+      eventType: "order.commercial.approved",
+      afterJson: expect.objectContaining({ approvedBomRuleSetId: linear.ruleSetId }),
+    });
+    expect(state.ruleSets.find((row) => row.id === 1)?.status).toBe("published");
+  });
+
+  it("approves a fractional width when the published rules do not read that dimension", async () => {
+    seed({ commercialStatus: "admin_review", dimensions: { width: 90.5, height: 210.25 } });
+    await expect(admin().orders.approve({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "approved",
+    });
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBe(1);
+    expect(state.orders.get(7)?.dimensions).toEqual({ width: 90.5, height: 210.25 });
+  });
+
+  it("blocks approval when a required dimension is missing or the waste does not divide", async () => {
+    const linear = await publishSuccessor(1, [
+      { kind: "linear_dimension", inventoryItemId: 1, quantity: 1, dimensionKey: "width" },
+    ]);
+    seed({ commercialStatus: "admin_review", dimensions: {} });
+    await expect(admin().orders.approve({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("width"),
+    });
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+
+    await publishSuccessor(linear.ruleSetId, [
+      {
+        kind: "fixed_per_order",
+        inventoryItemId: 1,
+        quantity: 1,
+        wasteNumerator: 1,
+        wasteDenominator: 2,
+      },
+    ]);
+    seed({ commercialStatus: "admin_review", dimensions: { width: 90 } });
+    await expect(admin().orders.approve({ orderId: 7 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
+    expect(state.audits.some((row) => row.eventType === "order.commercial.approved")).toBe(false);
+  });
+
+  it("does not let sales approve, and a preview does not approve or snapshot", async () => {
+    await publishSuccessor(1, [
+      { kind: "linear_dimension", inventoryItemId: 1, quantity: 1, dimensionKey: "width" },
+    ]);
+    seed({ commercialStatus: "draft", dimensions: { width: 90.5 } });
+    await expect(
+      caller(staff(["sales_person"], 41)).orders.approve({ orderId: 7 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const auditsBefore = state.audits.length;
+    await expect(
+      caller(staff(["sales_person"], 41)).bomRules.previewOrderReadiness({ orderId: 7 })
+    ).resolves.toMatchObject({
+      ready: false,
+      message: expect.stringContaining("90.5"),
+    });
+    expect(state.orders.get(7)?.commercialStatus).toBe("draft");
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
+    expect(state.audits).toHaveLength(auditsBefore);
   });
 });

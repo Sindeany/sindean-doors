@@ -8,10 +8,13 @@ import {
   adminProcedure,
   requireAnyStaffRole,
 } from "./trpc.js";
+import { isDeadlockError } from "./bom-rules.js";
+import { runRepeatableTransaction } from "./repeatable-transaction.js";
 import {
   applyCommercialCommand,
   applyLegacyDoorStatus,
   CommercialOrderError,
+  commercialConflictFromDatabaseError,
   deleteDoorOrderIfEligible,
   type CommercialCommand,
 } from "./commercial-order-lifecycle.js";
@@ -53,6 +56,7 @@ import { reservationRouter } from "./reservation.router.js";
 import { materialReleaseRouter } from "./material-release.router.js";
 import { CanonicalSequenceExhaustedError } from "./canonical-order-number.js";
 import { insertCanonicalFactoryOrder } from "./factory-order-create.js";
+import { factoryConfigIssues } from "../shared/factory-config.js";
 
 // ── Owner Notification Helper ────────────────────────────────────────────────
 async function notifyOwner(title: string, content: string): Promise<void> {
@@ -143,15 +147,39 @@ function commercialCommandProcedure(
   return requireAnyStaffRole(roles)
     .input(commercialCommandInput)
     .mutation(async ({ input, ctx }) => {
+      const mapError = (error: unknown): never => {
+        if (error instanceof CommercialOrderError) {
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
+        const conflict = commercialConflictFromDatabaseError(error);
+        if (conflict) {
+          throw new TRPCError({ code: conflict.code, message: conflict.message });
+        }
+        throw error;
+      };
+      if (command === "approve") {
+        try {
+          return await runRepeatableTransaction(
+            (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId),
+            isDeadlockError
+          );
+        } catch (error) {
+          mapError(error);
+        }
+      }
       try {
+        try {
+          return await db.transaction((tx) =>
+            applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId)
+          );
+        } catch (error) {
+          if (!isDeadlockError(error)) throw error;
+        }
         return await db.transaction((tx) =>
           applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId)
         );
       } catch (error) {
-        if (error instanceof CommercialOrderError) {
-          throw new TRPCError({ code: error.code, message: error.message });
-        }
-        throw error;
+        mapError(error);
       }
     });
 }
@@ -174,6 +202,15 @@ const ordersRouter = router({
         basePrice: z.number().default(0),
         totalPrice: z.number().default(0),
         notes: z.string().optional(),
+      })
+      .superRefine((value, ctx) => {
+        for (const issue of factoryConfigIssues({
+          selections: value.selections,
+          subSelections: value.subSelections,
+          dimensions: value.dimensions,
+        })) {
+          ctx.addIssue({ code: "custom", message: issue.message, path: [issue.field] });
+        }
       })
     )
     .mutation(async ({ input, ctx }) => {

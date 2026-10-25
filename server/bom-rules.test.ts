@@ -23,6 +23,7 @@ type OrderRow = {
   totalDoors: number | null;
   selections: Record<string, string>;
   dimensions: Record<string, unknown> | null;
+  approvedBomRuleSetId: number | null;
 };
 
 type ItemRow = { id: number; unit: string; currentQty: number };
@@ -402,6 +403,8 @@ function seedOrder(partial: Partial<OrderRow> = {}) {
     totalDoors: partial.totalDoors === undefined ? 2 : partial.totalDoors,
     selections: partial.selections ?? { hinge: "concealed" },
     dimensions: partial.dimensions === undefined ? { width: 90, height: 210 } : partial.dimensions,
+    approvedBomRuleSetId:
+      partial.approvedBomRuleSetId === undefined ? 1 : partial.approvedBomRuleSetId,
   });
 }
 
@@ -699,7 +702,7 @@ describe("BOM snapshot generation", () => {
   });
 
   it("rejects a missing published rule set and a second factory lineage", async () => {
-    seedOrder();
+    seedOrder({ approvedBomRuleSetId: null });
     seedItem(1);
     await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
       code: "CONFLICT",
@@ -730,14 +733,15 @@ describe("BOM snapshot generation", () => {
       rules: [{ kind: "fixed_per_order", inventoryItemId: 1, quantity: 4 }],
     });
     await admin().bomRules.publish({ ruleSetId: next.ruleSetId });
+    state.orders.get(7)!.approvedBomRuleSetId = created.ruleSetId;
     const result = await manager().bomRules.createOrderSnapshot({ orderId: 7 });
     expect(result).toMatchObject({
-      ruleSetId: next.ruleSetId,
-      ruleSetVersion: 2,
+      ruleSetId: created.ruleSetId,
+      ruleSetVersion: 1,
       lineageCode: "factory-door",
     });
     expect(result.lines).toEqual([
-      expect.objectContaining({ inventoryItemId: 1, requiredQty: 4 }),
+      expect.objectContaining({ inventoryItemId: 1, requiredQty: 1 }),
     ]);
     expect(state.ruleSets.find((row) => row.id === created.ruleSetId)).toMatchObject({
       status: "published",
@@ -762,6 +766,7 @@ describe("BOM snapshot generation", () => {
       rules: [{ kind: "fixed_per_order", inventoryItemId: 1, quantity: 7 }],
     });
     await admin().bomRules.publish({ ruleSetId: specific.ruleSetId });
+    state.orders.get(7)!.approvedBomRuleSetId = specific.ruleSetId;
     const result = await manager().bomRules.createOrderSnapshot({ orderId: 7 });
     expect(result).toMatchObject({
       ruleSetId: specific.ruleSetId,
@@ -887,28 +892,53 @@ describe("BOM snapshot generation", () => {
       })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
-    state.rules[0]!.quantity = 3;
-    state.rules[0]!.kind = "fixed_per_order";
-    state.rules[0]!.wasteNumerator = 1;
-    state.rules[0]!.wasteDenominator = 2;
-    seedOrder({ dimensions: {}, selections: {} });
+    const waste = await admin().bomRules.createNextVersion({ ruleSetId: fractional.ruleSetId });
+    await admin().bomRules.setRules({
+      ruleSetId: waste.ruleSetId,
+      rules: [
+        {
+          kind: "fixed_per_order",
+          inventoryItemId: 1,
+          quantity: 3,
+          wasteNumerator: 1,
+          wasteDenominator: 2,
+        },
+      ],
+    });
+    await admin().bomRules.publish({ ruleSetId: waste.ruleSetId });
+    seedOrder({
+      dimensions: {},
+      selections: {},
+      approvedBomRuleSetId: waste.ruleSetId,
+    });
     await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
       code: "CONFLICT",
     });
 
-    state.rules[0]!.wasteNumerator = 0;
-    state.rules[0]!.wasteDenominator = 1;
-    state.rules[0]!.quantity = MAX_BOM_QUANTITY;
-    state.rules[0]!.kind = "fixed_per_door";
-    seedOrder({ totalDoors: 2, dimensions: {}, selections: {} });
+    const huge = await admin().bomRules.createNextVersion({ ruleSetId: waste.ruleSetId });
+    await admin().bomRules.setRules({
+      ruleSetId: huge.ruleSetId,
+      rules: [{ kind: "fixed_per_door", inventoryItemId: 1, quantity: MAX_BOM_QUANTITY }],
+    });
+    await admin().bomRules.publish({ ruleSetId: huge.ruleSetId });
+    seedOrder({
+      totalDoors: 2,
+      dimensions: {},
+      selections: {},
+      approvedBomRuleSetId: huge.ruleSetId,
+    });
     await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
       code: "CONFLICT",
     });
 
-    state.rules[0]!.quantity = 1;
-    state.rules[0]!.kind = "fixed_per_order";
+    const fixed = await admin().bomRules.createNextVersion({ ruleSetId: huge.ruleSetId });
+    await admin().bomRules.setRules({
+      ruleSetId: fixed.ruleSetId,
+      rules: [{ kind: "fixed_per_order", inventoryItemId: 1, quantity: 1 }],
+    });
+    await admin().bomRules.publish({ ruleSetId: fixed.ruleSetId });
     state.items.delete(1);
-    seedOrder();
+    seedOrder({ approvedBomRuleSetId: fixed.ruleSetId });
     await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
       code: "CONFLICT",
     });
@@ -917,6 +947,164 @@ describe("BOM snapshot generation", () => {
     expect(state.audits.some((row) => row.eventType === "order.bom_snapshot.created")).toBe(false);
     expect(rejectBomSnapshotMutation).toThrow(expect.objectContaining({ code: "CONFLICT" }));
     expect(rejectBomSnapshotLineMutation).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+  });
+
+  it("snapshots catalog keys exactly and does not treat a fractional centimeter as an integer", async () => {
+    seedItem(1, "piece", 80);
+    seedItem(2, "cm", 500);
+    seedItem(3, "piece", 20);
+    seedOrder({
+      totalDoors: 2,
+      selections: {
+        hinge: "hidden_hinge",
+        Hinge: "butterfly",
+        frame_width: "10cm",
+        style: "top_molding",
+      },
+      dimensions: { width: 90, height: 210 },
+    });
+    const created = await draftWithRules([
+      {
+        kind: "when_selection",
+        inventoryItemId: 1,
+        quantity: 2,
+        selectionKey: "hinge",
+        selectionValue: "hidden_hinge",
+        appliesPer: "order",
+      },
+      {
+        kind: "when_selection",
+        inventoryItemId: 3,
+        quantity: 1,
+        selectionKey: "frame_width",
+        selectionValue: "10cm",
+        appliesPer: "door",
+      },
+      { kind: "linear_dimension", inventoryItemId: 2, quantity: 2, dimensionKey: "width" },
+    ]);
+    await admin().bomRules.publish({ ruleSetId: created.ruleSetId });
+    await expect(
+      caller(staff(["sales_person"], 41)).bomRules.createOrderSnapshot({ orderId: 7 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const result = await manager().bomRules.createOrderSnapshot({ orderId: 7 });
+    expect(result.lines.map((line) => [line.inventoryItemId, line.requiredQty])).toEqual([
+      [1, 2],
+      [3, 2],
+      [2, 180],
+    ]);
+    expect(state.orders.get(7)?.selections).toEqual({
+      hinge: "hidden_hinge",
+      Hinge: "butterfly",
+      frame_width: "10cm",
+      style: "top_molding",
+    });
+    expect(state.orders.get(7)?.dimensions).toEqual({ width: 90, height: 210 });
+    const again = await manager().bomRules.createOrderSnapshot({ orderId: 7 });
+    expect(again).toMatchObject({ created: false, snapshotId: result.snapshotId });
+    expect(state.snapshots).toHaveLength(1);
+
+    seedOrder({
+      selections: { hinge: "hidden_hinge" },
+      dimensions: { width: 90.5 },
+      totalDoors: 2,
+    });
+    state.snapshots.length = 0;
+    state.lines.length = 0;
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("لا يتم التقريب أو التحويل"),
+    });
+    expect(state.snapshots).toHaveLength(0);
+    expect(state.lines).toHaveLength(0);
+    expect(state.orders.get(7)?.dimensions).toEqual({ width: 90.5 });
+    expect(state.items.get(2)?.currentQty).toBe(500);
+    expect(state.rules.find((rule) => rule.kind === "linear_dimension")?.quantity).toBe(2);
+  });
+
+  it("keeps a fractional width on an order bound to a published fixed rule after a later linear version", async () => {
+    seedItem(1, "piece", 80);
+    seedOrder({
+      id: 8,
+      totalDoors: 2,
+      selections: {},
+      dimensions: { width: 90.5 },
+      approvedBomRuleSetId: 1,
+    });
+    const fixed = await draftWithRules([
+      { kind: "fixed_per_door", inventoryItemId: 1, quantity: 3 },
+    ]);
+    await admin().bomRules.publish({ ruleSetId: fixed.ruleSetId });
+    const next = await admin().bomRules.createNextVersion({ ruleSetId: fixed.ruleSetId });
+    await admin().bomRules.setRules({
+      ruleSetId: next.ruleSetId,
+      rules: [{ kind: "linear_dimension", inventoryItemId: 1, quantity: 1, dimensionKey: "width" }],
+    });
+    await admin().bomRules.publish({ ruleSetId: next.ruleSetId });
+    const kept = await manager().bomRules.createOrderSnapshot({ orderId: 8 });
+    expect(kept).toMatchObject({ ruleSetId: fixed.ruleSetId, ruleSetVersion: 1 });
+    expect(kept.lines).toEqual([expect.objectContaining({ requiredQty: 6 })]);
+    expect(state.orders.get(8)?.dimensions).toEqual({ width: 90.5 });
+    expect(state.ruleSets.find((row) => row.id === fixed.ruleSetId)?.status).toBe("published");
+    seedOrder({
+      id: 9,
+      totalDoors: 1,
+      selections: {},
+      dimensions: { width: 90.5 },
+      approvedBomRuleSetId: next.ruleSetId,
+    });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 9 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("90.5"),
+    });
+    expect(state.orders.get(8)?.approvedBomRuleSetId).toBe(fixed.ruleSetId);
+  });
+
+  it("refuses a historical approved order that has no rule binding", async () => {
+    seedItem(1, "piece", 80);
+    seedOrder({ approvedBomRuleSetId: null, dimensions: { width: 90 }, selections: {} });
+    const created = await draftWithRules([
+      { kind: "fixed_per_order", inventoryItemId: 1, quantity: 1 },
+    ]);
+    await admin().bomRules.publish({ ruleSetId: created.ruleSetId });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("لا تُستخدم القواعد المنشورة الحالية"),
+    });
+    expect(state.snapshots).toHaveLength(0);
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
+    expect(state.orders.get(7)?.commercialStatus).toBe("approved");
+  });
+
+  it("rejects an unsafe persisted key and an excessive dimension without writing a snapshot", async () => {
+    seedItem(1, "piece", 80);
+    seedOrder({ selections: { "door-type": "wood" }, dimensions: { width: 90 } });
+    const created = await draftWithRules([
+      { kind: "fixed_per_door", inventoryItemId: 1, quantity: 1 },
+    ]);
+    await admin().bomRules.publish({ ruleSetId: created.ruleSetId });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(state.snapshots).toHaveLength(0);
+    expect(state.orders.get(7)?.selections).toEqual({ "door-type": "wood" });
+
+    const next = await admin().bomRules.createNextVersion({ ruleSetId: created.ruleSetId });
+    await admin().bomRules.setRules({
+      ruleSetId: next.ruleSetId,
+      rules: [{ kind: "linear_dimension", inventoryItemId: 1, quantity: 1, dimensionKey: "width" }],
+    });
+    await admin().bomRules.publish({ ruleSetId: next.ruleSetId });
+    seedOrder({
+      selections: {},
+      dimensions: { width: MAX_BOM_QUANTITY + 1 },
+      totalDoors: 1,
+      approvedBomRuleSetId: next.ruleSetId,
+    });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(state.snapshots).toHaveLength(0);
+    expect(state.orders.get(7)?.dimensions).toEqual({ width: MAX_BOM_QUANTITY + 1 });
   });
 });
 
@@ -1080,8 +1268,154 @@ describe("BOM lineage scope and frozen units", () => {
       )
     ).toThrow(expect.objectContaining({ code: "CONFLICT" }));
     expect(conflictFromDatabaseError({ errno: 1062 })).toMatchObject({ code: "CONFLICT" });
+    expect(conflictFromDatabaseError({ errno: 1205, code: "ER_LOCK_WAIT_TIMEOUT" })).toMatchObject({
+      code: "CONFLICT",
+    });
     expect(conflictFromDatabaseError({ cause: { code: "ER_LOCK_DEADLOCK" } })).toMatchObject({
       code: "CONFLICT",
     });
+    expect(conflictFromDatabaseError({ errno: 1644, sqlState: "45000" })).toMatchObject({
+      code: "CONFLICT",
+    });
+  });
+});
+
+describe("bound rule scope and readiness preview", () => {
+  it("rejects another product binding and keeps an earlier factory binding", async () => {
+    seedItem(1, "piece", 10);
+    const factory = await draftWithRules([
+      { kind: "fixed_per_order", inventoryItemId: 1, quantity: 2 },
+    ]);
+    await admin().bomRules.publish({ ruleSetId: factory.ruleSetId });
+    const other = await admin().bomRules.createDraft({
+      lineageCode: "other-product",
+      name: "Other",
+      productId: "other-door",
+    });
+    await admin().bomRules.setRules({
+      ruleSetId: other.ruleSetId,
+      rules: [{ kind: "fixed_per_order", inventoryItemId: 1, quantity: 9 }],
+    });
+    await admin().bomRules.publish({ ruleSetId: other.ruleSetId });
+    seedOrder({
+      productId: "interior-door",
+      totalDoors: 1,
+      selections: {},
+      dimensions: {},
+      approvedBomRuleSetId: other.ruleSetId,
+    });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(state.snapshots).toHaveLength(0);
+    await expect(manager().bomRules.previewOrderReadiness({ orderId: 7 })).resolves.toMatchObject({
+      ready: false,
+      bound: true,
+    });
+
+    seedOrder({
+      productId: "interior-door",
+      totalDoors: 1,
+      selections: {},
+      dimensions: {},
+      approvedBomRuleSetId: 999,
+    });
+    await expect(manager().bomRules.previewOrderReadiness({ orderId: 7 })).resolves.toMatchObject({
+      ready: false,
+      bound: true,
+    });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(state.snapshots).toHaveLength(0);
+
+    seedOrder({
+      productId: "interior-door",
+      totalDoors: 1,
+      selections: {},
+      dimensions: {},
+      approvedBomRuleSetId: factory.ruleSetId,
+    });
+    const specific = await admin().bomRules.createDraft({
+      lineageCode: "interior-line",
+      name: "Interior",
+      productId: "interior-door",
+    });
+    await admin().bomRules.setRules({
+      ruleSetId: specific.ruleSetId,
+      rules: [{ kind: "fixed_per_order", inventoryItemId: 1, quantity: 7 }],
+    });
+    await admin().bomRules.publish({ ruleSetId: specific.ruleSetId });
+    const kept = await manager().bomRules.createOrderSnapshot({ orderId: 7 });
+    expect(kept).toMatchObject({ ruleSetId: factory.ruleSetId, ruleSetVersion: 1 });
+    expect(kept.lines).toEqual([expect.objectContaining({ requiredQty: 2 })]);
+  });
+
+  it("keeps preview and snapshot aligned for pre-approval and legacy approved orders", async () => {
+    seedItem(1, "piece", 10);
+    const factory = await draftWithRules([
+      { kind: "fixed_per_order", inventoryItemId: 1, quantity: 2 },
+    ]);
+    await admin().bomRules.publish({ ruleSetId: factory.ruleSetId });
+    seedOrder({
+      commercialStatus: "admin_review",
+      materialState: "not_started",
+      approvedBomRuleSetId: null,
+      totalDoors: 1,
+      selections: {},
+      dimensions: {},
+    });
+    const auditsBefore = state.audits.length;
+    await expect(manager().bomRules.previewOrderReadiness({ orderId: 7 })).resolves.toMatchObject({
+      ready: true,
+      bound: false,
+      ruleSetId: factory.ruleSetId,
+      version: 1,
+      lineCount: 1,
+    });
+    expect(state.snapshots).toHaveLength(0);
+    expect(state.audits).toHaveLength(auditsBefore);
+
+    seedOrder({
+      commercialStatus: "approved",
+      materialState: "pending_materials",
+      approvedBomRuleSetId: factory.ruleSetId,
+      totalDoors: 1,
+      selections: {},
+      dimensions: {},
+    });
+    await expect(manager().bomRules.previewOrderReadiness({ orderId: 7 })).resolves.toMatchObject({
+      ready: true,
+      bound: true,
+      ruleSetId: factory.ruleSetId,
+      version: 1,
+    });
+    const created = await manager().bomRules.createOrderSnapshot({ orderId: 7 });
+    state.orders.get(7)!.approvedBomRuleSetId = null;
+    await expect(manager().bomRules.previewOrderReadiness({ orderId: 7 })).resolves.toMatchObject({
+      ready: true,
+      bound: false,
+      ruleSetId: created.ruleSetId,
+      version: created.ruleSetVersion,
+      lineCount: created.lines.length,
+    });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).resolves.toMatchObject({
+      created: false,
+      snapshotId: created.snapshotId,
+      ruleSetId: created.ruleSetId,
+    });
+
+    state.snapshots.length = 0;
+    state.lines.length = 0;
+    state.audits = state.audits.filter((row) => row.eventType !== "order.bom_snapshot.created");
+    await expect(manager().bomRules.previewOrderReadiness({ orderId: 7 })).resolves.toMatchObject({
+      ready: false,
+      bound: false,
+    });
+    await expect(manager().bomRules.createOrderSnapshot({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(state.snapshots).toHaveLength(0);
+    expect(state.audits.some((row) => row.eventType === "order.bom_snapshot.created")).toBe(false);
   });
 });

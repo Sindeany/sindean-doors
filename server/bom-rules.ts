@@ -1,5 +1,6 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
+import { isSafeConfigKey } from "../shared/factory-config.js";
 import * as schema from "../drizzle/schema.js";
 
 /**
@@ -30,8 +31,11 @@ import * as schema from "../drizzle/schema.js";
  * - factory-wide scope_key is "factory"
  * - product scope_key is "product:" plus the exact product id
  * scope_key is unique and never null, so one lineage owns each scope.
- * An order uses the latest published version of its product lineage when one
- * is published, otherwise the latest published factory lineage.
+ * Approval locks the order, then the product scope (a gap lock when that
+ * lineage does not exist yet), then the factory scope only if no product
+ * version is published. Publication and version creation lock that same
+ * lineage before any rule-set row. Inventory rows are locked afterward, in
+ * ascending id order. Preview does not take these locks.
  */
 
 export const BOM_RULE_KINDS = [
@@ -71,6 +75,38 @@ export function bomLineageScope(productId: string | null): BomLineageScope {
   return { scopeKind: "product", productId, scopeKey: `product:${productId}` };
 }
 
+export function isDuplicateKeyError(error: unknown): boolean {
+  const queue: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current as { errno?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+    const errno = typeof record.errno === "number" ? record.errno : null;
+    const code = typeof record.code === "string" ? record.code : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (errno === 1062 || code === "ER_DUP_ENTRY" || message.includes("Duplicate entry")) return true;
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return false;
+}
+
+function databaseMessage(error: unknown): string {
+  const parts: string[] = [];
+  const queue: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current as { message?: unknown; cause?: unknown };
+    if (typeof record.message === "string") parts.push(record.message);
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return parts.join("\n");
+}
+
 export function isDeadlockError(error: unknown): boolean {
   const queue: unknown[] = [error];
   const seen = new Set<unknown>();
@@ -97,26 +133,47 @@ export function conflictFromDatabaseError(error: unknown): BomDomainError | null
     const current = queue.shift();
     if (!current || typeof current !== "object" || seen.has(current)) continue;
     seen.add(current);
-    const record = current as { errno?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+    const record = current as {
+      errno?: unknown;
+      code?: unknown;
+      sqlState?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
     const errno = typeof record.errno === "number" ? record.errno : null;
     const code = typeof record.code === "string" ? record.code : "";
+    const sqlState = typeof record.sqlState === "string" ? record.sqlState : "";
     const message = typeof record.message === "string" ? record.message : "";
     if (
       errno === 1062 ||
-      errno === 1213 ||
       code === "ER_DUP_ENTRY" ||
-      code === "ER_LOCK_DEADLOCK" ||
-      message.includes("Duplicate entry") ||
-      message.includes("Deadlock found")
+      message.includes("Duplicate entry")
     ) {
       return new BomDomainError("CONFLICT", "تعارض في نطاق أو نسخة قواعد المواد");
+    }
+    if (
+      errno === 1205 ||
+      errno === 1213 ||
+      errno === 1451 ||
+      errno === 1452 ||
+      errno === 1644 ||
+      errno === 3819 ||
+      sqlState === "45000" ||
+      code === "ER_LOCK_WAIT_TIMEOUT" ||
+      code === "ER_LOCK_DEADLOCK" ||
+      code === "ER_SIGNAL_EXCEPTION" ||
+      code === "ER_NO_REFERENCED_ROW_2" ||
+      code === "ER_ROW_IS_REFERENCED_2" ||
+      code === "ER_CHECK_CONSTRAINT_VIOLATED" ||
+      message.includes("Deadlock found") ||
+      message.includes("Lock wait timeout")
+    ) {
+      return new BomDomainError("CONFLICT", "تعارض في تحديث قواعد المواد");
     }
     if ("cause" in record) queue.push(record.cause);
   }
   return null;
 }
-
-const SAFE_CONFIG_KEY = /^(?!__)[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 export class BomDomainError extends Error {
   readonly code: "NOT_FOUND" | "CONFLICT";
@@ -217,7 +274,7 @@ function multiplyExact(left: number, right: number): number {
 }
 
 function assertConfigKey(key: string | null, label: string): string {
-  if (!key || !SAFE_CONFIG_KEY.test(key)) {
+  if (!key || !isSafeConfigKey(key)) {
     throw new BomDomainError("CONFLICT", label);
   }
   return key;
@@ -280,7 +337,7 @@ function readSelections(value: unknown): Record<string, string> {
   }
   const selections: Record<string, string> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!SAFE_CONFIG_KEY.test(key) || typeof entry !== "string") {
+    if (!isSafeConfigKey(key) || typeof entry !== "string") {
       throw new BomDomainError("CONFLICT", "تكوين الطلب غير صالح");
     }
     selections[key] = entry;
@@ -324,13 +381,19 @@ function readOrderConfiguration(order: {
 function readCountingDimension(dimensions: Record<string, unknown>, key: string): number {
   const safeKey = assertConfigKey(key, "تكوين الطلب غير صالح");
   if (!Object.prototype.hasOwnProperty.call(dimensions, safeKey)) {
-    throw new BomDomainError("CONFLICT", "تكوين الطلب غير صالح");
+    throw new BomDomainError("CONFLICT", `البعد المطلوب ${safeKey} غير موجود في الطلب`);
   }
   const value = dimensions[safeKey];
-  if (typeof value !== "number" || !Number.isInteger(value)) {
-    throw new BomDomainError("CONFLICT", "كمية المواد يجب أن تكون عدداً صحيحاً موجباً");
+  if (typeof value === "number" && Number.isFinite(value) && !Number.isInteger(value)) {
+    throw new BomDomainError(
+      "CONFLICT",
+      `البعد ${safeKey} قيمته ${value} وليس عدداً صحيحاً. لا يتم التقريب أو التحويل`
+    );
   }
-  return requirePositiveQuantity(value, "كمية المواد يجب أن تكون عدداً صحيحاً موجباً");
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new BomDomainError("CONFLICT", `البعد ${safeKey} غير صالح لحساب المواد`);
+  }
+  return requirePositiveQuantity(value, `البعد ${safeKey} يجب أن يكون عدداً صحيحاً موجباً ضمن حد الكمية`);
 }
 
 function baseQuantity(rule: StoredRule, config: OrderConfiguration): number | null {
@@ -355,6 +418,22 @@ function baseQuantity(rule: StoredRule, config: OrderConfiguration): number | nu
   throw new BomDomainError("CONFLICT", "نوع قاعدة المواد غير مدعوم");
 }
 
+function explainRuleFailure(rule: StoredRule, error: unknown): never {
+  if (!(error instanceof BomDomainError)) throw error;
+  const subject =
+    rule.kind === "linear_dimension"
+      ? `البعد ${rule.dimensionKey}`
+      : rule.kind === "area_dimensions"
+        ? `البعدين ${rule.dimensionKey} و ${rule.secondaryDimensionKey}`
+        : rule.kind === "when_selection"
+          ? `الاختيار ${rule.selectionKey}`
+          : "الكمية";
+  throw new BomDomainError(
+    "CONFLICT",
+    `القاعدة ${rule.id} من نوع ${rule.kind} على ${subject} لا يمكن تقييمها: ${error.message}`
+  );
+}
+
 export function evaluateBomRules(
   rules: StoredRule[],
   config: OrderConfiguration,
@@ -365,9 +444,19 @@ export function evaluateBomRules(
   for (const rule of ordered) {
     assertDraftRule(rule);
     if (!rule.enabled) continue;
-    const base = baseQuantity(rule, config);
+    let base: number | null;
+    try {
+      base = baseQuantity(rule, config);
+    } catch (error) {
+      throw explainRuleFailure(rule, error);
+    }
     if (base == null) continue;
-    const requiredQty = applyWaste(base, rule.wasteNumerator, rule.wasteDenominator);
+    let requiredQty: number;
+    try {
+      requiredQty = applyWaste(base, rule.wasteNumerator, rule.wasteDenominator);
+    } catch (error) {
+      throw explainRuleFailure(rule, error);
+    }
     const currentUnit = unitsByItemId.get(rule.inventoryItemId);
     if (currentUnit == null) {
       throw new BomDomainError("CONFLICT", "المادة الخام المطلوبة غير موجودة");
@@ -431,15 +520,18 @@ function assertDraft(status: string): void {
   }
 }
 
-async function loadItemUnits(tx: BomTx, itemIds: number[]): Promise<Map<number, string>> {
+async function loadItemUnits(
+  tx: BomTx,
+  itemIds: number[],
+  locking = true
+): Promise<Map<number, string>> {
   const units = new Map<number, string>();
   for (const itemId of [...new Set(itemIds)].sort((left, right) => left - right)) {
-    const [row] = await tx
+    const query = tx
       .select({ id: schema.inventoryItems.id, unit: schema.inventoryItems.unit })
       .from(schema.inventoryItems)
-      .where(eq(schema.inventoryItems.id, itemId))
-      .for("update")
-      .limit(1);
+      .where(eq(schema.inventoryItems.id, itemId));
+    const [row] = locking ? await query.for("update").limit(1) : await query.limit(1);
     if (!row || row.unit.trim() === "") {
       throw new BomDomainError("CONFLICT", "المادة الخام المطلوبة غير موجودة");
     }
@@ -454,8 +546,8 @@ async function throwIfDuplicate(error: unknown, message: string): Promise<never>
   throw error;
 }
 
-async function loadRules(tx: BomTx, ruleSetId: number): Promise<StoredRule[]> {
-  const rows = await tx
+async function loadRules(tx: BomTx, ruleSetId: number, locking = true): Promise<StoredRule[]> {
+  const query = tx
     .select({
       id: schema.bomRules.id,
       inventoryItemId: schema.bomRules.inventoryItemId,
@@ -475,6 +567,7 @@ async function loadRules(tx: BomTx, ruleSetId: number): Promise<StoredRule[]> {
     .from(schema.bomRules)
     .where(eq(schema.bomRules.ruleSetId, ruleSetId))
     .orderBy(asc(schema.bomRules.sortOrder));
+  const rows = locking ? await query.for("update") : await query;
   return rows.map((row) => ({
     id: row.id,
     inventoryItemId: row.inventoryItemId,
@@ -510,24 +603,6 @@ export async function createDraftBomRuleSet(
     throw new BomDomainError("CONFLICT", "تعريف مجموعة القواعد غير صالح");
   }
   const scope = bomLineageScope(productId);
-  const [sameCode] = await tx
-    .select({ id: schema.bomLineages.id })
-    .from(schema.bomLineages)
-    .where(eq(schema.bomLineages.lineageCode, lineageCode))
-    .for("update")
-    .limit(1);
-  if (sameCode) {
-    throw new BomDomainError("CONFLICT", "مجموعة القواعد موجودة وتحتاج نسخة جديدة");
-  }
-  const [sameScope] = await tx
-    .select({ id: schema.bomLineages.id })
-    .from(schema.bomLineages)
-    .where(eq(schema.bomLineages.scopeKey, scope.scopeKey))
-    .for("update")
-    .limit(1);
-  if (sameScope) {
-    throw new BomDomainError("CONFLICT", "نطاق قواعد المواد مملوك لسلالة أخرى");
-  }
   let lineageId = 0;
   try {
     const lineageInsert = await tx.insert(schema.bomLineages).values({
@@ -540,7 +615,7 @@ export async function createDraftBomRuleSet(
     });
     lineageId = insertIdOf(lineageInsert);
   } catch (error) {
-    await throwIfDuplicate(error, "نطاق قواعد المواد مملوك لسلالة أخرى");
+    await rejectDuplicateLineage(tx, error, lineageCode, scope.scopeKey);
   }
   if (lineageId <= 0) throw new BomDomainError("CONFLICT", "تعذر إنشاء سلالة القواعد");
   let ruleSetId = 0;
@@ -564,6 +639,111 @@ export async function createDraftBomRuleSet(
   return { ruleSetId, version: 1, lineageId, scopeKey: scope.scopeKey };
 }
 
+const LINEAGE_CODE_CONFLICT = "مجموعة القواعد موجودة وتحتاج نسخة جديدة";
+const LINEAGE_SCOPE_CONFLICT = "نطاق قواعد المواد مملوك لسلالة أخرى";
+
+/**
+ * The duplicate key means the row is already committed. Lock that existing
+ * unique key only. Do not lock the other unique index, which may still be absent.
+ */
+async function rejectDuplicateLineage(
+  tx: BomTx,
+  error: unknown,
+  lineageCode: string,
+  scopeKey: string
+): Promise<never> {
+  if (!isDuplicateKeyError(error)) throw error;
+  const message = databaseMessage(error);
+  if (message.includes("bom_lineages_code_uq")) {
+    await tx
+      .select({ id: schema.bomLineages.id })
+      .from(schema.bomLineages)
+      .where(eq(schema.bomLineages.lineageCode, lineageCode))
+      .for("update")
+      .limit(1);
+    throw new BomDomainError("CONFLICT", LINEAGE_CODE_CONFLICT);
+  }
+  if (message.includes("bom_lineages_scope_key_uq")) {
+    await tx
+      .select({ id: schema.bomLineages.id })
+      .from(schema.bomLineages)
+      .where(eq(schema.bomLineages.scopeKey, scopeKey))
+      .for("update")
+      .limit(1);
+    throw new BomDomainError("CONFLICT", LINEAGE_SCOPE_CONFLICT);
+  }
+  throw new BomDomainError("CONFLICT", LINEAGE_SCOPE_CONFLICT);
+}
+
+type LockedRuleSet = {
+  id: number;
+  lineageId: number;
+  name: string;
+  version: number;
+  status: string;
+};
+
+async function readRuleSetIdentity(tx: BomTx, ruleSetId: number) {
+  const [row] = await tx
+    .select({
+      id: schema.bomRuleSets.id,
+      lineageId: schema.bomRuleSets.lineageId,
+    })
+    .from(schema.bomRuleSets)
+    .where(eq(schema.bomRuleSets.id, ruleSetId))
+    .limit(1);
+  if (!row) throw new BomDomainError("NOT_FOUND", "مجموعة قواعد المواد غير موجودة");
+  return row;
+}
+
+/** Lineage row first, then the rule set. A rule set never moves between lineages. */
+async function lockRuleSetInLineage(tx: BomTx, ruleSetId: number) {
+  const identity = await readRuleSetIdentity(tx, ruleSetId);
+  const lineage = await lockLineage(tx, identity.lineageId);
+  const row = await lockRuleSet(tx, ruleSetId);
+  if (row.lineageId !== lineage.id) {
+    throw new BomDomainError("CONFLICT", "مجموعة القواعد لا تتبع سلالتها");
+  }
+  return { row, lineage };
+}
+
+async function lockRuleSetsForLineage(tx: BomTx, lineageId: number): Promise<LockedRuleSet[]> {
+  const rows = await tx
+    .select({
+      id: schema.bomRuleSets.id,
+      lineageId: schema.bomRuleSets.lineageId,
+      name: schema.bomRuleSets.name,
+      version: schema.bomRuleSets.version,
+      status: schema.bomRuleSets.status,
+    })
+    .from(schema.bomRuleSets)
+    .where(eq(schema.bomRuleSets.lineageId, lineageId))
+    .orderBy(asc(schema.bomRuleSets.id))
+    .for("update");
+  return [...rows].sort((left, right) => left.id - right.id);
+}
+
+const BOUND_RULE_SCOPE_MISMATCH = "نسخة قواعد المواد المربوطة لا تطابق منتج الطلب";
+
+function assertBoundLineageScope(
+  lineage: { scopeKind: string; productId: string | null; scopeKey: string },
+  productId: string
+): void {
+  if (lineage.scopeKey === FACTORY_SCOPE_KEY) {
+    if (lineage.scopeKind === "factory" && lineage.productId == null) return;
+    throw new BomDomainError("CONFLICT", BOUND_RULE_SCOPE_MISMATCH);
+  }
+  const expected = bomLineageScope(productId);
+  if (
+    lineage.scopeKey === expected.scopeKey &&
+    lineage.scopeKind === "product" &&
+    lineage.productId === productId
+  ) {
+    return;
+  }
+  throw new BomDomainError("CONFLICT", BOUND_RULE_SCOPE_MISMATCH);
+}
+
 export async function updateDraftBomRuleSet(
   tx: BomTx,
   ruleSetId: number,
@@ -572,7 +752,7 @@ export async function updateDraftBomRuleSet(
   now = Date.now()
 ): Promise<{ ruleSetId: number }> {
   requireActor(actorStaffUserId);
-  const row = await lockRuleSet(tx, ruleSetId);
+  const { row } = await lockRuleSetInLineage(tx, ruleSetId);
   assertDraft(row.status);
   const name = input.name.trim();
   if (name.length === 0 || name.length > 255) {
@@ -593,7 +773,7 @@ export async function setDraftBomRules(
   now = Date.now()
 ): Promise<{ ruleCount: number }> {
   requireActor(actorStaffUserId);
-  const row = await lockRuleSet(tx, ruleSetId);
+  const { row } = await lockRuleSetInLineage(tx, ruleSetId);
   assertDraft(row.status);
   if (rules.length === 0 || rules.length > 200) {
     throw new BomDomainError("CONFLICT", "قواعد المواد غير صالحة");
@@ -642,14 +822,13 @@ export async function publishBomRuleSet(
   now = Date.now()
 ): Promise<{ ruleSetId: number; version: number; lineageCode: string }> {
   requireActor(actorStaffUserId);
-  const row = await lockRuleSet(tx, ruleSetId);
+  const { row, lineage } = await lockRuleSetInLineage(tx, ruleSetId);
   assertDraft(row.status);
   const rules = await loadRules(tx, row.id);
   if (!rules.some((rule) => rule.enabled)) {
     throw new BomDomainError("CONFLICT", "لا يمكن نشر مجموعة قواعد فارغة");
   }
   rules.forEach(assertDraftRule);
-  const lineage = await lockLineage(tx, row.lineageId);
   const units = await loadItemUnits(
     tx,
     rules.map((rule) => rule.inventoryItemId)
@@ -699,20 +878,13 @@ export async function createNextBomRuleVersion(
   now = Date.now()
 ): Promise<{ ruleSetId: number; version: number }> {
   requireActor(actorStaffUserId);
-  const source = await lockRuleSet(tx, sourceRuleSetId);
-  if (source.status !== "published") {
+  const identity = await readRuleSetIdentity(tx, sourceRuleSetId);
+  const lineage = await lockLineage(tx, identity.lineageId);
+  const family = await lockRuleSetsForLineage(tx, lineage.id);
+  const source = family.find((entry) => entry.id === sourceRuleSetId);
+  if (!source || source.status !== "published") {
     throw new BomDomainError("CONFLICT", "النسخة التالية تُنشأ من نسخة منشورة");
   }
-  await lockLineage(tx, source.lineageId);
-  const family = await tx
-    .select({
-      id: schema.bomRuleSets.id,
-      version: schema.bomRuleSets.version,
-      status: schema.bomRuleSets.status,
-    })
-    .from(schema.bomRuleSets)
-    .where(eq(schema.bomRuleSets.lineageId, source.lineageId))
-    .for("update");
   if (family.some((entry) => entry.status === "draft")) {
     throw new BomDomainError("CONFLICT", "توجد مسودة مفتوحة لهذه القواعد");
   }
@@ -758,18 +930,25 @@ export async function createNextBomRuleVersion(
   return { ruleSetId, version: nextVersion };
 }
 
-async function latestPublishedForScope(tx: BomTx, scopeKey: string) {
-  const [lineage] = await tx
+async function lineageByScope(tx: BomTx, scopeKey: string, locking: boolean) {
+  const query = tx
     .select({
       id: schema.bomLineages.id,
       lineageCode: schema.bomLineages.lineageCode,
+      scopeKind: schema.bomLineages.scopeKind,
+      productId: schema.bomLineages.productId,
       scopeKey: schema.bomLineages.scopeKey,
     })
     .from(schema.bomLineages)
-    .where(eq(schema.bomLineages.scopeKey, scopeKey))
-    .limit(1);
+    .where(eq(schema.bomLineages.scopeKey, scopeKey));
+  const [lineage] = locking ? await query.for("update").limit(1) : await query.limit(1);
+  return lineage ?? null;
+}
+
+async function latestPublishedForScope(tx: BomTx, scopeKey: string, locking: boolean) {
+  const lineage = await lineageByScope(tx, scopeKey, locking);
   if (!lineage) return null;
-  const [version] = await tx
+  const ranked = tx
     .select({
       id: schema.bomRuleSets.id,
       version: schema.bomRuleSets.version,
@@ -779,8 +958,8 @@ async function latestPublishedForScope(tx: BomTx, scopeKey: string) {
     .where(
       and(eq(schema.bomRuleSets.lineageId, lineage.id), eq(schema.bomRuleSets.status, "published"))
     )
-    .orderBy(desc(schema.bomRuleSets.version))
-    .limit(1);
+    .orderBy(desc(schema.bomRuleSets.version));
+  const [version] = locking ? await ranked.for("update").limit(1) : await ranked.limit(1);
   if (!version || version.status !== "published") return null;
   return {
     id: version.id,
@@ -790,14 +969,257 @@ async function latestPublishedForScope(tx: BomTx, scopeKey: string) {
   };
 }
 
-async function selectApplicablePublished(tx: BomTx, productId: string) {
-  const specific = await latestPublishedForScope(tx, bomLineageScope(productId).scopeKey);
+/**
+ * Current read of the applicable published version.
+ * Locking the product scope_key first, including the gap when no row exists,
+ * stops a product lineage from being published after this choice and before commit.
+ * A lock on the factory lineage does not cover that insert.
+ */
+async function selectApplicablePublished(tx: BomTx, productId: string, locking: boolean) {
+  const specific = await latestPublishedForScope(
+    tx,
+    bomLineageScope(productId).scopeKey,
+    locking
+  );
   if (specific) return specific;
-  const factory = await latestPublishedForScope(tx, FACTORY_SCOPE_KEY);
+  const factory = await latestPublishedForScope(tx, FACTORY_SCOPE_KEY, locking);
   if (!factory) {
     throw new BomDomainError("CONFLICT", "لا توجد نسخة منشورة من قواعد المواد");
   }
   return factory;
+}
+
+export const UNBOUND_APPROVED_BOM =
+  "الطلب المعتمد بلا نسخة قواعد مواد مربوطة. لا تُستخدم القواعد المنشورة الحالية تلقائياً.";
+
+export type BomReadiness = {
+  ruleSetId: number;
+  version: number;
+  lineageCode: string;
+  scopeKey: string;
+  lines: ComputedLine[];
+};
+
+const PRE_APPROVAL_STATUSES = new Set(["draft", "coordinator_review", "admin_review"]);
+const SNAPSHOT_AUDIT_MISMATCH = "لقطة المواد موجودة بلا سجل تدقيق مطابق";
+
+async function evaluateLockedRuleSet(
+  tx: BomTx,
+  ruleSetId: number,
+  config: OrderConfiguration,
+  locking = true
+): Promise<BomReadiness> {
+  let lockedSet: LockedRuleSet;
+  let lineage: {
+    id: number;
+    lineageCode: string;
+    scopeKind: string;
+    productId: string | null;
+    scopeKey: string;
+  };
+  if (locking) {
+    try {
+      const identity = await readRuleSetIdentity(tx, ruleSetId);
+      lineage = await lockLineage(tx, identity.lineageId);
+      lockedSet = await lockRuleSet(tx, ruleSetId);
+    } catch (error) {
+      if (error instanceof BomDomainError && error.code === "NOT_FOUND") {
+        throw new BomDomainError("CONFLICT", "نسخة قواعد المواد المربوطة غير صالحة");
+      }
+      throw error;
+    }
+  } else {
+    const [row] = await tx
+      .select({
+        id: schema.bomRuleSets.id,
+        lineageId: schema.bomRuleSets.lineageId,
+        name: schema.bomRuleSets.name,
+        version: schema.bomRuleSets.version,
+        status: schema.bomRuleSets.status,
+      })
+      .from(schema.bomRuleSets)
+      .where(eq(schema.bomRuleSets.id, ruleSetId))
+      .limit(1);
+    if (!row) throw new BomDomainError("CONFLICT", "نسخة قواعد المواد المربوطة غير صالحة");
+    const [found] = await tx
+      .select({
+        id: schema.bomLineages.id,
+        lineageCode: schema.bomLineages.lineageCode,
+        scopeKind: schema.bomLineages.scopeKind,
+        productId: schema.bomLineages.productId,
+        scopeKey: schema.bomLineages.scopeKey,
+      })
+      .from(schema.bomLineages)
+      .where(eq(schema.bomLineages.id, row.lineageId))
+      .limit(1);
+    if (!found) throw new BomDomainError("CONFLICT", "نسخة قواعد المواد المربوطة غير صالحة");
+    lockedSet = row;
+    lineage = found;
+  }
+  if (lockedSet.lineageId !== lineage.id || lockedSet.status !== "published") {
+    throw new BomDomainError("CONFLICT", "لا توجد نسخة منشورة من قواعد المواد");
+  }
+  assertBoundLineageScope(lineage, config.productId);
+  const rules = await loadRules(tx, lockedSet.id, locking);
+  const units = await loadItemUnits(
+    tx,
+    rules.filter((rule) => rule.enabled).map((rule) => rule.inventoryItemId),
+    locking
+  );
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    if (units.get(rule.inventoryItemId) !== rule.expectedUnit) {
+      throw new BomDomainError("CONFLICT", "وحدة حساب المادة تغيرت وتحتاج نسخة قواعد جديدة");
+    }
+  }
+  return {
+    ruleSetId: lockedSet.id,
+    version: lockedSet.version,
+    lineageCode: lineage.lineageCode,
+    scopeKey: lineage.scopeKey,
+    lines: evaluateBomRules(rules, config, units),
+  };
+}
+
+async function readValidSnapshot(tx: BomTx, orderId: number) {
+  const [existing] = await tx
+    .select({
+      id: schema.bomSnapshots.id,
+      canonicalNumber: schema.bomSnapshots.canonicalNumber,
+      ruleSetId: schema.bomSnapshots.ruleSetId,
+      lineageCode: schema.bomSnapshots.lineageCode,
+      ruleSetVersion: schema.bomSnapshots.ruleSetVersion,
+    })
+    .from(schema.bomSnapshots)
+    .where(eq(schema.bomSnapshots.doorOrderId, orderId))
+    .limit(1);
+  if (!existing) return { snapshot: null, valid: false };
+  const [prior] = await tx
+    .select({ afterJson: schema.auditEvents.afterJson })
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.entityType, "door_order"),
+        eq(schema.auditEvents.entityId, orderId),
+        eq(schema.auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+      )
+    )
+    .limit(1);
+  return {
+    snapshot: existing,
+    valid: snapshotIdFromAudit(prior?.afterJson) === existing.id,
+  };
+}
+
+/**
+ * Read-only manufacturing readiness. Does not lock the order, rule lineage,
+ * or inventory, and does not insert a snapshot, reservation, payment, or audit.
+ * Approval still locks the order and the applicable lineage before it binds.
+ */
+export async function previewOrderBomReadiness(
+  tx: BomTx,
+  orderId: number
+): Promise<
+  | {
+      ready: true;
+      bound: boolean;
+      ruleSetId: number;
+      version: number;
+      lineageCode: string;
+      lineCount: number;
+    }
+  | { ready: false; bound: boolean; message: string }
+> {
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    throw new BomDomainError("NOT_FOUND", "الطلب غير موجود");
+  }
+  const [order] = await tx
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      productId: schema.doorOrders.productId,
+      totalDoors: schema.doorOrders.totalDoors,
+      selections: schema.doorOrders.selections,
+      dimensions: schema.doorOrders.dimensions,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, orderId))
+    .limit(1);
+  if (!order) throw new BomDomainError("NOT_FOUND", "الطلب غير موجود");
+  if (!order.canonicalNumber || order.commercialStatus == null) {
+    return { ready: false, bound: false, message: "هذا الطلب ليس على دورة الاعتماد التجارية" };
+  }
+  const bound = order.approvedBomRuleSetId != null;
+  try {
+    if (order.commercialStatus === "approved") {
+      if (order.approvedBomRuleSetId != null) {
+        const readiness = await evaluateLockedRuleSet(
+          tx,
+          order.approvedBomRuleSetId,
+          readOrderConfiguration(order),
+          false
+        );
+        return {
+          ready: true,
+          bound: true,
+          ruleSetId: readiness.ruleSetId,
+          version: readiness.version,
+          lineageCode: readiness.lineageCode,
+          lineCount: readiness.lines.length,
+        };
+      }
+      const found = await readValidSnapshot(tx, order.id);
+      if (found.snapshot && found.valid) {
+        const lines = await loadSnapshotLines(tx, found.snapshot.id);
+        return {
+          ready: true,
+          bound: false,
+          ruleSetId: found.snapshot.ruleSetId,
+          version: found.snapshot.ruleSetVersion,
+          lineageCode: found.snapshot.lineageCode,
+          lineCount: lines.length,
+        };
+      }
+      if (found.snapshot) {
+        return { ready: false, bound: false, message: SNAPSHOT_AUDIT_MISMATCH };
+      }
+      return { ready: false, bound: false, message: UNBOUND_APPROVED_BOM };
+    }
+    if (!PRE_APPROVAL_STATUSES.has(order.commercialStatus)) {
+      return { ready: false, bound, message: "هذا الطلب ليس بانتظار اعتماد قواعد المواد" };
+    }
+    const readiness = await evaluateOrderBomReadiness(tx, order, false);
+    return {
+      ready: true,
+      bound: false,
+      ruleSetId: readiness.ruleSetId,
+      version: readiness.version,
+      lineageCode: readiness.lineageCode,
+      lineCount: readiness.lines.length,
+    };
+  } catch (error) {
+    if (error instanceof BomDomainError) {
+      return { ready: false, bound, message: error.message };
+    }
+    throw error;
+  }
+}
+
+export async function evaluateOrderBomReadiness(
+  tx: BomTx,
+  order: {
+    productId: string;
+    totalDoors: number | null;
+    selections: unknown;
+    dimensions: unknown;
+  },
+  locking = true
+): Promise<BomReadiness> {
+  const config = readOrderConfiguration(order);
+  const choice = await selectApplicablePublished(tx, config.productId, locking);
+  return evaluateLockedRuleSet(tx, choice.id, config, locking);
 }
 
 function snapshotIdFromAudit(afterJson: unknown): number | null {
@@ -842,6 +1264,7 @@ export async function createOrderBomSnapshot(
       totalDoors: schema.doorOrders.totalDoors,
       selections: schema.doorOrders.selections,
       dimensions: schema.doorOrders.dimensions,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.id, orderId))
@@ -904,36 +1327,17 @@ export async function createOrderBomSnapshot(
   if (order.materialState !== "pending_materials") {
     throw new BomDomainError("CONFLICT", "حالة المواد لا تسمح بإنشاء لقطة");
   }
+  if (order.approvedBomRuleSetId == null) {
+    throw new BomDomainError("CONFLICT", UNBOUND_APPROVED_BOM);
+  }
   const config = readOrderConfiguration(order);
-
-  const choice = await selectApplicablePublished(tx, config.productId);
-  const [lockedSet] = await tx
-    .select({
-      id: schema.bomRuleSets.id,
-      lineageId: schema.bomRuleSets.lineageId,
-      version: schema.bomRuleSets.version,
-      status: schema.bomRuleSets.status,
-    })
-    .from(schema.bomRuleSets)
-    .where(eq(schema.bomRuleSets.id, choice.id))
-    .for("update")
-    .limit(1);
-  if (!lockedSet || lockedSet.status !== "published") {
-    throw new BomDomainError("CONFLICT", "لا توجد نسخة منشورة من قواعد المواد");
-  }
-  const lineage = await lockLineage(tx, lockedSet.lineageId);
-  const rules = await loadRules(tx, lockedSet.id);
-  const units = await loadItemUnits(
-    tx,
-    rules.filter((rule) => rule.enabled).map((rule) => rule.inventoryItemId)
-  );
-  for (const rule of rules) {
-    if (!rule.enabled) continue;
-    if (units.get(rule.inventoryItemId) !== rule.expectedUnit) {
-      throw new BomDomainError("CONFLICT", "وحدة حساب المادة تغيرت وتحتاج نسخة قواعد جديدة");
-    }
-  }
-  const computed = evaluateBomRules(rules, config, units);
+  const readiness = await evaluateLockedRuleSet(tx, order.approvedBomRuleSetId, config);
+  const lockedSet = {
+    id: readiness.ruleSetId,
+    version: readiness.version,
+  };
+  const lineage = { lineageCode: readiness.lineageCode, scopeKey: readiness.scopeKey };
+  const computed = readiness.lines;
 
   let snapshotId = 0;
   try {

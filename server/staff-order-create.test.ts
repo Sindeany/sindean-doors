@@ -362,6 +362,70 @@ describe("orders.create staff authorization", () => {
     expect(sendOrderConfirmation).not.toHaveBeenCalled();
   });
 
+  it("stores catalog keys and a fractional centimeter without rewriting them", async () => {
+    await caller(identity(["sales_person"], 41)).orders.create({
+      ...orderInput,
+      productId: "interior-door",
+      selections: {
+        material: "wood",
+        hinge: "hidden_hinge",
+        Hinge: "butterfly",
+        frame_width: "10cm",
+        style: "top_molding",
+      },
+      subSelections: { style: { molding_side: "one_side" } },
+      dimensions: { width: 90.5, door_leaf_height: 210, opening_height: 215 },
+    });
+    expect(state.doorInserts[0]).toMatchObject({
+      selections: {
+        material: "wood",
+        hinge: "hidden_hinge",
+        Hinge: "butterfly",
+        frame_width: "10cm",
+        style: "top_molding",
+      },
+      subSelections: { style: { molding_side: "one_side" } },
+      dimensions: { width: 90.5, door_leaf_height: 210, opening_height: 215 },
+      commercialStatus: "draft",
+    });
+    expect(state.doorInserts[0]?.dimensions).toEqual({
+      width: 90.5,
+      door_leaf_height: 210,
+      opening_height: 215,
+    });
+  });
+
+  it("rejects unsafe configuration keys and non-physical dimensions before insert", async () => {
+    const selections: Record<string, string> = { constructor: "x", prototype: "y" };
+    Object.defineProperty(selections, "__proto__", {
+      value: "z",
+      enumerable: true,
+      configurable: true,
+    });
+    const cases = [
+      { ...orderInput, selections: { "door-type": "wood" } },
+      { ...orderInput, selections: { عرض: "oak" } },
+      { ...orderInput, selections },
+      { ...orderInput, subSelections: { style: { "8cm": "one_side" } } },
+      { ...orderInput, dimensions: { width: 0 } },
+      { ...orderInput, dimensions: { width: -4 } },
+      { ...orderInput, dimensions: { width: Number.POSITIVE_INFINITY } },
+      { ...orderInput, dimensions: { width: Number.NaN } },
+      { ...orderInput, dimensions: { width: "90" } },
+      { ...orderInput, dimensions: { "8cm": 90 } },
+      { ...orderInput, dimensions: { width: 1_000_000_001 } },
+    ];
+    for (const input of cases) {
+      state.doorInserts = [];
+      state.transactionCalls = 0;
+      await expect(caller(identity(["sales_person"], 41)).orders.create(input as never)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      expect(state.transactionCalls).toBe(0);
+      expect(state.doorInserts).toHaveLength(0);
+    }
+  });
+
   it("emits notification and email only after the creation transaction commits", async () => {
     await caller(identity(["sales_coordinator"], 42)).orders.create(orderInput);
     expect(state.sideEffects).toEqual([
