@@ -56,11 +56,19 @@ import { DEPARTMENTS } from "@/pages/admin/AdminWorkOrders";
 import {
   checkMaterialAvailability,
 } from "@/stores/inventoryStore";
+import {
+  assertSubmittableOrderId,
+  isLinkableCommercialOrder,
+  orderSelectionError,
+  parseOrderIdInput,
+  selectedOrderId,
+} from "@/components/admin/workOrderLink";
 
 
 // ─── أنواع النموذج ────────────────────────────────────────────
 interface WizardFormData {
   // الخطوة 1: بيانات PO
+  orderId: number | null;
   poNumber: string;
   distributorName: string;
   distributorPhone: string;
@@ -283,13 +291,55 @@ function Step1POData({
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
 }) {
+  const { data: orders = [], isLoading, isError } = trpc.orders.list.useQuery(undefined);
+  const linkableOrders = orders.filter(order => isLinkableCommercialOrder(order));
+
   return (
     <div className="space-y-6">
       <div className="bg-blue-50 border border-blue-100 rounded-2xl p-4 flex items-start gap-3">
         <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
         <p className="text-sm text-blue-700">
-          أدخل بيانات أمر الشراء المعتمد. سيتم إنشاء رقم أمر التشغيل تلقائياً.
+          اختر الطلب التجاري القائم أولاً. لن يُقبل أمر التشغيل بدون رقم طلب صالح.
         </p>
+      </div>
+
+      <div>
+        <label className="block text-sm font-bold text-gray-700 mb-1.5">
+          الطلب التجاري المرتبط <span className="text-red-500">*</span>
+        </label>
+        {isError ? (
+          <p className="text-sm text-red-600">
+            تعذر تحميل الطلبات. سجّل الدخول كمدير ثم أعد فتح النموذج.
+          </p>
+        ) : (
+          <select
+            value={data.orderId == null ? "" : String(data.orderId)}
+            onChange={e => onChange({ orderId: parseOrderIdInput(e.target.value) })}
+            disabled={isLoading}
+            className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-xl bg-white text-right focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">
+              {isLoading ? "جارٍ تحميل الطلبات..." : "اختر الطلب التجاري"}
+            </option>
+            {data.orderId != null &&
+              !linkableOrders.some(order => order.id === data.orderId) && (
+                <option value={data.orderId}>طلب #{data.orderId}</option>
+              )}
+            {linkableOrders.map(order => (
+              <option key={order.id} value={order.id}>
+                #{order.id}
+                {order.canonicalNumber ? ` · ${order.canonicalNumber}` : ""}
+                {" — "}
+                {order.customerName}
+              </option>
+            ))}
+          </select>
+        )}
+        {!isLoading && !isError && linkableOrders.length === 0 && (
+          <p className="text-xs text-amber-700 mt-2">
+            لا توجد طلبات تجارية مؤهلة. أنشئ الطلب التجاري أولاً ثم عُد لإصدار أمر التشغيل.
+          </p>
+        )}
       </div>
 
       {/* PO + Distributor */}
@@ -1280,6 +1330,10 @@ function Step4Review({ data }: { data: WizardFormData }) {
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm">
           {[
+            {
+              label: "الطلب التجاري",
+              value: data.orderId ? `#${data.orderId}` : "غير محدد — لن يُقبل الإصدار",
+            },
             { label: "رقم PO", value: data.poNumber },
             { label: "الموزع", value: data.distributorName },
             { label: "الجوال", value: data.distributorPhone || "—" },
@@ -1434,6 +1488,7 @@ function Step4Review({ data }: { data: WizardFormData }) {
 // ─── المكوّن الرئيسي للـ Wizard ────────────────────────────────
 // ─── نوع البيانات المسبقة من طلب الموزع ────────────────────────────────────
 export interface WizardPrefillData {
+  orderId?: number;
   poNumber?: string;
   distributorName?: string;
   distributorPhone?: string;
@@ -1477,6 +1532,7 @@ export default function CreateWorkOrderWizard({
 
   const [step, setStep] = useState(1);
   const [form, setForm] = useState<WizardFormData>({
+    orderId: selectedOrderId(initialData?.orderId),
     poNumber: initialData?.poNumber || "",
     distributorName: initialData?.distributorName || "",
     distributorPhone: initialData?.distributorPhone || "",
@@ -1499,6 +1555,8 @@ export default function CreateWorkOrderWizard({
   // ── التحقق من صحة كل خطوة ────────────────────────────────────
   function validateStep(s: number): { valid: boolean; message?: string } {
     if (s === 1) {
+      const selectionError = orderSelectionError(form.orderId);
+      if (selectionError) return { valid: false, message: selectionError };
       if (!form.poNumber.trim())
         return { valid: false, message: "أدخل رقم أمر الشراء" };
       if (!form.distributorName.trim())
@@ -1555,31 +1613,53 @@ export default function CreateWorkOrderWizard({
       return;
     }
 
+    let orderId: number;
+    try {
+      orderId = assertSubmittableOrderId(form.orderId);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "اختر الطلب التجاري المرتبط قبل إصدار أمر التشغيل"
+      );
+      return;
+    }
+
     // إنشاء رقم أمر التشغيل
     const now = new Date();
     const woNumber = `WO-${now.getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`;
     const totalDoors = form.doors.reduce((s, d) => s + d.quantity, 0);
 
     // ── حفظ في DB ──────────────────────────────────────────────────────────────
-    await createMutation.mutateAsync({
-      woNumber,
-      poNumber: form.poNumber,
-      distributorName: form.distributorName,
-      distributorPhone: form.distributorPhone,
-      issuedAt: now.getTime(),
-      startDate: form.startDate,
-      dueDate: form.dueDate,
-      status: "issued",
-      priority: form.priority,
-      orderType: form.orderType,
-      totalDoors,
-      totalValue: totalDoors * 1800,
-      doors: form.doors,
-      deptTasks: form.deptTasks,
-      supervisorName: form.supervisorName,
-      notes: form.notes || undefined,
-      progressPercent: 0,
-    });
+    try {
+      await createMutation.mutateAsync({
+        orderId,
+        woNumber,
+        poNumber: form.poNumber,
+        distributorName: form.distributorName,
+        distributorPhone: form.distributorPhone,
+        issuedAt: now.getTime(),
+        startDate: form.startDate,
+        dueDate: form.dueDate,
+        status: "issued",
+        priority: form.priority,
+        orderType: form.orderType,
+        totalDoors,
+        totalValue: totalDoors * 1800,
+        doors: form.doors,
+        deptTasks: form.deptTasks,
+        supervisorName: form.supervisorName,
+        notes: form.notes || undefined,
+        progressPercent: 0,
+      });
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "تعذر إنشاء أمر التشغيل. تحقق من الطلب التجاري ثم أعد المحاولة"
+      );
+      return;
+    }
 
     onCreated({ woNumber });
 
@@ -1779,6 +1859,7 @@ export default function CreateWorkOrderWizard({
             ) : (
               <Button
                 onClick={handleSubmit}
+                disabled={createMutation.isPending}
                 className="gap-2 px-6"
                 style={{ background: "oklch(0.50 0.16 140)" }}
               >

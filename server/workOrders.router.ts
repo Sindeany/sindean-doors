@@ -1,7 +1,62 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { db, schema } from "./db.js";
 import { eq, desc } from "drizzle-orm";
 import { router, adminProcedure } from "./trpc.js";
+
+/**
+ * Cancelled legacy orders are already hidden from the admin order list and from
+ * convert-to-work-order. Commercial cancelled and rejected are terminal.
+ * deleteDoorOrderIfEligible already expects a work order on an untouched draft,
+ * so this check does not add an approval requirement.
+ */
+export type WorkOrderLinkRefusal = "missing" | "cancelled" | "rejected";
+
+const WORK_ORDER_LINK_MESSAGES: Record<
+  WorkOrderLinkRefusal,
+  { code: "NOT_FOUND" | "CONFLICT"; message: string }
+> = {
+  missing: { code: "NOT_FOUND", message: "الطلب التجاري غير موجود" },
+  cancelled: { code: "CONFLICT", message: "لا يمكن ربط أمر تشغيل بطلب ملغى" },
+  rejected: {
+    code: "CONFLICT",
+    message: "لا يمكن ربط أمر تشغيل بطلب تجاري مرفوض",
+  },
+};
+
+export function workOrderLinkRefusal(order: {
+  status: string;
+  commercialStatus: string | null;
+} | null): WorkOrderLinkRefusal | null {
+  if (!order) return "missing";
+  if (order.status === "cancelled" || order.commercialStatus === "cancelled") {
+    return "cancelled";
+  }
+  if (order.commercialStatus === "rejected") return "rejected";
+  return null;
+}
+
+export function isUnlinkedOrderInsertError(error: unknown): boolean {
+  const queue: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current as { errno?: unknown; code?: unknown; cause?: unknown };
+    if (record.errno === 1452 || record.code === "ER_NO_REFERENCED_ROW_2") return true;
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return false;
+}
+
+function refusalError(refusal: WorkOrderLinkRefusal): TRPCError {
+  const failure = WORK_ORDER_LINK_MESSAGES[refusal];
+  return new TRPCError({ code: failure.code, message: failure.message });
+}
+
+export const DEMO_WORK_ORDER_SEED_DISABLED =
+  "بذر أوامر التشغيل متوقف. لا يوجد طلب تجريبي يمكن التحقق منه دون استخدام طلبات العملاء";
 
 const woStatusEnum = z.enum([
   "draft",
@@ -25,6 +80,7 @@ export const workOrdersRouter = router({
   create: adminProcedure
     .input(
       z.object({
+        orderId: z.number().int().positive(),
         woNumber: z.string().min(1),
         poNumber: z.string().min(1),
         distributorName: z.string().min(1),
@@ -45,28 +101,51 @@ export const workOrdersRouter = router({
       })
     )
     .mutation(async ({ input }) => {
+      // Same door_orders row lock as commercial cancel/reject and legacy status updates.
+      // The locked read is the only eligibility decision, and the insert shares that transaction.
       const now = Date.now();
-      await db.insert(schema.workOrders).values({
-        woNumber: input.woNumber,
-        poNumber: input.poNumber,
-        distributorName: input.distributorName,
-        distributorPhone: input.distributorPhone,
-        issuedAt: input.issuedAt,
-        startDate: input.startDate,
-        dueDate: input.dueDate,
-        status: input.status,
-        priority: input.priority,
-        orderType: input.orderType,
-        totalDoors: input.totalDoors,
-        totalValue: input.totalValue,
-        doors: input.doors,
-        deptTasks: input.deptTasks,
-        supervisorName: input.supervisorName,
-        notes: input.notes ?? null,
-        progressPercent: input.progressPercent,
-        createdAt: now,
-        updatedAt: now,
-      });
+      try {
+        await db.transaction(async (tx) => {
+          const [order] = await tx
+            .select({
+              id: schema.doorOrders.id,
+              status: schema.doorOrders.status,
+              commercialStatus: schema.doorOrders.commercialStatus,
+            })
+            .from(schema.doorOrders)
+            .where(eq(schema.doorOrders.id, input.orderId))
+            .for("update")
+            .limit(1);
+          const refusal = workOrderLinkRefusal(order ?? null);
+          if (refusal) throw refusalError(refusal);
+          await tx.insert(schema.workOrders).values({
+            orderId: input.orderId,
+            woNumber: input.woNumber,
+            poNumber: input.poNumber,
+            distributorName: input.distributorName,
+            distributorPhone: input.distributorPhone,
+            issuedAt: input.issuedAt,
+            startDate: input.startDate,
+            dueDate: input.dueDate,
+            status: input.status,
+            priority: input.priority,
+            orderType: input.orderType,
+            totalDoors: input.totalDoors,
+            totalValue: input.totalValue,
+            doors: input.doors,
+            deptTasks: input.deptTasks,
+            supervisorName: input.supervisorName,
+            notes: input.notes ?? null,
+            progressPercent: input.progressPercent,
+            createdAt: now,
+            updatedAt: now,
+          });
+        });
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        if (isUnlinkedOrderInsertError(error)) throw refusalError("missing");
+        throw error;
+      }
       return { success: true };
     }),
 
@@ -127,109 +206,27 @@ export const workOrdersRouter = router({
       return { success: true };
     }),
 
-  // ── بيانات تجريبية ───────────────────────────────────────
-  seed: adminProcedure.mutation(async () => {
-    const now = Date.now();
-    const d = (days: number) =>
-      new Date(now + days * 86_400_000).toISOString().split("T")[0];
-
-    const makeTasks = (
-      qty: number,
-      status: string,
-      pct: number,
-      start: string,
-      due: string
-    ) =>
-      ["door_line", "frame_line", "accessories", "qc", "packing"].map(
-        deptId => ({
-          deptId,
-          quantity: qty,
-          unit:
-            deptId === "frame_line"
-              ? "إطار"
-              : deptId === "accessories"
-                ? "طقم"
-                : "باب",
-          specs: "حسب الطلب",
-          assignedTo:
-            deptId === "qc"
-              ? "م. سارة"
-              : deptId === "packing"
-                ? "فريق التغليف"
-                : "فريق خط A",
-          startDate: start,
-          dueDate: due,
-          status,
-          completedQty: Math.round((qty * pct) / 100),
-          notes: "",
+  // Demonstration rows are refused. There is no verifiable demo-order marker,
+  // so this procedure must not read or write customer orders.
+  seed: adminProcedure
+    .input(
+      z
+        .object({
+          testOrderId: z.number().int().positive(),
         })
-      );
-
-    await db.insert(schema.workOrders).values([
-      {
-        woNumber: "WO-2026-0001",
-        poNumber: "SND-0453",
-        distributorName: "مجموعة الراشد العقارية",
-        distributorPhone: "0501234567",
-        issuedAt: now - 8 * 86_400_000,
-        startDate: d(-8),
-        dueDate: d(6),
-        status: "in_progress",
-        priority: "urgent",
-        orderType: "standard",
-        totalDoors: 120,
-        totalValue: 216000,
-        doors: [],
-        deptTasks: makeTasks(120, "in_progress", 60, d(-8), d(6)),
-        supervisorName: "م. خالد العتيبي",
-        notes: "أولوية قصوى - مشروع سكني",
-        progressPercent: 60,
-        createdAt: now - 8 * 86_400_000,
-        updatedAt: now - 1 * 86_400_000,
-      },
-      {
-        woNumber: "WO-2026-0002",
-        poNumber: "SND-0455",
-        distributorName: "مؤسسة الإتقان للمقاولات",
-        distributorPhone: "0507654321",
-        issuedAt: now - 5 * 86_400_000,
-        startDate: d(-5),
-        dueDate: d(9),
-        status: "issued",
-        priority: "normal",
-        orderType: "standard",
-        totalDoors: 60,
-        totalValue: 108000,
-        doors: [],
-        deptTasks: makeTasks(60, "issued", 0, d(-5), d(9)),
-        supervisorName: "م. سعد الغامدي",
-        notes: "",
-        progressPercent: 0,
-        createdAt: now - 5 * 86_400_000,
-        updatedAt: now - 5 * 86_400_000,
-      },
-      {
-        woNumber: "WO-2026-0003",
-        poNumber: "SND-0449",
-        distributorName: "شركة الديار للتطوير",
-        distributorPhone: "0551112233",
-        issuedAt: now - 18 * 86_400_000,
-        startDate: d(-18),
-        dueDate: d(-4),
-        status: "completed",
-        priority: "vip",
-        orderType: "custom",
-        totalDoors: 80,
-        totalValue: 180000,
-        doors: [],
-        deptTasks: makeTasks(80, "completed", 100, d(-18), d(-4)),
-        supervisorName: "م. فهد الحربي",
-        notes: "تصميم مخصص VIP",
-        progressPercent: 100,
-        createdAt: now - 18 * 86_400_000,
-        updatedAt: now - 4 * 86_400_000,
-      },
-    ]);
-    return { success: true };
-  }),
+        .strict()
+        .optional()
+    )
+    .mutation(() => {
+      if (process.env.NODE_ENV === "production") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "بذر أوامر التشغيل غير متاح في بيئة الإنتاج",
+        });
+      }
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: DEMO_WORK_ORDER_SEED_DISABLED,
+      });
+    }),
 });
