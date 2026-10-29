@@ -23,6 +23,10 @@ import {
   PAYMENT_DESK_HISTORY_LIMIT,
   PAYMENT_DESK_PAID_EXCEEDS_TOTAL,
   PAYMENT_RECORDED_EVENT,
+  CANONICAL_UUID_PATTERN,
+  IDEMPOTENCY_KEY_INVALID,
+  IDEMPOTENCY_PAYLOAD_MISMATCH,
+  IDEMPOTENCY_WINNER_UNVERIFIED,
   AdvancePaymentError,
   remainingAdvanceMinor,
   requiredAdvanceMinor,
@@ -55,6 +59,7 @@ type PaymentRow = {
   doorOrderId: number;
   amountMinor: bigint;
   reference: string | null;
+  idempotencyKey?: string | null;
   recordedByStaffUserId: number;
   receivedAt: number;
   createdAt: number;
@@ -78,6 +83,10 @@ const state = vi.hoisted(() => ({
   lockReleases: 0,
   touched: [] as string[],
   onOrderLock: null as null | (() => void),
+  idempotencyLookupMisses: 0,
+  unrelatedDuplicateIndex: null as string | null,
+  forceIdempotencyDuplicate: false,
+  forceDeadlock: false,
 }));
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -188,6 +197,14 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
     return state.policies.filter((row) => row.isCurrent === 1);
   }
   if (table === schema.orderPayments) {
+    const key = values.find((value) => typeof value === "string" && CANONICAL_UUID_PATTERN.test(value));
+    if (key && state.idempotencyLookupMisses > 0) {
+      state.idempotencyLookupMisses -= 1;
+      return [];
+    }
+    if (key != null) {
+      return state.payments.filter((row) => row.idempotencyKey === key);
+    }
     const orderId = numericValues(values)[0];
     return state.payments.filter((row) => row.doorOrderId === orderId);
   }
@@ -334,12 +351,45 @@ function applyInsert(table: unknown, row: Record<string, unknown>) {
     return { insertId: id };
   }
   if (table === schema.orderPayments) {
+    if (state.forceDeadlock) {
+      const driver = new Error("Deadlock found when trying to get lock; try restarting transaction");
+      (driver as Error & { errno: number; code: string; sqlState: string }).errno = 1213;
+      (driver as Error & { errno: number; code: string; sqlState: string }).code = "ER_LOCK_DEADLOCK";
+      (driver as Error & { errno: number; code: string; sqlState: string }).sqlState = "40001";
+      const wrapped = new Error("Failed query: insert");
+      wrapped.cause = driver;
+      throw wrapped;
+    }
+    if (state.forceIdempotencyDuplicate) {
+      const err: any = new Error(
+        "Duplicate entry 'forced' for key 'order_payments_idempotency_key_uq'"
+      );
+      err.code = "ER_DUP_ENTRY";
+      err.errno = 1062;
+      throw err;
+    }
+    if (state.unrelatedDuplicateIndex) {
+      const err: any = new Error(`Duplicate entry 'other' for key '${state.unrelatedDuplicateIndex}'`);
+      err.code = "ER_DUP_ENTRY";
+      err.errno = 1062;
+      throw err;
+    }
+    if (row.idempotencyKey != null) {
+      const dup = state.payments.find((p) => p.idempotencyKey === row.idempotencyKey);
+      if (dup) {
+        const err: any = new Error("Duplicate entry 'dup' for key 'order_payments_idempotency_key_uq'");
+        err.code = "ER_DUP_ENTRY";
+        err.errno = 1062;
+        throw err;
+      }
+    }
     const id = state.nextPaymentId++;
     state.payments.push({
       id,
       doorOrderId: Number(row.doorOrderId),
       amountMinor: row.amountMinor as bigint,
       reference: (row.reference as string | null) ?? null,
+      idempotencyKey: (row.idempotencyKey as string | null) ?? null,
       recordedByStaffUserId: Number(row.recordedByStaffUserId),
       receivedAt: Number(row.receivedAt),
       createdAt: Number(row.createdAt),
@@ -414,7 +464,32 @@ function caller(identity: StaffIdentity | null, extra: Record<string, unknown> =
     if (!presented) return null;
     return sessions.get(presented) ?? null;
   });
-  return appRouter.createCaller({ staffToken: token, ...extra });
+  const c = appRouter.createCaller({ staffToken: token, ...extra });
+  return new Proxy(c, {
+    get(target, prop, receiver) {
+      if (prop === "advance") {
+        const adv = Reflect.get(target, prop, receiver);
+        return new Proxy(adv, {
+          get(advTarget, advProp, advReceiver) {
+            if (advProp === "recordPayment") {
+              return (input: any) => {
+                const payload = {
+                  idempotencyKey: input?.idempotencyKey ?? crypto.randomUUID(),
+                  ...input,
+                };
+                return advTarget.recordPayment(payload);
+              };
+            }
+            if (advProp === "rawRecordPayment") {
+              return advTarget.recordPayment;
+            }
+            return Reflect.get(advTarget, advProp, advReceiver);
+          },
+        });
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
 }
 
 function seed(partial: Partial<OrderRow> = {}) {
@@ -458,6 +533,10 @@ beforeEach(() => {
   state.lockReleases = 0;
   state.touched = [];
   state.onOrderLock = null;
+  state.idempotencyLookupMisses = 0;
+  state.unrelatedDuplicateIndex = null;
+  state.forceIdempotencyDuplicate = false;
+  state.forceDeadlock = false;
   sessions.clear();
   validateStaffSession.mockReset();
 });
@@ -2092,5 +2171,329 @@ describe("staff payment desk read", () => {
       caller(staff(["sales_coordinator"], 42)).advance.recordPayment({ orderId: 7, amountMinor: "100" })
     ).rejects.toMatchObject({ code: "CONFLICT" });
     expect(state.payments).toHaveLength(0);
+  });
+});
+
+describe("payment idempotency", () => {
+  it("replays the identical request safely and returns replayed: true with original receipt", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    const key = "11111111-2222-4333-8444-555555555555";
+
+    const first = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 25000,
+      reference: "TRX-IDEMP-1",
+      idempotencyKey: key,
+    });
+    expect(first).toMatchObject({
+      paymentId: 1,
+      orderId: 7,
+      canonicalNumber: "SD-2026-000007",
+      amountMinor: "25000",
+      replayed: false,
+    });
+    expect(state.payments).toHaveLength(1);
+    expect(state.audits).toHaveLength(1);
+    expect(state.payments[0]?.idempotencyKey).toBe(key);
+
+    // Replay with exact same payload:
+    const replay = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 25000,
+      reference: "TRX-IDEMP-1",
+      idempotencyKey: key,
+    });
+    expect(replay).toMatchObject({
+      paymentId: 1,
+      orderId: 7,
+      canonicalNumber: "SD-2026-000007",
+      amountMinor: "25000",
+      replayed: true,
+    });
+
+    // Exactly one payment row and one audit event exist:
+    expect(state.payments).toHaveLength(1);
+    expect(state.audits).toHaveLength(1);
+  });
+
+  it("replays safely even after the order is fully settled", async () => {
+    readyForPayment({ acceptedTotalMinor: 50000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    const key = "22222222-3333-4444-8555-666666666666";
+
+    // Full payment:
+    const first = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 50000,
+      reference: "SETTLE-ALL",
+      idempotencyKey: key,
+    });
+    expect(first.paymentId).toBe(1);
+
+    // Replay when remaining balance is now 0:
+    const replay = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 50000,
+      reference: "SETTLE-ALL",
+      idempotencyKey: key,
+    });
+    expect(replay).toMatchObject({
+      paymentId: 1,
+      replayed: true,
+    });
+    expect(state.payments).toHaveLength(1);
+  });
+
+  it("replays safely even after the order has been cancelled", async () => {
+    readyForPayment({ acceptedTotalMinor: 50000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    const key = "33333333-4444-4555-8666-777777777777";
+
+    const first = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 20000,
+      reference: "BEFORE-CANCEL",
+      idempotencyKey: key,
+    });
+    expect(first.paymentId).toBe(1);
+
+    // Order is cancelled later:
+    state.orders.get(7)!.commercialStatus = "cancelled";
+
+    // Replay must still return original receipt:
+    const replay = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 20000,
+      reference: "BEFORE-CANCEL",
+      idempotencyKey: key,
+    });
+    expect(replay).toMatchObject({
+      paymentId: 1,
+      replayed: true,
+    });
+    expect(state.payments).toHaveLength(1);
+  });
+
+  it("conflicts when the same key is reused with different amount, reference, actor, or order", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    seed({
+      id: 8,
+      canonicalNumber: "SD-2026-000008",
+      commercialStatus: "approved",
+      approvedBomRuleSetId: 1,
+      acceptedTotalMinor: 100000n,
+    });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    const key = "44444444-5555-4666-8777-888888888888";
+
+    await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 10000,
+      reference: "REF-A",
+      idempotencyKey: key,
+    });
+
+    // Mismatched amount:
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 20000,
+        reference: "REF-A",
+        idempotencyKey: key,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_PAYLOAD_MISMATCH });
+
+    // Mismatched reference:
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 10000,
+        reference: "REF-B",
+        idempotencyKey: key,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_PAYLOAD_MISMATCH });
+
+    // Mismatched actor:
+    const otherCoordinator = caller(staff(["sales_coordinator"], 99));
+    await expect(
+      otherCoordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 10000,
+        reference: "REF-A",
+        idempotencyKey: key,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_PAYLOAD_MISMATCH });
+
+    // Mismatched order:
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 8,
+        amountMinor: 10000,
+        reference: "REF-A",
+        idempotencyKey: key,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_PAYLOAD_MISMATCH });
+
+    expect(state.payments).toHaveLength(1);
+  });
+
+  it("rejects missing or malformed idempotency keys at the schema gate", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+
+    // Missing key:
+    await expect(
+      (coordinator.advance as any).rawRecordPayment({
+        orderId: 7,
+        amountMinor: 10000,
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    // Malformed formats:
+    for (const badKey of [
+      "",
+      "not-a-uuid",
+      "12345",
+      "11111111-2222-4333-8444-55555555555G",
+      "11111111-2222-4333-8444-555555555555-extra",
+      "11111111-2222-4333-8444-55555555555",
+      "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".toUpperCase(),
+      "11111111-2222-1333-8444-555555555555",
+      "11111111-2222-3333-8444-555555555555",
+      "11111111-2222-5333-8444-555555555555",
+      "11111111-2222-4333-c444-555555555555",
+    ]) {
+      await expect(
+        coordinator.advance.recordPayment({
+          orderId: 7,
+          amountMinor: 10000,
+          idempotencyKey: badKey,
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+
+    expect(state.payments).toHaveLength(0);
+  });
+
+  it("allows distinct keys on the same order to succeed independently within remaining balance", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+
+    const p1 = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 20000,
+      reference: "PART-1",
+      idempotencyKey: "aaaaaaaa-1111-4111-8111-111111111111",
+    });
+    const p2 = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 30000,
+      reference: "PART-2",
+      idempotencyKey: "bbbbbbbb-2222-4222-8222-222222222222",
+    });
+
+    expect(p1.paymentId).toBe(1);
+    expect(p2.paymentId).toBe(2);
+    expect(p1.replayed).toBe(false);
+    expect(p2.replayed).toBe(false);
+    expect(state.payments).toHaveLength(2);
+    expect(state.audits).toHaveLength(2);
+  });
+
+  it("does not replay a payment when a nested deadlock aborts the insert", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    state.forceDeadlock = true;
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 10000,
+        reference: "DEADLOCK",
+        idempotencyKey: "abababab-1111-4111-8111-111111111111",
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "تعارض في عملية الدفعة المقدمة",
+    });
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("recovers a matching winner only after a duplicate of the idempotency unique index", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    const key = "cccccccc-3333-4333-8333-333333333333";
+    const first = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 10000,
+      reference: "RACE",
+      idempotencyKey: key,
+    });
+    expect(state.audits).toHaveLength(1);
+    state.idempotencyLookupMisses = 1;
+    const replay = await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 10000,
+      reference: "RACE",
+      idempotencyKey: key,
+    });
+    expect(replay).toMatchObject({ paymentId: first.paymentId, replayed: true, amountMinor: "10000" });
+    expect(state.payments).toHaveLength(1);
+    expect(state.audits).toHaveLength(1);
+  });
+
+  it("does not treat an unrelated unique-index violation as an idempotent replay", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    state.unrelatedDuplicateIndex = "door_orders.canonical_number";
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 10000,
+        reference: "OTHER",
+        idempotencyKey: "dddddddd-4444-4444-8444-444444444444",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: "تعارض في عملية الدفعة المقدمة" });
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("fails closed when the idempotency duplicate has no readable winner", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    state.forceIdempotencyDuplicate = true;
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 10000,
+        idempotencyKey: "eeeeeeee-5555-4555-8555-555555555555",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_WINNER_UNVERIFIED });
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("fails closed when the duplicate winner payload does not match", async () => {
+    readyForPayment({ acceptedTotalMinor: 100000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    const key = "ffffffff-6666-4666-8666-666666666666";
+    await coordinator.advance.recordPayment({
+      orderId: 7,
+      amountMinor: 10000,
+      reference: "OWN",
+      idempotencyKey: key,
+    });
+    state.idempotencyLookupMisses = 1;
+    await expect(
+      coordinator.advance.recordPayment({
+        orderId: 7,
+        amountMinor: 20000,
+        reference: "OWN",
+        idempotencyKey: key,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_PAYLOAD_MISMATCH });
+    expect(state.payments).toHaveLength(1);
+    expect(state.audits).toHaveLength(1);
   });
 });

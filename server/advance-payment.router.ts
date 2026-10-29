@@ -2,6 +2,8 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import {
   AdvancePaymentError,
+  CANONICAL_UUID_PATTERN,
+  IDEMPOTENCY_KEY_INVALID,
   coercePositiveMinor,
   publishAdvancePolicy,
   readAdvanceEligibility,
@@ -65,6 +67,9 @@ export const advanceRouter = router({
           orderId,
           amountMinor: positiveMinor,
           reference: z.string().max(128).nullable().optional(),
+          idempotencyKey: z
+            .string()
+            .regex(CANONICAL_UUID_PATTERN, IDEMPOTENCY_KEY_INVALID),
         })
         .strict()
     )
@@ -74,7 +79,8 @@ export const advanceRouter = router({
           ctx.staff.userId,
           input.orderId,
           input.amountMinor,
-          input.reference
+          input.reference,
+          input.idempotencyKey
         );
       } catch (error) {
         rethrow(error);

@@ -8,7 +8,7 @@
  * Server read/authorization behavior is covered in advance-payment.test.ts.
  */
 import { readFileSync } from "fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   adminAreaShouldRedirectOnUnauthorized,
   isStaffGatedAdminProcedure,
@@ -17,26 +17,40 @@ import {
   MAX_MINOR_UNITS,
   PAYMENT_DESK_PATH,
   PAYMENT_REFERENCE_MAX_LENGTH,
+  CANONICAL_UUID_PATTERN,
   REFRESH_FAILED_AFTER_PAYMENT_WARNING,
   SAR_ERROR_MESSAGES,
   STALE_FINANCIALS_WARNING,
   UNCERTAIN_PAYMENT_MESSAGE,
   acceptedTotalSubmitBlock,
   canUsePaymentDesk,
+  applyHistoryRefresh,
   classifyPaymentFailure,
+  clearTransmittedIntent,
   commercialStatusLabelAr,
+  dispatchNewPayment,
+  dispatchRecovery,
   formatMinorAsSar,
   formatReceivedAt,
+  generatePaymentIdempotencyKey,
+  isValidIdempotencyKey,
+  loadPaymentIntent,
   minorExceeds,
   normalizeCanonicalInput,
   paymentDeskAccess,
   paymentDeskPageAccess,
+  paymentIntentStorageKey,
   paymentSubmitBlock,
   parseSarToMinor,
+  persistTransmittedIntent,
+  shouldClearIntentAfterInitialError,
+  shouldClearIntentAfterRecoveryError,
   updateOrderSessionMap,
   validateAcceptedTotalForm,
   validatePaymentForm,
+  type IntentStorage,
   type OrderSessionState,
+  type TransmittedPaymentIntent,
 } from "@/lib/staffOrderPayment";
 
 function source(path: string): string {
@@ -379,10 +393,9 @@ describe("payment desk page wiring", () => {
     expect(page).toContain('access === "needs_staff_identity"');
   });
 
-  it("keeps nothing about the session or money in browser storage, so reload re-reads the cookie session", () => {
+  it("keeps nothing about the session or money in persistent browser storage", () => {
     for (const text of [page, lib]) {
       expect(text).not.toContain("localStorage");
-      expect(text).not.toContain("sessionStorage");
       expect(text).not.toContain("document.cookie");
     }
   });
@@ -393,7 +406,8 @@ describe("payment desk page wiring", () => {
     expect(lookup.indexOf('if (access !== "allowed") return;')).toBeLessThan(
       lookup.indexOf("normalizeCanonicalInput")
     );
-    expect(page).toContain("{lookup && <OrderPaymentDesk");
+    expect(page).toContain("{lookup && meQuery.data && (");
+    expect(page).toContain("canonicalNumber={lookup}");
   });
 
   it("uses only the existing financial procedures and the new read query", () => {
@@ -420,8 +434,10 @@ describe("payment desk page wiring", () => {
     ]) {
       expect(page).not.toContain(forbidden);
     }
-    expect(page).not.toContain("actorStaffUserId");
     expect(page).not.toContain("recordedByStaffUserId");
+    expect(page).toContain("actorStaffUserId={meQuery.data.userId}");
+    expect(page).toContain("recordPayment.mutate(request)");
+    expect(page).not.toMatch(/recordPayment\.mutate\(\{[^}]*actor/);
   });
 
   it("sends the order id from the server read and exact string minor units", () => {
@@ -507,18 +523,21 @@ describe("payment desk page wiring", () => {
       page.indexOf("// Accepted-total state")
     );
     expect(mutationBlock).toContain("retry: false");
-    expect(mutationBlock).toContain("classifyPaymentFailure(error)");
+    expect(mutationBlock).toContain("shouldClearIntentAfterInitialError(error)");
     expect(mutationBlock).toContain("setUncertain(true)");
   });
 
-  it("holds further payments after an uncertain outcome until the history has been refreshed", () => {
+  it("does not treat a history refresh as resolution of an unresolved payment intent", () => {
     expect(page).toContain("UNCERTAIN_PAYMENT_MESSAGE");
     expect(page).toContain('data-testid="payment-uncertain"');
-    expect(page).toContain("تحديث السجل ثم المتابعة");
+    expect(page).toContain("تحديث السجل للاطلاع");
+    expect(page).toContain("تحديث سجل الدفعات لا يؤكد أن الدفعة سُجلت ولا يغلق نية الدفع.");
     const refresh = page.slice(page.indexOf("const onRefreshHistory"), page.indexOf("const onSubmitPayment"));
     expect(refresh).toContain("deskQuery.refetch()");
-    expect(refresh).toContain("if (result.isSuccess) setUncertain(false)");
-    expect(page).toContain("uncertain,");
+    expect(refresh).toContain("applyHistoryRefresh");
+    expect(refresh).not.toContain("setUncertain(false)");
+    expect(refresh).not.toContain("clearTransmittedIntent");
+    expect(page).toContain('data-testid="payment-recover"');
   });
 
   it("reports success from the server mutation result and refetches balances and history", () => {
@@ -724,6 +743,378 @@ describe("payment desk page wiring", () => {
       expect(page).toContain("const [orderSessions, setOrderSessions] = useState<Record<string, OrderSessionState>>({});");
       expect(page).toContain("sessionState={orderSessions[lookup]}");
       expect(page).toContain("updateOrderSessionMap(prev, lookup, patch)");
+    });
+  });
+
+  describe("payment intent idempotency lifecycle", () => {
+    function createMockStorage(): Storage {
+      const map = new Map<string, string>();
+      return {
+        getItem: (key: string) => map.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          map.set(key, value);
+        },
+        removeItem: (key: string) => {
+          map.delete(key);
+        },
+        clear: () => map.clear(),
+        key: (index: number) => [...map.keys()][index] ?? null,
+        get length() {
+          return map.size;
+        },
+      };
+    }
+
+    it("generates a valid canonical lowercase UUID for payment idempotency", () => {
+      const key1 = generatePaymentIdempotencyKey();
+      const key2 = generatePaymentIdempotencyKey();
+      expect(isValidIdempotencyKey(key1)).toBe(true);
+      expect(isValidIdempotencyKey(key2)).toBe(true);
+      expect(key1).not.toBe(key2);
+      expect(CANONICAL_UUID_PATTERN.test(key1)).toBe(true);
+      expect(key1).toBe(key1.toLowerCase());
+    });
+
+    it("validates idempotency key format strictly", () => {
+      expect(isValidIdempotencyKey("f47ac10b-58cc-4372-a567-0e02b2c3d479")).toBe(true);
+      expect(isValidIdempotencyKey("11111111-2222-1333-8444-555555555555")).toBe(false);
+      expect(isValidIdempotencyKey("11111111-2222-3333-8444-555555555555")).toBe(false);
+      expect(isValidIdempotencyKey("11111111-2222-5333-8444-555555555555")).toBe(false);
+      expect(isValidIdempotencyKey("11111111-2222-4333-c444-555555555555")).toBe(false);
+      expect(isValidIdempotencyKey("F47AC10B-58CC-4372-A567-0E02B2C3D479")).toBe(false);
+      expect(isValidIdempotencyKey("not-a-uuid")).toBe(false);
+      expect(isValidIdempotencyKey("")).toBe(false);
+      expect(isValidIdempotencyKey(null)).toBe(false);
+      expect(isValidIdempotencyKey(undefined)).toBe(false);
+      expect(isValidIdempotencyKey(12345)).toBe(false);
+    });
+
+    function memoryStorage(): IntentStorage & { raw: Map<string, string> } {
+      const raw = new Map<string, string>();
+      return {
+        raw,
+        getItem: (key: string) => raw.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          raw.set(key, value);
+        },
+        removeItem: (key: string) => {
+          raw.delete(key);
+        },
+      };
+    }
+
+    function transmitted(overrides: Partial<TransmittedPaymentIntent> = {}): TransmittedPaymentIntent {
+      return {
+        idempotencyKey: "11111111-2222-4333-8444-555555555555",
+        orderId: 7,
+        canonicalNumber: "SD-2026-000007",
+        actorStaffUserId: 42,
+        amountMinor: "1050",
+        normalizedReference: "TRX-1",
+        state: "transmitted",
+        createdAt: 1700000000000,
+        ...overrides,
+      };
+    }
+
+    it("creates isolated storage keys per canonical order", () => {
+      expect(paymentIntentStorageKey("SD-2026-000001")).toBe("sindian_payment_intent:SD-2026-000001");
+      expect(paymentIntentStorageKey("sd-2026-000001  ")).toBe("sindian_payment_intent:SD-2026-000001");
+    });
+
+    it("round-trips an immutable transmitted intent and clears it only for its actor", () => {
+      const storage = memoryStorage();
+      const intent = transmitted();
+      expect(persistTransmittedIntent(intent, storage).ok).toBe(true);
+      expect(loadPaymentIntent("SD-2026-000007", 42, storage)).toEqual({ status: "ready", intent });
+      expect(clearTransmittedIntent("SD-2026-000007", 99, storage).cleared).toBe(false);
+      expect(loadPaymentIntent("SD-2026-000007", 42, storage)).toEqual({ status: "ready", intent });
+      expect(clearTransmittedIntent("SD-2026-000007", 42, storage).cleared).toBe(true);
+      expect(loadPaymentIntent("SD-2026-000007", 42, storage).status).toBe("empty");
+    });
+
+    it("fails closed on corrupt storage and does not overwrite it", () => {
+      const storage = memoryStorage();
+      const key = paymentIntentStorageKey("SD-2026-000007");
+      storage.setItem(key, "not-valid-json");
+      expect(loadPaymentIntent("SD-2026-000007", 42, storage).status).toBe("unreadable");
+      const mutate = vi.fn();
+      const sent = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 7,
+          canonicalNumber: "SD-2026-000007",
+          amountMinor: "1050",
+          reference: null,
+          storage,
+          now: 1,
+          createKey: () => "22222222-3333-4333-8333-333333333333",
+        },
+        mutate
+      );
+      expect(sent.sent).toBe(false);
+      expect(mutate).not.toHaveBeenCalled();
+      expect(storage.raw.get(key)).toBe("not-valid-json");
+    });
+
+    it("does not submit when session storage throws QuotaExceededError", () => {
+      const storage: IntentStorage = {
+        getItem: () => null,
+        setItem: () => {
+          const error = new Error("quota");
+          error.name = "QuotaExceededError";
+          throw error;
+        },
+        removeItem: () => undefined,
+      };
+      const mutate = vi.fn();
+      const sent = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 7,
+          canonicalNumber: "SD-2026-000007",
+          amountMinor: "1050",
+          reference: "TRX-1",
+          storage,
+          now: 5,
+          createKey: () => "11111111-2222-4333-8444-555555555555",
+        },
+        mutate
+      );
+      expect(sent).toEqual({ sent: false, reason: "quota" });
+      expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it("does not submit when storage is unavailable and does not invent an in-memory intent", () => {
+      const mutate = vi.fn();
+      const sent = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 7,
+          canonicalNumber: "SD-2026-000007",
+          amountMinor: "1050",
+          reference: null,
+          storage: null,
+          now: 5,
+          createKey: () => "11111111-2222-4333-8444-555555555555",
+        },
+        mutate
+      );
+      expect(sent).toEqual({ sent: false, reason: "unavailable" });
+      expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it("keeps the original key when the amount or reference is edited after a lost response", () => {
+      const storage = memoryStorage();
+      const mutate = vi.fn();
+      const first = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 7,
+          canonicalNumber: "SD-2026-000007",
+          amountMinor: "1050",
+          reference: "TRX-1",
+          storage,
+          now: 10,
+          createKey: () => "11111111-2222-4333-8444-555555555555",
+        },
+        mutate
+      );
+      expect(first.sent).toBe(true);
+      expect(mutate).toHaveBeenCalledTimes(1);
+      const editedAmount = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 7,
+          canonicalNumber: "SD-2026-000007",
+          amountMinor: "2000",
+          reference: "TRX-1",
+          storage,
+          now: 11,
+          createKey: () => "22222222-3333-4333-8333-333333333333",
+        },
+        mutate
+      );
+      const editedReference = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 7,
+          canonicalNumber: "SD-2026-000007",
+          amountMinor: "1050",
+          reference: "TRX-CHANGED",
+          storage,
+          now: 12,
+          createKey: () => "33333333-4444-4444-8444-444444444444",
+        },
+        mutate
+      );
+      expect(editedAmount).toEqual({ sent: false, reason: "unresolved_intent" });
+      expect(editedReference).toEqual({ sent: false, reason: "unresolved_intent" });
+      expect(mutate).toHaveBeenCalledTimes(1);
+      const restored = loadPaymentIntent("SD-2026-000007", 42, storage);
+      expect(restored.status).toBe("ready");
+      if (restored.status === "ready") {
+        expect(restored.intent.idempotencyKey).toBe("11111111-2222-4333-8444-555555555555");
+        expect(restored.intent.amountMinor).toBe("1050");
+        expect(restored.intent.normalizedReference).toBe("TRX-1");
+      }
+    });
+
+    it("does not resolve an intent when payment history is refreshed", () => {
+      const storage = memoryStorage();
+      expect(persistTransmittedIntent(transmitted(), storage).ok).toBe(true);
+      const refreshed = applyHistoryRefresh({
+        uncertain: true,
+        refreshFailed: true,
+        intentUnresolved: true,
+      });
+      expect(refreshed.resolvesIntent).toBe(false);
+      expect(refreshed.uncertain).toBe(true);
+      expect(refreshed.refreshFailed).toBe(false);
+      const still = loadPaymentIntent("SD-2026-000007", 42, storage);
+      expect(still.status).toBe("ready");
+    });
+
+    it("reloads the same immutable payload and replays it without a new key", () => {
+      const storage = memoryStorage();
+      expect(persistTransmittedIntent(transmitted(), storage).ok).toBe(true);
+      const reloaded = loadPaymentIntent("SD-2026-000007", 42, storage);
+      expect(reloaded.status).toBe("ready");
+      const mutate = vi.fn();
+      const createKey = vi.fn(() => "99999999-9999-4999-8999-999999999999");
+      const recovery = dispatchRecovery(
+        { canonicalNumber: "SD-2026-000007", actorStaffUserId: 42, storage },
+        mutate
+      );
+      expect(recovery.sent).toBe(true);
+      expect(createKey).not.toHaveBeenCalled();
+      expect(mutate).toHaveBeenCalledWith({
+        orderId: 7,
+        amountMinor: "1050",
+        reference: "TRX-1",
+        idempotencyKey: "11111111-2222-4333-8444-555555555555",
+      });
+    });
+
+    it("allows recovery without regard to whether a new payment would be eligible", () => {
+      const storage = memoryStorage();
+      expect(persistTransmittedIntent(transmitted(), storage).ok).toBe(true);
+      const mutate = vi.fn();
+      expect(
+        dispatchRecovery({ canonicalNumber: "SD-2026-000007", actorStaffUserId: 42, storage }, mutate).sent
+      ).toBe(true);
+      expect(
+        paymentSubmitBlock({
+          pending: false,
+          uncertain: true,
+          canRecordPayment: false,
+          unresolvedIntent: true,
+        })
+      ).toBe("unresolved");
+      expect(mutate).toHaveBeenCalledTimes(1);
+    });
+
+    it("hides employee A's intent from employee B and restores it for A", () => {
+      const storage = memoryStorage();
+      expect(persistTransmittedIntent(transmitted({ actorStaffUserId: 7 }), storage).ok).toBe(true);
+      const seenByB = loadPaymentIntent("SD-2026-000007", 8, storage);
+      expect(seenByB).toEqual({ status: "foreign_actor" });
+      expect(JSON.stringify(seenByB)).not.toContain("1050");
+      expect(JSON.stringify(seenByB)).not.toContain("TRX-1");
+      expect(JSON.stringify(seenByB)).not.toContain("11111111");
+      const mutate = vi.fn();
+      expect(
+        dispatchNewPayment(
+          {
+            actorStaffUserId: 8,
+            orderId: 7,
+            canonicalNumber: "SD-2026-000007",
+            amountMinor: "5000",
+            reference: "B",
+            storage,
+            now: 2,
+            createKey: () => "22222222-3333-4333-8333-333333333333",
+          },
+          mutate
+        ).sent
+      ).toBe(false);
+      expect(
+        dispatchRecovery({ canonicalNumber: "SD-2026-000007", actorStaffUserId: 8, storage }, mutate).sent
+      ).toBe(false);
+      expect(clearTransmittedIntent("SD-2026-000007", 8, storage).cleared).toBe(false);
+      expect(mutate).not.toHaveBeenCalled();
+      const seenByA = loadPaymentIntent("SD-2026-000007", 7, storage);
+      expect(seenByA.status).toBe("ready");
+      if (seenByA.status === "ready") {
+        expect(seenByA.intent.idempotencyKey).toBe("11111111-2222-4333-8444-555555555555");
+        expect(seenByA.intent.amountMinor).toBe("1050");
+      }
+    });
+
+    it("does not erase the intent when recovery is rejected for auth or payload mismatch", () => {
+      const storage = memoryStorage();
+      expect(persistTransmittedIntent(transmitted(), storage).ok).toBe(true);
+      for (const error of [
+        { data: { code: "UNAUTHORIZED" }, message: "يرجى تسجيل الدخول" },
+        { data: { code: "FORBIDDEN" }, message: "ليست لديك صلاحية هذا الإجراء" },
+        { data: { code: "CONFLICT" }, message: "مفتاح عدم التكرار مستخدم مسبقاً ببيانات مختلفة" },
+      ]) {
+        expect(shouldClearIntentAfterRecoveryError(error)).toBe(false);
+      }
+      expect(shouldClearIntentAfterInitialError({ data: { code: "UNAUTHORIZED" } })).toBe(false);
+      expect(shouldClearIntentAfterInitialError({ data: { code: "CONFLICT" }, message: "مبلغ الدفعة يتجاوز الرصيد المتبقي من الإجمالي التعاقدي." })).toBe(true);
+      expect(loadPaymentIntent("SD-2026-000007", 42, storage).status).toBe("ready");
+    });
+
+    it("isolates intents across orders", () => {
+      const storage = memoryStorage();
+      expect(persistTransmittedIntent(transmitted(), storage).ok).toBe(true);
+      const mutate = vi.fn();
+      const other = dispatchNewPayment(
+        {
+          actorStaffUserId: 42,
+          orderId: 8,
+          canonicalNumber: "SD-2026-000008",
+          amountMinor: "2000",
+          reference: null,
+          storage,
+          now: 3,
+          createKey: () => "22222222-3333-4333-8333-333333333333",
+        },
+        mutate
+      );
+      expect(other.sent).toBe(true);
+      expect(loadPaymentIntent("SD-2026-000007", 42, storage).status).toBe("ready");
+      if (loadPaymentIntent("SD-2026-000007", 42, storage).status === "ready") {
+        expect(
+          (loadPaymentIntent("SD-2026-000007", 42, storage) as { status: "ready"; intent: TransmittedPaymentIntent })
+            .intent.idempotencyKey
+        ).toBe("11111111-2222-4333-8444-555555555555");
+      }
+    });
+
+    it("structural: page persists before mutation, recovers explicitly, and does not clear on an uncertain result", () => {
+      expect(page).toContain("dispatchNewPayment");
+      expect(page).toContain("dispatchRecovery");
+      expect(page).toContain("receiptMatchesIntent");
+      expect(page).toContain("shouldClearIntentAfterInitialError");
+      expect(page).toContain('data-testid="payment-recover"');
+      expect(page).toContain("actorStaffUserId={meQuery.data.userId}");
+      const submit = page.slice(page.indexOf("const onSubmitPayment"), page.indexOf("const onRecoverPayment"));
+      expect(submit.indexOf("dispatchNewPayment")).toBeLessThan(submit.indexOf("recordPayment.mutate"));
+      expect(submit).not.toContain("generatePaymentIdempotencyKey()");
+      const recover = page.slice(page.indexOf("const onRecoverPayment"), page.indexOf("const onReviewTotal"));
+      expect(recover).toContain("dispatchRecovery");
+      expect(recover).not.toContain("generatePaymentIdempotencyKey");
+      expect(recover).not.toContain("canRecordPayment");
+      const success = page.slice(
+        page.indexOf("onSuccess: async (result) => {"),
+        page.indexOf("onError: async (error) => {")
+      );
+      expect(success.indexOf("receiptMatchesIntent")).toBeLessThan(success.indexOf("clearTransmittedIntent"));
+      const errorBlock = page.slice(page.indexOf("onError: async (error) => {"), page.indexOf("onSettled: () => {"));
+      expect(errorBlock).toContain("attemptKind.current === \"initial\" && shouldClearIntentAfterInitialError");
+      expect(errorBlock).not.toContain("shouldClearIntentAfterRecoveryError");
     });
   });
 });

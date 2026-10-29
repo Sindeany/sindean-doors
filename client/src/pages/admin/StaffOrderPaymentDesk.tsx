@@ -9,7 +9,7 @@
  * The staff session (staffAuth.me) is the only authority here. This page
  * never uses the legacy admin shell or admin session.
  */
-import { FormEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,17 +20,31 @@ import {
   STALE_FINANCIALS_WARNING,
   UNCERTAIN_PAYMENT_MESSAGE,
   acceptedTotalSubmitBlock,
+  FOREIGN_INTENT_MESSAGE,
+  MANUAL_RECONCILIATION_MESSAGE,
+  STORAGE_BLOCKED_MESSAGE,
+  UNRESOLVED_INTENT_MESSAGE,
+  applyHistoryRefresh,
   classifyPaymentFailure,
+  clearTransmittedIntent,
   commercialStatusLabelAr,
+  dispatchNewPayment,
+  dispatchRecovery,
   formatMinorAsSar,
   formatReceivedAt,
+  generatePaymentIdempotencyKey,
+  loadPaymentIntent,
   minorExceeds,
   normalizeCanonicalInput,
   paymentDeskPageAccess,
   paymentSubmitBlock,
+  receiptMatchesIntent,
+  sessionIntentStorage,
+  shouldClearIntentAfterInitialError,
   updateOrderSessionMap,
   validateAcceptedTotalForm,
   validatePaymentForm,
+  type LoadPaymentIntentResult,
   type OrderSessionState,
   type PaymentFormErrors,
   type PaymentOutcome,
@@ -162,15 +176,18 @@ export default function StaffOrderPaymentDesk() {
               )}
             </form>
 
-            {lookup && <OrderPaymentDesk
-              key={lookup}
-              canonicalNumber={lookup}
-              sessionState={orderSessions[lookup]}
-              onSessionStateChange={(patch) =>
-                setOrderSessions((prev) => updateOrderSessionMap(prev, lookup, patch))
-              }
-              onBusyChange={setDeskBusy}
-            />}
+            {lookup && meQuery.data && (
+              <OrderPaymentDesk
+                key={lookup}
+                canonicalNumber={lookup}
+                actorStaffUserId={meQuery.data.userId}
+                sessionState={orderSessions[lookup]}
+                onSessionStateChange={(patch) =>
+                  setOrderSessions((prev) => updateOrderSessionMap(prev, lookup, patch))
+                }
+                onBusyChange={setDeskBusy}
+              />
+            )}
           </>
         )}
       </div>
@@ -180,11 +197,13 @@ export default function StaffOrderPaymentDesk() {
 
 function OrderPaymentDesk({
   canonicalNumber,
+  actorStaffUserId,
   sessionState,
   onSessionStateChange,
   onBusyChange,
 }: {
   canonicalNumber: string;
+  actorStaffUserId: number;
   sessionState?: OrderSessionState;
   onSessionStateChange?: (patch: Partial<OrderSessionState>) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -208,20 +227,51 @@ function OrderPaymentDesk({
   const [uncertain, setUncertain] = useState(sessionState?.uncertain ?? false);
   const [refreshFailed, setRefreshFailed] = useState(sessionState?.refreshFailed ?? false);
   const [refreshingHistory, setRefreshingHistory] = useState(false);
+  const [storageMessage, setStorageMessage] = useState<string | null>(null);
+  const intentStorage = sessionIntentStorage();
+  const [intentView, setIntentView] = useState<LoadPaymentIntentResult>(() =>
+    loadPaymentIntent(canonicalNumber, actorStaffUserId, intentStorage)
+  );
+  const attemptKind = useRef<"initial" | "recovery">("initial");
+
+  const reloadIntent = () => {
+    const next = loadPaymentIntent(canonicalNumber, actorStaffUserId, intentStorage);
+    setIntentView(next);
+    return next;
+  };
+
+  useEffect(() => {
+    const next = loadPaymentIntent(canonicalNumber, actorStaffUserId, intentStorage);
+    setIntentView(next);
+    if (next.status === "ready") setUncertain(true);
+  }, [canonicalNumber, actorStaffUserId, intentStorage]);
 
   const recordPayment = trpc.advance.recordPayment.useMutation({
-    // A payment is never replayed automatically. Staff decide after reading the history.
+    // Never replayed by the client library. Recovery is an explicit staff action.
     retry: false,
     onSuccess: async (result) => {
+      const current = loadPaymentIntent(canonicalNumber, actorStaffUserId, intentStorage);
+      const matched = current.status === "ready" && receiptMatchesIntent(current.intent, result);
+      if (!matched) {
+        setStorageMessage(MANUAL_RECONCILIATION_MESSAGE);
+        setUncertain(true);
+        onSessionStateChange?.({ uncertain: true });
+        onBusyChange?.(false);
+        return;
+      }
+      clearTransmittedIntent(canonicalNumber, actorStaffUserId, intentStorage);
+      reloadIntent();
       const outcome: PaymentOutcome = {
         kind: "success",
         paymentId: result.paymentId,
         amountMinor: result.amountMinor,
         canonicalNumber: result.canonicalNumber,
+        replayed: result.replayed,
       };
       setPaymentOutcome(outcome);
       setPaymentForm({ amount: "", reference: "" });
       setPaymentErrors({});
+      setStorageMessage(null);
       setUncertain(false);
       onSessionStateChange?.({
         paymentOutcome: outcome,
@@ -239,19 +289,26 @@ function OrderPaymentDesk({
       }
     },
     onError: async (error) => {
-      if (classifyPaymentFailure(error) === "uncertain") {
+      const mayClear =
+        attemptKind.current === "initial" && shouldClearIntentAfterInitialError(error);
+      if (!mayClear) {
         setUncertain(true);
         setPaymentOutcome({ kind: "uncertain" });
+        if (classifyPaymentFailure(error) === "rejected") setStorageMessage(error.message);
         onSessionStateChange?.({
           uncertain: true,
           paymentOutcome: { kind: "uncertain" },
         });
+        reloadIntent();
         onBusyChange?.(false);
         return;
       }
+      clearTransmittedIntent(canonicalNumber, actorStaffUserId, intentStorage);
+      reloadIntent();
       const outcome: PaymentOutcome = { kind: "rejected", message: error.message };
       setPaymentOutcome(outcome);
-      onSessionStateChange?.({ paymentOutcome: outcome });
+      setUncertain(false);
+      onSessionStateChange?.({ paymentOutcome: outcome, uncertain: false });
       try {
         await refreshDesk();
       } catch {
@@ -331,10 +388,16 @@ function OrderPaymentDesk({
     setRefreshingHistory(true);
     try {
       const result = await deskQuery.refetch();
-      if (result.isSuccess) setUncertain(false);
+      const current = reloadIntent();
       if (result.isSuccess) {
-        setRefreshFailed(false);
-        onSessionStateChange?.({ uncertain: false, refreshFailed: false });
+        const next = applyHistoryRefresh({
+          uncertain,
+          refreshFailed,
+          intentUnresolved: current.status !== "empty",
+        });
+        setUncertain(next.uncertain);
+        setRefreshFailed(next.refreshFailed);
+        onSessionStateChange?.({ uncertain: next.uncertain, refreshFailed: next.refreshFailed });
       } else if (result.isError) {
         setRefreshFailed(true);
         onSessionStateChange?.({ refreshFailed: true });
@@ -356,6 +419,7 @@ function OrderPaymentDesk({
       uncertain,
       canRecordPayment: desk.canRecordPayment,
       unverified: isUnverified,
+      unresolvedIntent: intentView.status !== "empty",
     });
     if (block) return;
     const validated = validatePaymentForm(paymentForm);
@@ -364,15 +428,52 @@ function OrderPaymentDesk({
       return;
     }
     setPaymentErrors({});
-    setPaymentOutcome(null);
-    onSessionStateChange?.({ paymentOutcome: null });
+    setStorageMessage(null);
     paymentBusy.current = true;
-    onBusyChange?.(true);
-    recordPayment.mutate({
-      orderId: desk.orderId,
-      amountMinor: validated.payload.amountMinor,
-      reference: validated.payload.reference,
-    });
+    const sent = dispatchNewPayment(
+      {
+        actorStaffUserId,
+        orderId: desk.orderId,
+        canonicalNumber,
+        amountMinor: validated.payload.amountMinor,
+        reference: validated.payload.reference,
+        storage: intentStorage,
+        now: Date.now(),
+        createKey: generatePaymentIdempotencyKey,
+      },
+      (request) => {
+        attemptKind.current = "initial";
+        setPaymentOutcome(null);
+        onSessionStateChange?.({ paymentOutcome: null });
+        onBusyChange?.(true);
+        recordPayment.mutate(request);
+      }
+    );
+    reloadIntent();
+    if (!sent.sent) {
+      paymentBusy.current = false;
+      setStorageMessage(
+        sent.reason === "unresolved_intent" ? UNRESOLVED_INTENT_MESSAGE : STORAGE_BLOCKED_MESSAGE
+      );
+    }
+  };
+
+  const onRecoverPayment = () => {
+    if (paymentBusy.current || recordPayment.isPending) return;
+    paymentBusy.current = true;
+    const sent = dispatchRecovery(
+      { canonicalNumber, actorStaffUserId, storage: intentStorage },
+      (request) => {
+        attemptKind.current = "recovery";
+        setPaymentOutcome(null);
+        onBusyChange?.(true);
+        recordPayment.mutate(request);
+      }
+    );
+    if (!sent.sent) {
+      paymentBusy.current = false;
+      setStorageMessage(MANUAL_RECONCILIATION_MESSAGE);
+    }
   };
 
   const onReviewTotal = (event: FormEvent) => {
@@ -412,7 +513,9 @@ function OrderPaymentDesk({
             role="status"
             data-testid="payment-receipt-fallback"
           >
-            <p className="text-sm font-semibold text-emerald-900">تم تسجيل الدفعة المؤكدة</p>
+            <p className="text-sm font-semibold text-emerald-900">
+              تم تسجيل الدفعة المؤكدة{paymentOutcome.replayed ? " (مطابقة لعملية مسجلة مسبقاً)" : ""}
+            </p>
             <p className="text-sm text-emerald-900">
               رقم الدفعة <span dir="ltr">#{paymentOutcome.paymentId}</span> بمبلغ{" "}
               <span dir="ltr">
@@ -429,11 +532,17 @@ function OrderPaymentDesk({
             data-testid="payment-uncertain"
           >
             <p className="text-sm text-amber-900">{UNCERTAIN_PAYMENT_MESSAGE}</p>
+            <p className="text-xs text-amber-900">تحديث سجل الدفعات لا يؤكد أن الدفعة سُجلت ولا يغلق نية الدفع.</p>
             <Button type="button" variant="outline" onClick={() => void onRefreshHistory()} disabled={refreshingHistory}>
-              تحديث السجل ثم المتابعة
+              تحديث السجل للاطلاع
             </Button>
           </div>
         )}
+        <IntentRecovery
+          intentView={intentView}
+          pending={recordPayment.isPending}
+          onRecover={onRecoverPayment}
+        />
         {deskQuery.isLoading ? (
           <p className="text-sm text-gray-500">جاري تحميل بيانات الطلب...</p>
         ) : (
@@ -460,6 +569,7 @@ function OrderPaymentDesk({
     uncertain,
     canRecordPayment: desk.canRecordPayment,
     unverified: isUnverified,
+    unresolvedIntent: intentView.status !== "empty",
   });
   const totalBlock = acceptedTotalSubmitBlock({
     pending: setAcceptedTotal.isPending,
@@ -687,7 +797,9 @@ function OrderPaymentDesk({
           role="status"
           data-testid="payment-success"
         >
-          <p className="text-sm font-semibold text-emerald-900">تم تسجيل الدفعة المؤكدة</p>
+          <p className="text-sm font-semibold text-emerald-900">
+            تم تسجيل الدفعة المؤكدة{paymentOutcome.replayed ? " (مطابقة لعملية مسجلة مسبقاً)" : ""}
+          </p>
           <p className="text-sm text-emerald-900">
             رقم الدفعة <span dir="ltr" data-testid="payment-success-id">#{paymentOutcome.paymentId}</span> بمبلغ{" "}
             <span dir="ltr" data-testid="payment-success-amount">
@@ -743,13 +855,25 @@ function OrderPaymentDesk({
           data-testid="payment-uncertain"
         >
           <p className="text-sm text-amber-900">{UNCERTAIN_PAYMENT_MESSAGE}</p>
+          <p className="text-xs text-amber-900">تحديث سجل الدفعات لا يؤكد أن الدفعة سُجلت ولا يغلق نية الدفع.</p>
           <Button type="button" variant="outline" onClick={() => void onRefreshHistory()} disabled={refreshingHistory}>
-            تحديث السجل ثم المتابعة
+            تحديث السجل للاطلاع
           </Button>
         </div>
       )}
 
-      {desk.canRecordPayment ? (
+      <IntentRecovery
+        intentView={intentView}
+        pending={recordPayment.isPending}
+        onRecover={onRecoverPayment}
+      />
+      {storageMessage && (
+        <p className="text-sm text-red-700" role="alert" data-testid="payment-storage-blocked">
+          {storageMessage}
+        </p>
+      )}
+
+      {intentView.status === "empty" && desk.canRecordPayment ? (
         <form
           className="rounded-xl border border-gray-200 bg-white p-4 space-y-3"
           onSubmit={onSubmitPayment}
@@ -826,6 +950,72 @@ function OrderPaymentDesk({
       )}
     </div>
   );
+}
+
+function IntentRecovery({
+  intentView,
+  pending,
+  onRecover,
+}: {
+  intentView: LoadPaymentIntentResult;
+  pending: boolean;
+  onRecover: () => void;
+}) {
+  if (intentView.status === "ready") {
+    return (
+      <section
+        className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2"
+        data-testid="payment-recover-panel"
+      >
+        <h2 className="text-sm font-semibold text-amber-950">استرداد دفعة سابقة</h2>
+        <p className="text-sm text-amber-950">
+          أُرسلت نية دفع بمبلغ{" "}
+          <span dir="ltr">{formatMinorAsSar(intentView.intent.amountMinor)}</span> ر.س
+          {intentView.intent.normalizedReference
+            ? ` ومرجع ${intentView.intent.normalizedReference}`
+            : " بلا مرجع"}
+          . المبلغ والمرجع والمفتاح ثابتة ولا تتغير بتعديل النموذج.
+        </p>
+        <p className="text-xs text-amber-900">
+          هذا الإجراء يعيد إرسال الطلب المحفوظ نفسه، حتى لو أصبح الطلب مسدداً أو ملغياً. تحديث السجل وحده لا يغلق النية.
+        </p>
+        <Button
+          type="button"
+          onClick={onRecover}
+          disabled={pending}
+          data-testid="payment-recover"
+        >
+          {pending ? "جاري الاسترداد..." : "استرداد الدفعة السابقة"}
+        </Button>
+      </section>
+    );
+  }
+  if (intentView.status === "foreign_actor") {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-4" role="alert" data-testid="payment-foreign-intent">
+        <p className="text-sm text-red-800">{FOREIGN_INTENT_MESSAGE}</p>
+      </div>
+    );
+  }
+  if (intentView.status === "unavailable") {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-4" role="alert" data-testid="payment-storage-blocked">
+        <p className="text-sm text-red-800">{STORAGE_BLOCKED_MESSAGE}</p>
+      </div>
+    );
+  }
+  if (intentView.status === "unreadable") {
+    return (
+      <div
+        className="rounded-xl border border-red-200 bg-red-50 p-4"
+        role="alert"
+        data-testid="payment-manual-reconciliation"
+      >
+        <p className="text-sm text-red-800">{MANUAL_RECONCILIATION_MESSAGE}</p>
+      </div>
+    );
+  }
+  return null;
 }
 
 function Amount({

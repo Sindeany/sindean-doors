@@ -736,6 +736,7 @@ export const orderPayments = mysqlTable(
       .references(() => doorOrders.id, { onDelete: "restrict" }),
     amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
     reference: varchar("reference", { length: 128 }),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }),
     recordedByStaffUserId: int("recorded_by_staff_user_id")
       .notNull()
       .references(() => staffUsers.id, { onDelete: "restrict" }),
@@ -745,6 +746,7 @@ export const orderPayments = mysqlTable(
   (table) => ({
     doorOrderIdx: index("order_payments_door_order_idx").on(table.doorOrderId),
     recordedByIdx: index("order_payments_recorded_by_idx").on(table.recordedByStaffUserId),
+    idempotencyKeyUq: unique("order_payments_idempotency_key_uq").on(table.idempotencyKey),
   })
 );
 

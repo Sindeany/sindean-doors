@@ -78,6 +78,13 @@
       "when": 1792850432039,
       "tag": "0010_order_bom_rule_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "5",
+      "when": 1792900000000,
+      "tag": "0011_payment_idempotency",
+      "breakpoints": true
     }
   ]
 }

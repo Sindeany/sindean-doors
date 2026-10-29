@@ -60,6 +60,24 @@ export const CONFIRMED_PAYMENT_SUM_UNVERIFIED =
   "تعذر التحقق من مجموع الدفعات المؤكدة.";
 export const ACCEPTED_TOTAL_BELOW_PAYMENTS =
   "إجمالي القبول أقل من مجموع الدفعات المؤكدة.";
+export const IDEMPOTENCY_KEY_INVALID =
+  "مفتاح عدم التكرار يجب أن يكون بصيغة UUID صالحة";
+export const IDEMPOTENCY_PAYLOAD_MISMATCH =
+  "مفتاح عدم التكرار مستخدم مسبقاً ببيانات مختلفة";
+export const IDEMPOTENCY_WINNER_UNVERIFIED =
+  "تعذر تحديد الدفعة المطابقة لمفتاح عدم التكرار؛ يلزم تسوية يدوية";
+export const IDEMPOTENCY_UNIQUE_INDEX = "order_payments_idempotency_key_uq";
+
+/** Canonical lowercase UUIDv4: version nibble 4 and RFC 4122 variant bits. */
+export const CANONICAL_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function assertCanonicalUuid(value: unknown): string {
+  if (typeof value !== "string" || !CANONICAL_UUID_PATTERN.test(value)) {
+    throw new AdvancePaymentError("BAD_REQUEST", IDEMPOTENCY_KEY_INVALID);
+  }
+  return value;
+}
 
 /** Signed MySQL BIGINT upper bound. Values above this are rejected. */
 export const MAX_SIGNED_BIGINT = 9223372036854775807n;
@@ -164,7 +182,10 @@ export function conflictFromAdvanceDatabaseError(error: unknown): AdvancePayment
 function rethrowAdvance(error: unknown): never {
   if (error instanceof AdvancePaymentError) throw error;
   const conflict = conflictFromAdvanceDatabaseError(error);
-  if (conflict) throw conflict;
+  if (conflict) {
+    if (process.env.PAYMENT_REHEARSAL_DIAGNOSTICS === "1") conflict.cause = error;
+    throw conflict;
+  }
   throw error;
 }
 
@@ -515,39 +536,87 @@ export async function setOrderAcceptedTotal(
   }
 }
 
+export type ConfirmedPaymentReceipt = {
+  paymentId: number;
+  orderId: number;
+  canonicalNumber: string;
+  amountMinor: string;
+  replayed: boolean;
+};
+
 export async function recordConfirmedPayment(
   actorStaffUserId: number,
   orderId: number,
   amountMinorInput: unknown,
   referenceInput: string | null | undefined,
+  idempotencyKeyInput: unknown,
   now = Date.now()
-): Promise<{ paymentId: number; orderId: number; canonicalNumber: string; amountMinor: string }> {
+): Promise<ConfirmedPaymentReceipt> {
   requireActor(actorStaffUserId);
   if (!Number.isInteger(orderId) || orderId <= 0) {
     throw new AdvancePaymentError("BAD_REQUEST", "رقم الطلب غير صالح");
   }
   const amountMinor = coercePositiveMinor(amountMinorInput);
   const reference = normalizeReference(referenceInput);
+  const idempotencyKey = assertCanonicalUuid(idempotencyKeyInput);
+
   try {
     return await db.transaction(async (tx) => {
       const order = await lockPaymentOrder(tx, orderId);
       if (!order) throw new AdvancePaymentError("NOT_FOUND", "الطلب غير موجود");
+
+      // Idempotency lookup under order row lock BEFORE checking lifecycle, rule-set, or balance:
+      const [existing] = await tx
+        .select({
+          id: schema.orderPayments.id,
+          doorOrderId: schema.orderPayments.doorOrderId,
+          amountMinor: schema.orderPayments.amountMinor,
+          reference: schema.orderPayments.reference,
+          recordedByStaffUserId: schema.orderPayments.recordedByStaffUserId,
+        })
+        .from(schema.orderPayments)
+        .where(eq(schema.orderPayments.idempotencyKey, idempotencyKey))
+        .for("update")
+        .limit(1);
+
+      if (existing) {
+        const matches =
+          existing.doorOrderId === order.id &&
+          parseExactMinor(existing.amountMinor) === amountMinor &&
+          (existing.reference ?? null) === reference &&
+          existing.recordedByStaffUserId === actorStaffUserId;
+
+        if (matches) {
+          return {
+            paymentId: existing.id,
+            orderId: order.id,
+            canonicalNumber: order.canonicalNumber as string,
+            amountMinor: minorToString(amountMinor),
+            replayed: true,
+          };
+        }
+        throw new AdvancePaymentError("CONFLICT", IDEMPOTENCY_PAYLOAD_MISMATCH);
+      }
+
       await assertConfirmedPaymentAllowed(tx, order);
       const acceptedTotalMinor = requirePositiveAcceptedTotal(order.acceptedTotalMinor);
       const alreadyPaid = await readConfirmedPaidMinor(tx, order.id);
       if (alreadyPaid > acceptedTotalMinor || amountMinor > acceptedTotalMinor - alreadyPaid) {
         throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_EXCEEDS_BALANCE);
       }
+
       const inserted = await tx.insert(schema.orderPayments).values({
         doorOrderId: order.id,
         amountMinor,
         reference,
+        idempotencyKey,
         recordedByStaffUserId: actorStaffUserId,
         receivedAt: now,
         createdAt: now,
       });
       const paymentId = insertIdOf(inserted);
       if (paymentId <= 0) throw new Error("order payment id was not created");
+
       await tx.insert(schema.auditEvents).values({
         eventType: PAYMENT_RECORDED_EVENT,
         entityType: "door_order",
@@ -556,18 +625,82 @@ export async function recordConfirmedPayment(
         actorStaffUserId,
         occurredAt: now,
         beforeJson: null,
-        afterJson: { paymentId, amountMinor: minorToString(amountMinor) },
+        afterJson: {
+          paymentId,
+          amountMinor: minorToString(amountMinor),
+          idempotencyKey,
+        },
       });
+
       return {
         paymentId,
         orderId: order.id,
         canonicalNumber: order.canonicalNumber as string,
         amountMinor: minorToString(amountMinor),
+        replayed: false,
       };
     });
   } catch (error) {
+    // Replay only a duplicate of this payment's idempotency unique index.
+    // Any other 1062 (another unique key, or a duplicate we cannot re-read)
+    // fails closed and is never reported as a successful replay.
+    if (isIdempotencyUniqueViolation(error)) {
+      const [winner] = await db
+        .select({
+          id: schema.orderPayments.id,
+          doorOrderId: schema.orderPayments.doorOrderId,
+          amountMinor: schema.orderPayments.amountMinor,
+          reference: schema.orderPayments.reference,
+          recordedByStaffUserId: schema.orderPayments.recordedByStaffUserId,
+          idempotencyKey: schema.orderPayments.idempotencyKey,
+        })
+        .from(schema.orderPayments)
+        .where(eq(schema.orderPayments.idempotencyKey, idempotencyKey))
+        .limit(1);
+
+      const winnerAmount = winner ? parseExactMinor(winner.amountMinor) : null;
+      const matches =
+        winner != null &&
+        winner.idempotencyKey === idempotencyKey &&
+        winner.doorOrderId === orderId &&
+        winnerAmount === amountMinor &&
+        (winner.reference ?? null) === reference &&
+        winner.recordedByStaffUserId === actorStaffUserId;
+
+      if (!winner || !matches) {
+        throw new AdvancePaymentError(
+          "CONFLICT",
+          winner ? IDEMPOTENCY_PAYLOAD_MISMATCH : IDEMPOTENCY_WINNER_UNVERIFIED
+        );
+      }
+
+      const [order] = await db
+        .select({ canonicalNumber: schema.doorOrders.canonicalNumber })
+        .from(schema.doorOrders)
+        .where(eq(schema.doorOrders.id, orderId))
+        .limit(1);
+      if (!order?.canonicalNumber) {
+        throw new AdvancePaymentError("CONFLICT", IDEMPOTENCY_WINNER_UNVERIFIED);
+      }
+
+      return {
+        paymentId: winner.id,
+        orderId,
+        canonicalNumber: order.canonicalNumber,
+        amountMinor: minorToString(amountMinor),
+        replayed: true,
+      };
+    }
+
     rethrowAdvance(error);
   }
+}
+
+function isIdempotencyUniqueViolation(error: unknown): boolean {
+  return databaseErrorParts(error).some((part) => {
+    const duplicate = part.errno === 1062 || part.code === "ER_DUP_ENTRY";
+    return duplicate && part.message.includes(IDEMPOTENCY_UNIQUE_INDEX);
+  });
 }
 
 function requirePositiveAcceptedTotal(value: bigint | null): bigint {

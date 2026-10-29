@@ -173,24 +173,27 @@ export function validateAcceptedTotalForm(
 
 export type PaymentSubmitBlock =
   | "pending"
+  | "unresolved"
   | "uncertain"
   | "unverified"
   | "not_allowed"
   | null;
 
 /**
- * Submission is blocked while a request is in flight, after an uncertain
- * outcome until the history has been refreshed, when the current financial
- * state is unverified (such as after a failed post-payment refresh), and
- * whenever the server said recording is not currently allowed.
+ * A new payment is blocked while a request is in flight, while an earlier
+ * intent for this order is still unresolved, after an uncertain outcome, when
+ * the financial snapshot is unverified, and when the server said recording is
+ * not currently allowed. Recovery of an existing intent does not use this gate.
  */
 export function paymentSubmitBlock(input: {
   pending: boolean;
   uncertain: boolean;
   canRecordPayment: boolean;
   unverified?: boolean;
+  unresolvedIntent?: boolean;
 }): PaymentSubmitBlock {
   if (input.pending) return "pending";
+  if (input.unresolvedIntent) return "unresolved";
   if (input.uncertain) return "uncertain";
   if (input.unverified) return "unverified";
   if (!input.canRecordPayment) return "not_allowed";
@@ -242,8 +245,359 @@ export const REFRESH_FAILED_GENERAL_WARNING =
 export const STALE_FINANCIALS_WARNING =
   "تنبيه: الأرصدة المعروضة غير مؤكدة بسبب تعذر تحديث السجل من الخادم.";
 
+// ── Payment Idempotency Intent ───────────────────────────────────────────────
+
+/** Canonical lowercase UUIDv4: version nibble 4 and RFC 4122 variant bits. */
+export const CANONICAL_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function isValidIdempotencyKey(key: unknown): key is string {
+  return typeof key === "string" && CANONICAL_UUID_PATTERN.test(key);
+}
+
+export function generatePaymentIdempotencyKey(): string {
+  return crypto.randomUUID();
+}
+
+/**
+ * A payment intent that may already have been transmitted.
+ * Once stored, its key, amount, reference, order, and actor are immutable.
+ * Only a matching server receipt may remove it.
+ */
+export type TransmittedPaymentIntent = {
+  idempotencyKey: string;
+  orderId: number;
+  canonicalNumber: string;
+  actorStaffUserId: number;
+  amountMinor: string;
+  normalizedReference: string | null;
+  state: "transmitted";
+  createdAt: number;
+};
+
+export type IntentStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export type LoadPaymentIntentResult =
+  | { status: "empty" }
+  | { status: "ready"; intent: TransmittedPaymentIntent }
+  | { status: "foreign_actor" }
+  | { status: "unreadable" }
+  | { status: "unavailable" };
+
+export const STORAGE_BLOCKED_MESSAGE =
+  "تعذر حفظ نية الدفع محلياً بأمان، لذلك لم يُرسل الطلب. تسجيل الدفعة متوقف حتى تتوفر مساحة تخزين مؤقتة في هذا التبويب تسمح بالاسترداد.";
+
+export const MANUAL_RECONCILIATION_MESSAGE =
+  "تعذر استرداد نية الدفع المحفوظة بأمان. لا تُرسل دفعة جديدة من هذا التبويب. يلزم تسوية يدوية قبل أي تسجيل.";
+
+export const FOREIGN_INTENT_MESSAGE =
+  "توجد نية دفع غير محسومة لموظف آخر على هذا الطلب. لا يمكن عرضها أو استبدالها أو مسحها من هذه الجلسة.";
+
+export const UNRESOLVED_INTENT_MESSAGE =
+  "توجد نية دفع أُرسلت سابقاً ولم يُؤكد مصيرها. لا يمكن إنشاء دفعة جديدة لهذا الطلب حتى تُسترد النية نفسها.";
+
+const INTENT_PAYLOAD_MISMATCH_MARK = "مفتاح عدم التكرار";
+
+export function paymentIntentStorageKey(canonicalNumber: string): string {
+  return `sindian_payment_intent:${canonicalNumber.trim().toUpperCase()}`;
+}
+
+/** sessionStorage for this tab. Throws are treated as unavailable. Never reads cookies or tokens. */
+export function sessionIntentStorage(): IntentStorage | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalOf(value: string): string {
+  return value.trim().toUpperCase();
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function parseStoredIntent(raw: string, canonicalNumber: string): TransmittedPaymentIntent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const row = parsed as Record<string, unknown>;
+  const allowed = new Set([
+    "idempotencyKey",
+    "orderId",
+    "canonicalNumber",
+    "actorStaffUserId",
+    "amountMinor",
+    "normalizedReference",
+    "state",
+    "createdAt",
+  ]);
+  if (Object.keys(row).some((key) => !allowed.has(key))) return null;
+  if (row.state !== "transmitted") return null;
+  if (!isValidIdempotencyKey(row.idempotencyKey)) return null;
+  if (typeof row.canonicalNumber !== "string" || row.canonicalNumber !== canonicalNumber) return null;
+  if (!isPositiveInt(row.orderId) || !isPositiveInt(row.actorStaffUserId)) return null;
+  if (typeof row.amountMinor !== "string" || !/^[1-9]\d*$/.test(row.amountMinor)) return null;
+  if (!(row.normalizedReference === null || typeof row.normalizedReference === "string")) return null;
+  if (typeof row.createdAt !== "number" || !Number.isFinite(row.createdAt)) return null;
+  return {
+    idempotencyKey: row.idempotencyKey,
+    orderId: row.orderId,
+    canonicalNumber: row.canonicalNumber,
+    actorStaffUserId: row.actorStaffUserId,
+    amountMinor: row.amountMinor,
+    normalizedReference: row.normalizedReference,
+    state: "transmitted",
+    createdAt: row.createdAt,
+  };
+}
+
+function isQuotaError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  const code = (error as { code?: unknown }).code;
+  return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED" || code === 22 || code === 1014;
+}
+
+/**
+ * Read the intent for one order.
+ * A corrupt or unreadable value fails closed: it is not treated as empty and it is not deleted.
+ * Another employee's intent is acknowledged without exposing its amount, reference, or key.
+ */
+export function loadPaymentIntent(
+  canonicalNumber: string,
+  actorStaffUserId: number,
+  storage: IntentStorage | null | undefined
+): LoadPaymentIntentResult {
+  if (!storage) return { status: "unavailable" };
+  const canonical = canonicalOf(canonicalNumber);
+  let raw: string | null;
+  try {
+    raw = storage.getItem(paymentIntentStorageKey(canonical));
+  } catch {
+    return { status: "unreadable" };
+  }
+  if (raw == null) return { status: "empty" };
+  const intent = parseStoredIntent(raw, canonical);
+  if (!intent) return { status: "unreadable" };
+  if (!isPositiveInt(actorStaffUserId) || intent.actorStaffUserId !== actorStaffUserId) {
+    return { status: "foreign_actor" };
+  }
+  return { status: "ready", intent };
+}
+
+export type PersistIntentResult =
+  | { ok: true; intent: TransmittedPaymentIntent }
+  | {
+      ok: false;
+      reason:
+        | "unavailable"
+        | "quota"
+        | "write_failed"
+        | "verify_failed"
+        | "unreadable"
+        | "foreign_actor"
+        | "unresolved_intent";
+    };
+
+/**
+ * Persist a new transmitted intent only when the slot is empty.
+ * An existing unresolved intent is never overwritten, even when the form changed.
+ * The write is accepted only after a read-back matches every immutable field.
+ */
+export function persistTransmittedIntent(
+  intent: TransmittedPaymentIntent,
+  storage: IntentStorage | null | undefined
+): PersistIntentResult {
+  if (!storage) return { ok: false, reason: "unavailable" };
+  const existing = loadPaymentIntent(intent.canonicalNumber, intent.actorStaffUserId, storage);
+  if (existing.status === "unreadable") return { ok: false, reason: "unreadable" };
+  if (existing.status === "unavailable") return { ok: false, reason: "unavailable" };
+  if (existing.status === "foreign_actor") return { ok: false, reason: "foreign_actor" };
+  if (existing.status === "ready") {
+    return intentsEqual(existing.intent, intent)
+      ? { ok: true, intent: existing.intent }
+      : { ok: false, reason: "unresolved_intent" };
+  }
+  try {
+    storage.setItem(paymentIntentStorageKey(intent.canonicalNumber), JSON.stringify(intent));
+  } catch (error) {
+    return { ok: false, reason: isQuotaError(error) ? "quota" : "write_failed" };
+  }
+  const readBack = loadPaymentIntent(intent.canonicalNumber, intent.actorStaffUserId, storage);
+  if (readBack.status !== "ready" || !intentsEqual(readBack.intent, intent)) {
+    return { ok: false, reason: "verify_failed" };
+  }
+  return { ok: true, intent: readBack.intent };
+}
+
+export function intentsEqual(left: TransmittedPaymentIntent, right: TransmittedPaymentIntent): boolean {
+  return (
+    left.idempotencyKey === right.idempotencyKey &&
+    left.orderId === right.orderId &&
+    left.canonicalNumber === right.canonicalNumber &&
+    left.actorStaffUserId === right.actorStaffUserId &&
+    left.amountMinor === right.amountMinor &&
+    left.normalizedReference === right.normalizedReference &&
+    left.state === right.state &&
+    left.createdAt === right.createdAt
+  );
+}
+
+/**
+ * Remove an intent only for its originating actor, and only after the caller
+ * has a matching server receipt. A foreign or unreadable record is left in place.
+ */
+export function clearTransmittedIntent(
+  canonicalNumber: string,
+  actorStaffUserId: number,
+  storage: IntentStorage | null | undefined
+): { cleared: boolean } {
+  const existing = loadPaymentIntent(canonicalNumber, actorStaffUserId, storage);
+  if (existing.status !== "ready" || !storage) return { cleared: false };
+  try {
+    storage.removeItem(paymentIntentStorageKey(canonicalOf(canonicalNumber)));
+  } catch {
+    return { cleared: false };
+  }
+  const after = loadPaymentIntent(canonicalNumber, actorStaffUserId, storage);
+  return { cleared: after.status === "empty" };
+}
+
+export type PaymentTransmissionRequest = {
+  orderId: number;
+  amountMinor: string;
+  reference: string | null;
+  idempotencyKey: string;
+};
+
+/**
+ * Create and durably store one new intent, then hand the exact payload to mutate.
+ * Storage failure, a foreign intent, or an unresolved intent never calls mutate.
+ */
+export function dispatchNewPayment(
+  input: {
+    actorStaffUserId: number;
+    orderId: number;
+    canonicalNumber: string;
+    amountMinor: string;
+    reference: string | null;
+    storage: IntentStorage | null | undefined;
+    now: number;
+    createKey: () => string;
+  },
+  mutate: (request: PaymentTransmissionRequest) => void
+): { sent: true; intent: TransmittedPaymentIntent } | { sent: false; reason: Extract<PersistIntentResult, { ok: false }>["reason"] | "invalid_actor" | "invalid_key" } {
+  if (!isPositiveInt(input.actorStaffUserId) || !isPositiveInt(input.orderId)) {
+    return { sent: false, reason: "invalid_actor" };
+  }
+  const existing = loadPaymentIntent(input.canonicalNumber, input.actorStaffUserId, input.storage);
+  if (existing.status === "ready") return { sent: false, reason: "unresolved_intent" };
+  if (existing.status === "foreign_actor") return { sent: false, reason: "foreign_actor" };
+  if (existing.status === "unreadable") return { sent: false, reason: "unreadable" };
+  if (existing.status === "unavailable") return { sent: false, reason: "unavailable" };
+  const idempotencyKey = input.createKey();
+  if (!isValidIdempotencyKey(idempotencyKey)) return { sent: false, reason: "invalid_key" };
+  const intent: TransmittedPaymentIntent = {
+    idempotencyKey,
+    orderId: input.orderId,
+    canonicalNumber: canonicalOf(input.canonicalNumber),
+    actorStaffUserId: input.actorStaffUserId,
+    amountMinor: input.amountMinor,
+    normalizedReference: input.reference,
+    state: "transmitted",
+    createdAt: input.now,
+  };
+  const saved = persistTransmittedIntent(intent, input.storage);
+  if (!saved.ok) return { sent: false, reason: saved.reason };
+  mutate({
+    orderId: saved.intent.orderId,
+    amountMinor: saved.intent.amountMinor,
+    reference: saved.intent.normalizedReference,
+    idempotencyKey: saved.intent.idempotencyKey,
+  });
+  return { sent: true, intent: saved.intent };
+}
+
+/**
+ * Replay the saved intent exactly. Never generates a key and never reads the form.
+ * Eligibility to create a new payment is irrelevant here.
+ */
+export function dispatchRecovery(
+  input: {
+    canonicalNumber: string;
+    actorStaffUserId: number;
+    storage: IntentStorage | null | undefined;
+  },
+  mutate: (request: PaymentTransmissionRequest) => void
+): { sent: true; intent: TransmittedPaymentIntent } | { sent: false; reason: LoadPaymentIntentResult["status"] } {
+  const existing = loadPaymentIntent(input.canonicalNumber, input.actorStaffUserId, input.storage);
+  if (existing.status !== "ready") return { sent: false, reason: existing.status };
+  mutate({
+    orderId: existing.intent.orderId,
+    amountMinor: existing.intent.amountMinor,
+    reference: existing.intent.normalizedReference,
+    idempotencyKey: existing.intent.idempotencyKey,
+  });
+  return { sent: true, intent: existing.intent };
+}
+
+export function receiptMatchesIntent(
+  intent: TransmittedPaymentIntent,
+  receipt: { paymentId: number; orderId: number; canonicalNumber: string; amountMinor: string }
+): boolean {
+  return (
+    Number.isInteger(receipt.paymentId) &&
+    receipt.paymentId > 0 &&
+    receipt.orderId === intent.orderId &&
+    receipt.canonicalNumber === intent.canonicalNumber &&
+    receipt.amountMinor === intent.amountMinor
+  );
+}
+
+/** A definite initial refusal that can only be returned when the key was not stored. */
+export function shouldClearIntentAfterInitialError(error: unknown): boolean {
+  const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
+  if (typeof code !== "string") return false;
+  if (code === "UNAUTHORIZED" || code === "FORBIDDEN") return false;
+  if (code === "CONFLICT") {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.includes(INTENT_PAYLOAD_MISMATCH_MARK)) return false;
+    return true;
+  }
+  return code === "BAD_REQUEST" || code === "NOT_FOUND" || code === "PRECONDITION_FAILED";
+}
+
+/** A rejected recovery never proves the original payment did not commit. */
+export function shouldClearIntentAfterRecoveryError(_error: unknown): boolean {
+  return false;
+}
+
+/**
+ * Refreshing payment history updates the snapshot only.
+ * It does not resolve an unresolved intent and does not clear uncertainty while one exists.
+ */
+export function applyHistoryRefresh(input: {
+  uncertain: boolean;
+  refreshFailed: boolean;
+  intentUnresolved: boolean;
+}): { uncertain: boolean; refreshFailed: false; resolvesIntent: false } {
+  return {
+    uncertain: input.intentUnresolved ? true : input.uncertain,
+    refreshFailed: false,
+    resolvesIntent: false,
+  };
+}
+
 export type PaymentOutcome =
-  | { kind: "success"; paymentId: number; amountMinor: string; canonicalNumber: string }
+  | { kind: "success"; paymentId: number; amountMinor: string; canonicalNumber: string; replayed?: boolean }
   | { kind: "rejected"; message: string }
   | { kind: "uncertain" };
 
