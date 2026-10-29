@@ -3,6 +3,7 @@
  * Customer text is typed by hand: the create contract has no customer id.
  */
 import { FormEvent, useMemo, useState } from "react";
+import { Link } from "wouter";
 import { toast } from "sonner";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { PAYMENT_DESK_PATH } from "@/lib/staffOrderPayment";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import {
   applyCatalogProduct,
@@ -334,6 +336,13 @@ export default function AdminFactoryOrderEntry() {
           <div className="min-w-0">
             <h1 className="text-lg font-semibold text-gray-900">{copy.title}</h1>
             <p className="text-sm text-gray-500 leading-6">{copy.subtitle}</p>
+            <Link
+              href={PAYMENT_DESK_PATH}
+              className="text-sm text-sky-700 underline"
+              data-testid="payment-desk-link"
+            >
+              مكتب الدفعات (لمنسق المبيعات)
+            </Link>
           </div>
           <StaffIdentityControl />
         </div>

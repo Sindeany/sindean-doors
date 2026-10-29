@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
@@ -697,5 +697,194 @@ export async function readAdvanceEligibility(
     remainingAdvanceMinor: minorToString(remaining),
     advanceSatisfied: totalPaid >= required,
     fullyPaid,
+  };
+}
+
+// ── Staff payment desk (read only) ───────────────────────────────────────────
+
+export const PAYMENT_DESK_HISTORY_LIMIT = 100;
+export const PAYMENT_DESK_PAID_EXCEEDS_TOTAL =
+  "مجموع الدفعات المؤكدة يتجاوز الإجمالي التعاقدي؛ يلزم تدقيق السجل قبل أي إجراء.";
+export const PAYMENT_DESK_FULLY_PAID = "تم سداد الإجمالي التعاقدي بالكامل.";
+export const ACCEPTED_TOTAL_ALREADY_SET = "إجمالي القبول محدد مسبقاً ولا يتغير";
+export const ACCEPTED_TOTAL_RESERVATION_STARTED = "لا يمكن تحديد إجمالي القبول بعد بدء حجز المواد";
+
+const CANONICAL_LOOKUP_PATTERN = /^[A-Z0-9]+(?:-[A-Z0-9]+){1,4}$/;
+
+export type PaymentDeskPayment = {
+  id: number;
+  /** Exact halalas as text, or null when the stored value is not a valid positive integer. */
+  amountMinor: string | null;
+  reference: string | null;
+  receivedAt: number;
+};
+
+export type PaymentDeskView = {
+  orderId: number;
+  canonicalNumber: string;
+  customerName: string;
+  commercialStatus: string | null;
+  materialState: string;
+  /** Null when no accepted total exists or the stored value is not a valid positive integer. */
+  acceptedTotalMinor: string | null;
+  /** Null when the confirmed-payment sum cannot be verified. */
+  totalPaidMinor: string | null;
+  /** Null unless the accepted total and the payment sum are both verified and consistent. */
+  remainingMinor: string | null;
+  /** True only when accepted total, payment sum, and their relation are all verified. */
+  financialDataVerified: boolean;
+  /** Newest first. Capped; totals above always cover every stored payment. */
+  payments: PaymentDeskPayment[];
+  paymentsTruncated: boolean;
+  canRecordPayment: boolean;
+  recordPaymentBlockReason: string | null;
+  canSetAcceptedTotal: boolean;
+  setAcceptedTotalBlockReason: string | null;
+  /** Lowest value the backend will accept for a first accepted total. Null when nothing is paid. */
+  minimumAcceptedTotalMinor: string | null;
+};
+
+function normalizeCanonicalLookup(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new AdvancePaymentError("BAD_REQUEST", "رقم الطلب المرجعي غير صالح");
+  }
+  const normalized = value.trim().toUpperCase();
+  if (!normalized || normalized.length > 32 || !CANONICAL_LOOKUP_PATTERN.test(normalized)) {
+    throw new AdvancePaymentError("BAD_REQUEST", "رقم الطلب المرجعي غير صالح");
+  }
+  return normalized;
+}
+
+/**
+ * Informational snapshot for the staff payment desk. It performs no writes and
+ * takes no row lock. Every mutation re-checks its own conditions under lock.
+ * Money stays exact: bigint in memory, decimal text in the result.
+ */
+export async function readPaymentDesk(
+  reader: AdvanceTx,
+  canonicalNumberInput: unknown
+): Promise<PaymentDeskView> {
+  const canonicalNumber = normalizeCanonicalLookup(canonicalNumberInput);
+  const [order] = await reader
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      customerName: schema.doorOrders.customerName,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.canonicalNumber, canonicalNumber))
+    .limit(1);
+  if (!order || !order.canonicalNumber) {
+    throw new AdvancePaymentError("NOT_FOUND", "الطلب غير موجود");
+  }
+
+  // Full sum first: it is the authority for balances and never depends on the capped history.
+  const totalPaid = await sumConfirmedPayments(reader, order.id);
+  const historyRows = await reader
+    .select({
+      id: schema.orderPayments.id,
+      amountMinor: schema.orderPayments.amountMinor,
+      reference: schema.orderPayments.reference,
+      receivedAt: schema.orderPayments.receivedAt,
+    })
+    .from(schema.orderPayments)
+    .where(eq(schema.orderPayments.doorOrderId, order.id))
+    .orderBy(desc(schema.orderPayments.receivedAt), desc(schema.orderPayments.id))
+    .limit(PAYMENT_DESK_HISTORY_LIMIT + 1);
+  const payments: PaymentDeskPayment[] = historyRows
+    .slice(0, PAYMENT_DESK_HISTORY_LIMIT)
+    .map((row) => {
+      const amount = parseExactMinor(row.amountMinor);
+      return {
+        id: row.id,
+        amountMinor:
+          amount != null && amount > 0n && amount <= MAX_SIGNED_BIGINT ? minorToString(amount) : null,
+        reference: row.reference ?? null,
+        receivedAt: Number(row.receivedAt),
+      };
+    });
+
+  const acceptedRaw = order.acceptedTotalMinor;
+  const acceptedParsed = acceptedRaw == null ? null : parseExactMinor(acceptedRaw);
+  const accepted =
+    acceptedParsed != null && acceptedParsed > 0n && acceptedParsed <= MAX_SIGNED_BIGINT
+      ? acceptedParsed
+      : null;
+
+  const paymentOrder: PaymentOrderRow = {
+    id: order.id,
+    canonicalNumber: order.canonicalNumber,
+    commercialStatus: order.commercialStatus,
+    materialState: order.materialState,
+    acceptedTotalMinor: order.acceptedTotalMinor,
+    approvedBomRuleSetId: order.approvedBomRuleSetId,
+  };
+
+  // Payment gate: the same approval/binding assertions recordConfirmedPayment runs under lock.
+  let recordPaymentBlockReason: string | null = null;
+  try {
+    await assertConfirmedPaymentAllowed(reader, paymentOrder);
+  } catch (error) {
+    if (!(error instanceof AdvancePaymentError)) throw error;
+    recordPaymentBlockReason = error.message;
+  }
+  if (recordPaymentBlockReason == null && accepted == null) {
+    recordPaymentBlockReason = CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL;
+  }
+  if (recordPaymentBlockReason == null && totalPaid == null) {
+    recordPaymentBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
+  }
+  if (recordPaymentBlockReason == null && accepted != null && totalPaid != null) {
+    if (totalPaid > accepted) recordPaymentBlockReason = PAYMENT_DESK_PAID_EXCEEDS_TOTAL;
+    else if (totalPaid === accepted) recordPaymentBlockReason = PAYMENT_DESK_FULLY_PAID;
+  }
+
+  // Accepted-total gate: mirrors setOrderAcceptedTotal for a first registration.
+  let setAcceptedTotalBlockReason: string | null = null;
+  try {
+    assertLifecycleOrder(paymentOrder, true);
+  } catch (error) {
+    if (!(error instanceof AdvancePaymentError)) throw error;
+    setAcceptedTotalBlockReason = error.message;
+  }
+  if (setAcceptedTotalBlockReason == null && acceptedRaw != null) {
+    setAcceptedTotalBlockReason = ACCEPTED_TOTAL_ALREADY_SET;
+  }
+  if (
+    setAcceptedTotalBlockReason == null &&
+    !ACCEPTED_TOTAL_MATERIAL_STATES.has(order.materialState ?? "")
+  ) {
+    setAcceptedTotalBlockReason = ACCEPTED_TOTAL_RESERVATION_STARTED;
+  }
+  if (setAcceptedTotalBlockReason == null && totalPaid == null) {
+    setAcceptedTotalBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
+  }
+
+  const financialDataVerified = accepted != null && totalPaid != null && totalPaid <= accepted;
+
+  return {
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    customerName: order.customerName,
+    commercialStatus: order.commercialStatus,
+    materialState: order.materialState,
+    acceptedTotalMinor: accepted != null ? minorToString(accepted) : null,
+    totalPaidMinor: totalPaid != null ? minorToString(totalPaid) : null,
+    remainingMinor: financialDataVerified ? minorToString(accepted - totalPaid) : null,
+    financialDataVerified,
+    payments,
+    paymentsTruncated: historyRows.length > PAYMENT_DESK_HISTORY_LIMIT,
+    canRecordPayment: recordPaymentBlockReason == null,
+    recordPaymentBlockReason,
+    canSetAcceptedTotal: setAcceptedTotalBlockReason == null,
+    setAcceptedTotalBlockReason,
+    minimumAcceptedTotalMinor:
+      setAcceptedTotalBlockReason == null && totalPaid != null && totalPaid > 0n
+        ? minorToString(totalPaid)
+        : null,
   };
 }

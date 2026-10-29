@@ -5,6 +5,7 @@ import {
   coercePositiveMinor,
   publishAdvancePolicy,
   readAdvanceEligibility,
+  readPaymentDesk,
   recordConfirmedPayment,
   setOrderAcceptedTotal,
 } from "./advance-payment.js";
@@ -75,6 +76,20 @@ export const advanceRouter = router({
           input.amountMinor,
           input.reference
         );
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
+  /**
+   * Read-only staff payment desk snapshot. The result is informational: the
+   * mutations above re-check every condition under the order row lock.
+   */
+  paymentDesk: requireStaffRole("sales_coordinator")
+    .input(z.object({ canonicalNumber: z.string().min(1).max(64) }).strict())
+    .query(async ({ input }) => {
+      try {
+        return await db.transaction((tx) => readPaymentDesk(tx, input.canonicalNumber));
       } catch (error) {
         rethrow(error);
       }

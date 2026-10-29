@@ -21,6 +21,8 @@ const STAFF_GATED_ADMIN_PROCEDURES = new Set([
   "inventory.addTransaction",
   "inventory.bulkAdjustForStocktaking",
   "orders.create",
+  "advance.setAcceptedTotal",
+  "advance.recordPayment",
 ]);
 
 export function isStaffGatedAdminProcedure(path: string | undefined): boolean {

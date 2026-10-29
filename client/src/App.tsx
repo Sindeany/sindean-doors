@@ -67,6 +67,7 @@ import AdminPurchases from "./pages/admin/AdminPurchases";
 import AdminBIDashboard from "./pages/admin/AdminBIDashboard";
 import AdminStaffManagement from "./pages/admin/AdminStaffManagement";
 import AdminFactoryOrderEntry from "./pages/admin/AdminFactoryOrderEntry";
+import StaffOrderPaymentDesk from "./pages/admin/StaffOrderPaymentDesk";
 import CustomerPortal from "./pages/customer/CustomerPortal";
 
 // Supplier portal
@@ -147,6 +148,7 @@ function Router() {
         <Route path={"/admin/distributors"} component={AdminDistributors} />
         <Route path={"/admin/distributor-orders"} component={AdminDistributorOrders} />
         <Route path={"/admin/orders/new"} component={AdminFactoryOrderEntry} />
+        <Route path={"/admin/orders/payments"} component={StaffOrderPaymentDesk} />
         <Route path={"/admin/orders"} component={AdminOrders} />
         <Route path={"/admin/orders-db"} component={AdminOrders} />
         <Route path={"/admin/complaints"} component={AdminComplaints} />
