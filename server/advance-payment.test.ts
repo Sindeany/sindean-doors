@@ -3,13 +3,19 @@
  * Procedures run against an in-memory locked order, policy, and payment log.
  * InnoDB concurrency is rehearsed separately and is not part of pnpm test.
  */
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
+import { join } from "path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../drizzle/schema.js";
 import type { StaffIdentity, StaffRole } from "./staff-sessions.js";
 import {
   ACCEPTED_TOTAL_SET_EVENT,
   ADVANCE_POLICY_PUBLISHED_EVENT,
+  ACCEPTED_TOTAL_BELOW_PAYMENTS,
+  CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
+  CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL,
+  CONFIRMED_PAYMENT_REQUIRES_APPROVAL,
+  CONFIRMED_PAYMENT_SUM_UNVERIFIED,
   MAX_SIGNED_BIGINT,
   PAYMENT_RECORDED_EVENT,
   AdvancePaymentError,
@@ -23,6 +29,7 @@ type OrderRow = {
   commercialStatus: string | null;
   materialState: string;
   acceptedTotalMinor: bigint | null;
+  approvedBomRuleSetId: number | null;
   paymentStatus: string;
   status: string;
   updatedAt: number;
@@ -65,6 +72,7 @@ const state = vi.hoisted(() => ({
   lockAcquires: 0,
   lockReleases: 0,
   touched: [] as string[],
+  onOrderLock: null as null | (() => void),
 }));
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -125,7 +133,7 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
             totalDoors: 1,
             selections: {},
             dimensions: {},
-            approvedBomRuleSetId: null,
+            approvedBomRuleSetId: row.approvedBomRuleSetId ?? null,
           },
         ]
       : [];
@@ -140,6 +148,8 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
   if (table === schema.bomRuleSets) {
     const status = values.find((value) => value === "published" || value === "draft");
     if (status === "draft") return [];
+    const ids = numericValues(values);
+    if (status == null && ids.length > 0 && !ids.includes(1)) return [];
     return [{ id: 1, lineageId: 1, version: 1, status: "published", name: "Door materials" }];
   }
   if (table === schema.bomRules) {
@@ -201,6 +211,9 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
 }
 
 function queryFrom(table: unknown) {
+  if (table === schema.inventoryItems || table === schema.inventoryTransactions) {
+    state.touched.push("inventory");
+  }
   state.touched.push(`select:${table === schema.doorOrders ? "door_orders" : "other"}`);
   return {
     where(clause: unknown) {
@@ -208,6 +221,7 @@ function queryFrom(table: unknown) {
       const chain = {
         for(mode: string) {
           if (mode !== "update") throw new Error(`expected FOR UPDATE, got ${mode}`);
+          if (table === schema.doorOrders) state.onOrderLock?.();
           return chain;
         },
         orderBy() {
@@ -267,6 +281,10 @@ function applyUpdate(table: unknown, values: Record<string, unknown>, clause: un
     if ("materialState" in values) row.materialState = String(values.materialState);
     if ("paymentStatus" in values) row.paymentStatus = String(values.paymentStatus);
     if ("status" in values) row.status = String(values.status);
+    if ("approvedBomRuleSetId" in values) {
+      row.approvedBomRuleSetId =
+        values.approvedBomRuleSetId == null ? null : Number(values.approvedBomRuleSetId);
+    }
     if ("updatedAt" in values) row.updatedAt = Number(values.updatedAt);
     return;
   }
@@ -399,10 +417,20 @@ function seed(partial: Partial<OrderRow> = {}) {
     commercialStatus: partial.commercialStatus === undefined ? "draft" : partial.commercialStatus,
     materialState: partial.materialState ?? "not_started",
     acceptedTotalMinor: partial.acceptedTotalMinor ?? null,
+    approvedBomRuleSetId: partial.approvedBomRuleSetId ?? null,
     paymentStatus: partial.paymentStatus ?? "unpaid",
     status: partial.status ?? "new",
     updatedAt: partial.updatedAt ?? 1,
     customerName: "عميل سري",
+  });
+}
+
+function readyForPayment(partial: Partial<OrderRow> = {}) {
+  seed({
+    commercialStatus: "approved",
+    materialState: "pending_materials",
+    approvedBomRuleSetId: 1,
+    ...partial,
   });
 }
 
@@ -421,6 +449,7 @@ beforeEach(() => {
   state.lockAcquires = 0;
   state.lockReleases = 0;
   state.touched = [];
+  state.onOrderLock = null;
   sessions.clear();
   validateStaffSession.mockReset();
 });
@@ -733,11 +762,30 @@ describe("accepted total", () => {
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(state.orders.get(7)?.acceptedTotalMinor).toBeNull();
   });
+
+  it("still accepts a total during authorized pre-approval review", async () => {
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    for (const commercialStatus of ["draft", "coordinator_review", "admin_review"] as const) {
+      state.orders.clear();
+      state.audits = [];
+      state.orderSets = [];
+      seed({ commercialStatus, materialState: "not_started", approvedBomRuleSetId: null });
+      await expect(
+        coordinator.advance.setAcceptedTotal({ orderId: 7, acceptedTotalMinor: 2000 })
+      ).resolves.toMatchObject({ applied: true, acceptedTotalMinor: "2000" });
+      expect(state.orders.get(7)).toMatchObject({
+        commercialStatus,
+        materialState: "not_started",
+        approvedBomRuleSetId: null,
+        acceptedTotalMinor: 2000n,
+      });
+    }
+  });
 });
 
 describe("confirmed payments", () => {
-  it("lets a sales coordinator append a positive payment before approval", async () => {
-    seed({ commercialStatus: "draft", paymentStatus: "unpaid" });
+  it("lets a sales coordinator append a positive payment after approval and binding", async () => {
+    readyForPayment({ paymentStatus: "unpaid", acceptedTotalMinor: 10000n });
     const result = await caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
       orderId: 7,
       amountMinor: 4000,
@@ -755,11 +803,12 @@ describe("confirmed payments", () => {
       recordedByStaffUserId: 42,
     });
     expect(state.orders.get(7)).toMatchObject({
-      commercialStatus: "draft",
-      materialState: "not_started",
+      commercialStatus: "approved",
+      materialState: "pending_materials",
       canonicalNumber: "SD-2026-000007",
       paymentStatus: "unpaid",
-      acceptedTotalMinor: null,
+      acceptedTotalMinor: 10000n,
+      approvedBomRuleSetId: 1,
       updatedAt: 1,
     });
     expect(state.orderSets).toHaveLength(0);
@@ -775,7 +824,7 @@ describe("confirmed payments", () => {
   });
 
   it("denies every role except sales coordinator", async () => {
-    seed();
+    readyForPayment({ acceptedTotalMinor: 1000n });
     for (const role of ["admin", "sales_person", "stock_manager", "production_manager"] as const) {
       await expect(
         caller(staff([role])).advance.recordPayment({ orderId: 7, amountMinor: 100 })
@@ -820,7 +869,7 @@ describe("confirmed payments", () => {
   });
 
   it("appends payments without an update or delete path", async () => {
-    seed({ commercialStatus: "coordinator_review", materialState: "partially_reserved" });
+    readyForPayment({ materialState: "partially_reserved", acceptedTotalMinor: 1000n });
     const coordinator = caller(staff(["sales_coordinator"]));
     await coordinator.advance.recordPayment({ orderId: 7, amountMinor: 100 });
     await coordinator.advance.recordPayment({ orderId: 7, amountMinor: "250" });
@@ -835,7 +884,7 @@ describe("confirmed payments", () => {
   });
 
   it("rolls the payment back when the audit insert fails", async () => {
-    seed();
+    readyForPayment({ acceptedTotalMinor: 1000n });
     state.failAudit = true;
     await expect(
       caller(staff(["sales_coordinator"])).advance.recordPayment({ orderId: 7, amountMinor: 100 })
@@ -856,6 +905,539 @@ describe("confirmed payments", () => {
       } as never)
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(state.payments).toHaveLength(0);
+  });
+});
+
+describe("confirmed payment approval gate", () => {
+  const blockedMessage = CONFIRMED_PAYMENT_REQUIRES_APPROVAL;
+
+  async function expectBlocked(
+    partial: Partial<OrderRow>,
+    message: string = blockedMessage
+  ) {
+    state.orders.clear();
+    state.payments = [];
+    state.audits = [];
+    state.orderSets = [];
+    state.touched = [];
+    seed({
+      acceptedTotalMinor: 5000n,
+      paymentStatus: "unpaid",
+      updatedAt: 1,
+      ...partial,
+    });
+    const prior: PaymentRow = {
+      id: 3,
+      doorOrderId: 7,
+      amountMinor: 250n,
+      reference: "OLD",
+      recordedByStaffUserId: 42,
+      receivedAt: 10,
+      createdAt: 10,
+    };
+    state.payments.push(prior);
+    state.nextPaymentId = 4;
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 100,
+        reference: "NEW",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message });
+    expect(state.payments).toEqual([prior]);
+    expect(state.audits.filter((row) => row.eventType === PAYMENT_RECORDED_EVENT)).toHaveLength(0);
+    expect(state.orderSets).toHaveLength(0);
+    expect(state.touched).not.toContain("inventory");
+    expect(state.orders.get(7)).toMatchObject({
+      commercialStatus: partial.commercialStatus === undefined ? "draft" : partial.commercialStatus,
+      acceptedTotalMinor: 5000n,
+      approvedBomRuleSetId: partial.approvedBomRuleSetId ?? null,
+      paymentStatus: "unpaid",
+      updatedAt: 1,
+    });
+  }
+
+  it("rejects a draft order with no binding", async () => {
+    await expectBlocked({ commercialStatus: "draft", approvedBomRuleSetId: null });
+  });
+
+  it("rejects coordinator review with no binding", async () => {
+    await expectBlocked({ commercialStatus: "coordinator_review", approvedBomRuleSetId: null });
+  });
+
+  it("rejects admin review with no binding", async () => {
+    await expectBlocked({ commercialStatus: "admin_review", approvedBomRuleSetId: null });
+  });
+
+  it("rejects an approved historical order with no binding", async () => {
+    await expectBlocked({
+      commercialStatus: "approved",
+      materialState: "pending_materials",
+      approvedBomRuleSetId: null,
+    });
+  });
+
+  it("rejects an approved order whose binding does not exist", async () => {
+    await expectBlocked({
+      commercialStatus: "approved",
+      materialState: "pending_materials",
+      approvedBomRuleSetId: 999,
+    });
+  });
+
+  it("rejects rejected and cancelled orders even when a binding is present", async () => {
+    await expectBlocked(
+      { commercialStatus: "rejected", approvedBomRuleSetId: 1, materialState: "not_started" },
+      "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى"
+    );
+    await expectBlocked(
+      { commercialStatus: "cancelled", approvedBomRuleSetId: 1, materialState: "pending_materials" },
+      "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى"
+    );
+  });
+
+  it("does not let a legacy null commercial status bypass the gate", async () => {
+    await expectBlocked(
+      { commercialStatus: null, canonicalNumber: "SD-2026-000007", approvedBomRuleSetId: 1 },
+      "هذا الطلب ليس على دورة الاعتماد التجارية"
+    );
+    await expectBlocked(
+      { commercialStatus: null, canonicalNumber: null, approvedBomRuleSetId: null },
+      "هذا الطلب ليس على دورة الاعتماد التجارية"
+    );
+  });
+
+  it("leaves an existing confirmed payment unchanged when a new one is appended", async () => {
+    readyForPayment({ acceptedTotalMinor: 9000n });
+    state.payments.push({
+      id: 3,
+      doorOrderId: 7,
+      amountMinor: 250n,
+      reference: "OLD",
+      recordedByStaffUserId: 41,
+      receivedAt: 10,
+      createdAt: 10,
+    });
+    state.nextPaymentId = 4;
+    await caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+      orderId: 7,
+      amountMinor: 100,
+    });
+    expect(state.payments[0]).toEqual({
+      id: 3,
+      doorOrderId: 7,
+      amountMinor: 250n,
+      reference: "OLD",
+      recordedByStaffUserId: 41,
+      receivedAt: 10,
+      createdAt: 10,
+    });
+    expect(state.payments).toHaveLength(2);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(9000n);
+  });
+
+  it("does not let another role or a client field bypass the gate", async () => {
+    readyForPayment();
+    for (const role of ["admin", "sales_person", "stock_manager", "production_manager"] as const) {
+      await expect(
+        caller(staff([role], 70)).advance.recordPayment({ orderId: 7, amountMinor: 100 })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    await expect(
+      caller(null).advance.recordPayment({ orderId: 7, amountMinor: 100 })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    seed({ commercialStatus: "draft", approvedBomRuleSetId: null });
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 100,
+        commercialStatus: "approved",
+        approvedBomRuleSetId: 1,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("fails closed when cancellation is already visible on the locked order", async () => {
+    readyForPayment({ acceptedTotalMinor: 8000n, materialState: "pending_materials" });
+    const prior: PaymentRow = {
+      id: 3,
+      doorOrderId: 7,
+      amountMinor: 250n,
+      reference: "OLD",
+      recordedByStaffUserId: 42,
+      receivedAt: 10,
+      createdAt: 10,
+    };
+    state.payments.push(prior);
+    state.nextPaymentId = 4;
+    state.orders.get(7)!.commercialStatus = "cancelled";
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 100,
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى",
+    });
+    expect(state.payments).toEqual([prior]);
+    expect(state.audits).toHaveLength(0);
+    expect(state.orderSets).toHaveLength(0);
+    expect(state.orders.get(7)).toMatchObject({
+      commercialStatus: "cancelled",
+      acceptedTotalMinor: 8000n,
+      approvedBomRuleSetId: 1,
+    });
+    expect(state.touched).not.toContain("inventory");
+  });
+
+  it("fails closed when the locked order has left approval without being closed", async () => {
+    readyForPayment({ acceptedTotalMinor: 8000n });
+    state.orders.get(7)!.commercialStatus = "admin_review";
+    state.orders.get(7)!.approvedBomRuleSetId = null;
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 100,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: blockedMessage });
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(8000n);
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+  });
+
+  it("locks the order row before the payment insert and shares that lock with cancellation", () => {
+    const source = readFileSync("server/advance-payment.ts", "utf8");
+    const payment = source.slice(
+      source.indexOf("export async function recordConfirmedPayment"),
+      source.indexOf("function requirePositiveAcceptedTotal")
+    );
+    const lockAt = payment.indexOf("await lockPaymentOrder");
+    const gateAt = payment.indexOf("await assertConfirmedPaymentAllowed");
+    const totalAt = payment.indexOf("requirePositiveAcceptedTotal");
+    const paidAt = payment.indexOf("await readConfirmedPaidMinor");
+    const insertAt = payment.indexOf("insert(schema.orderPayments)");
+    expect(lockAt).toBeGreaterThan(-1);
+    expect(gateAt).toBeGreaterThan(lockAt);
+    expect(totalAt).toBeGreaterThan(gateAt);
+    expect(paidAt).toBeGreaterThan(totalAt);
+    expect(insertAt).toBeGreaterThan(paidAt);
+    const lockFn = source.slice(
+      source.indexOf("async function lockPaymentOrder"),
+      source.indexOf("function assertLifecycleOrder")
+    );
+    expect(lockFn).toContain("approvedBomRuleSetId");
+    expect(lockFn).toContain('.for("update")');
+    const acceptedTotal = source.slice(
+      source.indexOf("export async function setOrderAcceptedTotal"),
+      source.indexOf("export async function recordConfirmedPayment")
+    );
+    const totalLock = acceptedTotal.indexOf("await lockOrder");
+    const totalPaid = acceptedTotal.indexOf("await readConfirmedPaidMinor");
+    const totalUpdate = acceptedTotal.indexOf("update(schema.doorOrders)");
+    expect(totalLock).toBeGreaterThan(-1);
+    expect(totalPaid).toBeGreaterThan(totalLock);
+    expect(totalUpdate).toBeGreaterThan(totalPaid);
+    expect(acceptedTotal).not.toContain("approvedBomRuleSetId");
+    const paidReader = source.slice(
+      source.indexOf("async function readConfirmedPaidMinor"),
+      source.indexOf("async function sumConfirmedPayments")
+    );
+    expect(paidReader).toContain("sumConfirmedPayments");
+    expect(paidReader).not.toContain('.for("update")');
+    const commercial = readFileSync("server/commercial-order-lifecycle.ts", "utf8");
+    const cancel = commercial.slice(commercial.indexOf("export async function applyCommercialCommand"));
+    expect(cancel.indexOf('.for("update")')).toBeGreaterThan(-1);
+    expect(cancel.indexOf('.for("update")')).toBeLessThan(cancel.indexOf(".update(schema.doorOrders)"));
+  });
+
+  it("has no other API insert into confirmed order payments", () => {
+    const modules = readdirSync("server").filter(
+      (name) => name.endsWith(".ts") && !name.endsWith(".test.ts")
+    );
+    const inserters = modules.filter((name) =>
+      readFileSync(join("server", name), "utf8").includes("insert(schema.orderPayments)")
+    );
+    expect(inserters).toEqual(["advance-payment.ts"]);
+    expect(readFileSync("server/routers.ts", "utf8")).not.toContain("orderPayments");
+    const distributorPayments = readFileSync("server/payments.router.ts", "utf8");
+    expect(distributorPayments).not.toContain("orderPayments");
+    expect(distributorPayments).toContain("distributorPayments");
+  });
+
+  it("does not let the legacy payment label create a confirmed payment", async () => {
+    readyForPayment();
+    await expect(
+      appRouter.createCaller({ adminToken: "legacy-admin" }).orders.updatePaymentStatus({
+        id: 7,
+        paymentStatus: "paid",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(state.payments).toHaveLength(0);
+    expect(state.orders.get(7)?.paymentStatus).toBe("unpaid");
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBeNull();
+    expect(state.audits).toHaveLength(0);
+  });
+});
+
+describe("contractual payment balance", () => {
+  function priorPayment(amount: bigint | string | number, orderId = 7): PaymentRow {
+    return {
+      id: 3,
+      doorOrderId: orderId,
+      amountMinor: amount as unknown as bigint,
+      reference: "OLD",
+      recordedByStaffUserId: 41,
+      receivedAt: 10,
+      createdAt: 10,
+    };
+  }
+
+  it("rejects an approved bound order until a positive accepted total exists", async () => {
+    for (const acceptedTotalMinor of [null, 0n, -5n] as const) {
+      state.orders.clear();
+      state.payments = [];
+      state.audits = [];
+      state.orderSets = [];
+      readyForPayment({ acceptedTotalMinor });
+      await expect(
+        caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+          orderId: 7,
+          amountMinor: 100,
+        })
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL,
+      });
+    }
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+    expect(state.orderSets).toHaveLength(0);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(-5n);
+  });
+
+  it("accepts several partial payments and the exact remaining balance", async () => {
+    readyForPayment({ acceptedTotalMinor: 1000n });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    await expect(
+      coordinator.advance.recordPayment({ orderId: 7, amountMinor: 400 })
+    ).resolves.toMatchObject({ amountMinor: "400" });
+    await expect(
+      coordinator.advance.recordPayment({ orderId: 7, amountMinor: "599" })
+    ).resolves.toMatchObject({ amountMinor: "599" });
+    await expect(
+      coordinator.advance.recordPayment({ orderId: 7, amountMinor: 1 })
+    ).resolves.toMatchObject({ amountMinor: "1" });
+    expect(state.payments.map((row) => row.amountMinor)).toEqual([400n, 599n, 1n]);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(1000n);
+    expect(state.orderSets).toHaveLength(0);
+    await expect(
+      coordinator.advance.recordPayment({ orderId: 7, amountMinor: 1 })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
+    });
+    expect(state.payments).toHaveLength(3);
+    expect(state.audits).toHaveLength(3);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(1000n);
+  });
+
+  it("rejects a payment above the remaining balance without changing stored money", async () => {
+    readyForPayment({ acceptedTotalMinor: 1000n });
+    const prior = priorPayment(700n);
+    state.payments.push(prior);
+    state.nextPaymentId = 4;
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 301,
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
+    });
+    expect(state.payments).toEqual([prior]);
+    expect(state.audits).toHaveLength(0);
+    expect(state.orderSets).toHaveLength(0);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(1000n);
+    expect(state.touched).not.toContain("inventory");
+  });
+
+  it("reads the balance after the order lock, which is in-memory evidence rather than a MySQL race", async () => {
+    readyForPayment({ acceptedTotalMinor: 100n });
+    state.onOrderLock = () => {
+      state.payments.push(priorPayment(80n));
+      state.onOrderLock = null;
+    };
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 30,
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
+    });
+    expect(state.payments).toHaveLength(0);
+    expect(state.audits).toHaveLength(0);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(100n);
+  });
+
+  it("ignores another order's payments and accepts a driver string balance", async () => {
+    readyForPayment({ acceptedTotalMinor: "500" as unknown as bigint });
+    state.payments.push(priorPayment("200"));
+    state.payments.push(priorPayment(900n, 8));
+    state.nextPaymentId = 4;
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 300,
+      })
+    ).resolves.toMatchObject({ amountMinor: "300" });
+    expect(state.payments.filter((row) => row.doorOrderId === 7).map((row) => row.amountMinor)).toEqual([
+      "200",
+      300n,
+    ]);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe("500");
+  });
+
+  it("fails closed when a stored payment cannot be summed exactly", async () => {
+    readyForPayment({ acceptedTotalMinor: 1000n });
+    const prior = priorPayment("10.50");
+    state.payments.push(prior);
+    state.payments.push(priorPayment(MAX_SIGNED_BIGINT));
+    state.nextPaymentId = 5;
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 1,
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_SUM_UNVERIFIED,
+    });
+    expect(state.payments).toEqual([prior, priorPayment(MAX_SIGNED_BIGINT)]);
+    expect(state.audits).toHaveLength(0);
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(1000n);
+  });
+
+  it("rejects a first accepted total below historical payments and accepts an equal or higher one", async () => {
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    seed({ commercialStatus: "draft", materialState: "not_started" });
+    state.payments.push(priorPayment(1000n));
+    await expect(
+      coordinator.advance.setAcceptedTotal({ orderId: 7, acceptedTotalMinor: 999 })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: ACCEPTED_TOTAL_BELOW_PAYMENTS,
+    });
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBeNull();
+    expect(state.payments).toHaveLength(1);
+    expect(state.audits).toHaveLength(0);
+
+    await expect(
+      coordinator.advance.setAcceptedTotal({ orderId: 7, acceptedTotalMinor: 1000 })
+    ).resolves.toMatchObject({ applied: true, acceptedTotalMinor: "1000" });
+    state.orders.clear();
+    state.audits = [];
+    seed({ commercialStatus: "coordinator_review", materialState: "not_started" });
+    state.payments = [priorPayment(100n)];
+    await expect(
+      coordinator.advance.setAcceptedTotal({ orderId: 7, acceptedTotalMinor: 250 })
+    ).resolves.toMatchObject({ applied: true, acceptedTotalMinor: "250" });
+
+    state.orders.clear();
+    state.audits = [];
+    seed({
+      commercialStatus: "approved",
+      materialState: "pending_materials",
+      approvedBomRuleSetId: 1,
+    });
+    state.payments = [priorPayment(100n)];
+    await expect(
+      coordinator.advance.setAcceptedTotal({ orderId: 7, acceptedTotalMinor: 100 })
+    ).resolves.toMatchObject({ applied: true, acceptedTotalMinor: "100" });
+  });
+
+  it("keeps an established accepted total immutable even when historical payments are higher", async () => {
+    seed({
+      commercialStatus: "draft",
+      materialState: "not_started",
+      acceptedTotalMinor: 500n,
+    });
+    state.payments.push(priorPayment(800n));
+    state.audits.push({
+      id: 1,
+      eventType: ACCEPTED_TOTAL_SET_EVENT,
+      entityType: "door_order",
+      entityId: 7,
+      afterJson: { acceptedTotalMinor: "500" },
+    });
+    state.nextAuditId = 2;
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.setAcceptedTotal({
+        orderId: 7,
+        acceptedTotalMinor: 500,
+      })
+    ).resolves.toMatchObject({ applied: false, acceptedTotalMinor: "500" });
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(500n);
+    expect(state.payments).toHaveLength(1);
+    expect(state.audits).toHaveLength(1);
+  });
+
+  it("still settles the largest signed minor amount and rejects a sum that overflows", async () => {
+    readyForPayment({ acceptedTotalMinor: MAX_SIGNED_BIGINT });
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: MAX_SIGNED_BIGINT.toString(),
+      })
+    ).resolves.toMatchObject({ amountMinor: MAX_SIGNED_BIGINT.toString() });
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({
+        orderId: 7,
+        amountMinor: 1,
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
+    });
+    expect(state.payments).toHaveLength(1);
+
+    state.orders.clear();
+    state.payments = [];
+    state.audits = [];
+    seed({ commercialStatus: "draft", materialState: "not_started" });
+    state.payments.push(priorPayment(MAX_SIGNED_BIGINT));
+    state.payments.push(priorPayment(1n));
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.setAcceptedTotal({
+        orderId: 7,
+        acceptedTotalMinor: 1,
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_SUM_UNVERIFIED,
+    });
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBeNull();
+    expect(state.payments).toHaveLength(2);
+  });
+
+  it("does not change reservation or material-release payment policy", () => {
+    const reservation = readFileSync("server/reservation.ts", "utf8");
+    const release = readFileSync("server/material-release.ts", "utf8");
+    expect(reservation).toContain("requiredAdvanceMinor");
+    expect(reservation).toContain("async function paidMinor");
+    expect(release).toContain("requiredAdvanceMinor");
+    expect(release).toContain("الدفعة المقدمة غير مكتملة");
+    expect(reservation).not.toContain("CONFIRMED_PAYMENT_EXCEEDS_BALANCE");
+    expect(release).not.toContain("recordConfirmedPayment");
+    const commercial = readFileSync("server/commercial-order-lifecycle.ts", "utf8");
+    expect(commercial).not.toContain("acceptedTotalMinor");
+    expect(commercial).not.toContain("orderPayments");
   });
 });
 
@@ -924,6 +1506,12 @@ describe("advance eligibility", () => {
   it("sums payments exactly and never returns a negative remainder", async () => {
     seed();
     await publishAndAccept(5000, 10000);
+    expect(state.orders.get(7)?.commercialStatus).toBe("draft");
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(10000n);
+    const order = state.orders.get(7)!;
+    order.commercialStatus = "approved";
+    order.materialState = "pending_materials";
+    order.approvedBomRuleSetId = 1;
     const coordinator = caller(staff(["sales_coordinator"]));
     await coordinator.advance.recordPayment({ orderId: 7, amountMinor: 2000 });
     await coordinator.advance.recordPayment({ orderId: 7, amountMinor: 2999 });
@@ -942,11 +1530,22 @@ describe("advance eligibility", () => {
       advanceSatisfied: true,
       fullyPaid: false,
     });
-    await coordinator.advance.recordPayment({ orderId: 7, amountMinor: 6000 });
+    await coordinator.advance.recordPayment({ orderId: 7, amountMinor: 5000 });
     await expect(coordinator.advance.eligibility({ orderId: 7 })).resolves.toMatchObject({
-      totalPaidMinor: "11000",
+      totalPaidMinor: "10000",
       remainingAdvanceMinor: "0",
       advanceSatisfied: true,
+      fullyPaid: true,
+    });
+    await expect(
+      coordinator.advance.recordPayment({ orderId: 7, amountMinor: 1 })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
+    });
+    await expect(coordinator.advance.eligibility({ orderId: 7 })).resolves.toMatchObject({
+      totalPaidMinor: "10000",
+      remainingAdvanceMinor: "0",
       fullyPaid: true,
     });
   });

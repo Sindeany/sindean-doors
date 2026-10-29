@@ -22,7 +22,23 @@ import { db, pool } from "./db.js";
  *
  * A repeated accepted-total command with the same minor value is idempotent
  * only when order.accepted_total.set already records that value. A different
- * value is CONFLICT. Confirmed payments are insert-only.
+ * value is CONFLICT. The accepted total may still be set before approval.
+ * Confirmed payments are insert-only.
+ *
+ * A new confirmed payment is recorded only when the order row is locked in
+ * that same transaction and already shows final commercial approval plus an
+ * existing BOM rule-set id. Draft, review, rejected, cancelled, legacy, and
+ * approved-but-unbound orders are refused. The same locked read must show a
+ * positive accepted total, and the proposed payment plus confirmed payments
+ * already stored for that order must not exceed it. Partial payments and a
+ * payment of the exact remainder are allowed. The insert does not approve the
+ * order, change the accepted total, or release material. Money already
+ * recorded on an order that is later cancelled, and any refund or reallocation,
+ * are separate recovery problems and are not reversed here.
+ *
+ * The first accepted total is still set before approval. If confirmed payments
+ * already exist, that first total cannot be lower than their sum. An
+ * established total stays immutable.
  *
  * Eligibility is derived. It does not approve, reserve, or release material.
  * Missing accepted total or missing current policy fails closed.
@@ -34,6 +50,16 @@ const ADVANCE_POLICY_LOCK_TIMEOUT_SECONDS = 15;
 export const ADVANCE_POLICY_PUBLISHED_EVENT = "advance.policy.published";
 export const ACCEPTED_TOTAL_SET_EVENT = "order.accepted_total.set";
 export const PAYMENT_RECORDED_EVENT = "order.payment.recorded";
+export const CONFIRMED_PAYMENT_REQUIRES_APPROVAL =
+  "لا يمكن تسجيل دفعة مؤكدة قبل الاعتماد التجاري النهائي للطلب وربط نسخة قواعد المواد.";
+export const CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL =
+  "لا يمكن تسجيل دفعة مؤكدة قبل تحديد إجمالي قبول تعاقدي موجب.";
+export const CONFIRMED_PAYMENT_EXCEEDS_BALANCE =
+  "مبلغ الدفعة يتجاوز الرصيد المتبقي من الإجمالي التعاقدي.";
+export const CONFIRMED_PAYMENT_SUM_UNVERIFIED =
+  "تعذر التحقق من مجموع الدفعات المؤكدة.";
+export const ACCEPTED_TOTAL_BELOW_PAYMENTS =
+  "إجمالي القبول أقل من مجموع الدفعات المؤكدة.";
 
 /** Signed MySQL BIGINT upper bound. Values above this are rejected. */
 export const MAX_SIGNED_BIGINT = 9223372036854775807n;
@@ -84,6 +110,10 @@ type OrderMoneyRow = {
   commercialStatus: string | null;
   materialState: string | null;
   acceptedTotalMinor: bigint | null;
+};
+
+type PaymentOrderRow = OrderMoneyRow & {
+  approvedBomRuleSetId: number | null;
 };
 
 function insertIdOf(result: unknown): number {
@@ -248,12 +278,55 @@ async function lockOrder(tx: AdvanceTx, orderId: number): Promise<OrderMoneyRow 
   return order ?? null;
 }
 
+async function lockPaymentOrder(tx: AdvanceTx, orderId: number): Promise<PaymentOrderRow | null> {
+  const [order] = await tx
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, orderId))
+    .for("update")
+    .limit(1);
+  return order ?? null;
+}
+
 function assertLifecycleOrder(order: OrderMoneyRow, blockedCommercial: boolean): void {
   if (!order.canonicalNumber || order.commercialStatus == null) {
     throw new AdvancePaymentError("CONFLICT", "هذا الطلب ليس على دورة الاعتماد التجارية");
   }
   if (blockedCommercial && CLOSED_COMMERCIAL_STATUSES.has(order.commercialStatus)) {
     throw new AdvancePaymentError("CONFLICT", "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى");
+  }
+}
+
+/**
+ * Reads the binding from the already-locked order row, then checks that the
+ * rule set still exists. The order lock closes the race with cancellation
+ * and other commercial transitions before the payment insert.
+ */
+async function assertConfirmedPaymentAllowed(tx: AdvanceTx, order: PaymentOrderRow): Promise<void> {
+  assertLifecycleOrder(order, true);
+  const ruleSetId = order.approvedBomRuleSetId;
+  if (
+    order.commercialStatus !== "approved" ||
+    ruleSetId == null ||
+    !Number.isInteger(ruleSetId) ||
+    ruleSetId <= 0
+  ) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
+  }
+  const [ruleSet] = await tx
+    .select({ id: schema.bomRuleSets.id })
+    .from(schema.bomRuleSets)
+    .where(eq(schema.bomRuleSets.id, ruleSetId))
+    .limit(1);
+  if (!ruleSet || ruleSet.id !== ruleSetId) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
   }
 }
 
@@ -411,6 +484,11 @@ export async function setOrderAcceptedTotal(
         };
       }
 
+      const alreadyPaid = await readConfirmedPaidMinor(tx, order.id);
+      if (acceptedTotalMinor < alreadyPaid) {
+        throw new AdvancePaymentError("CONFLICT", ACCEPTED_TOTAL_BELOW_PAYMENTS);
+      }
+
       await tx
         .update(schema.doorOrders)
         .set({ acceptedTotalMinor, updatedAt: now })
@@ -452,9 +530,14 @@ export async function recordConfirmedPayment(
   const reference = normalizeReference(referenceInput);
   try {
     return await db.transaction(async (tx) => {
-      const order = await lockOrder(tx, orderId);
+      const order = await lockPaymentOrder(tx, orderId);
       if (!order) throw new AdvancePaymentError("NOT_FOUND", "الطلب غير موجود");
-      assertLifecycleOrder(order, true);
+      await assertConfirmedPaymentAllowed(tx, order);
+      const acceptedTotalMinor = requirePositiveAcceptedTotal(order.acceptedTotalMinor);
+      const alreadyPaid = await readConfirmedPaidMinor(tx, order.id);
+      if (alreadyPaid > acceptedTotalMinor || amountMinor > acceptedTotalMinor - alreadyPaid) {
+        throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_EXCEEDS_BALANCE);
+      }
       const inserted = await tx.insert(schema.orderPayments).values({
         doorOrderId: order.id,
         amountMinor,
@@ -485,6 +568,22 @@ export async function recordConfirmedPayment(
   } catch (error) {
     rethrowAdvance(error);
   }
+}
+
+function requirePositiveAcceptedTotal(value: bigint | null): bigint {
+  const accepted = parseExactMinor(value);
+  if (accepted == null || accepted <= 0n || accepted > MAX_SIGNED_BIGINT) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL);
+  }
+  return accepted;
+}
+
+async function readConfirmedPaidMinor(reader: AdvanceTx, orderId: number): Promise<bigint> {
+  const paid = await sumConfirmedPayments(reader, orderId);
+  if (paid == null) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_SUM_UNVERIFIED);
+  }
+  return paid;
 }
 
 async function sumConfirmedPayments(reader: AdvanceTx, orderId: number): Promise<bigint | null> {
