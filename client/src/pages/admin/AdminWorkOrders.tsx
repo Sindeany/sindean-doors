@@ -3,7 +3,8 @@
 // توجيه أقسام المصنع: خط الأبواب، خط الإطارات، قسم الإكسسوارات
 // تحديد الكميات الدقيقة لكل مرحلة إنتاجية
 // ============================================================
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
+import { useLocation, useSearch } from "wouter";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
@@ -50,6 +51,19 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import WorkOrderModal from "@/components/admin/WorkOrderModal";
 import CreateWorkOrderWizard from "@/components/admin/CreateWorkOrderWizard";
+import {
+  prefillOrderIdFromSearch,
+  prefillStatusMessage,
+  prefillWizardData,
+  readLivePrefillOrderId,
+  resolvePrefillLoad,
+  wizardDismissDecision,
+  wizardIsOpen,
+  wizardSessionAfterSearch,
+  wizardSessionOpenManual,
+  type WizardMutationOrigin,
+  type WizardSession,
+} from "@/pages/admin/workOrderPrefill";
 
 // ─── أنواع البيانات ───────────────────────────────────────────
 export type DeptId =
@@ -85,9 +99,9 @@ export interface DoorItem {
   model: string;
   width: number;
   height: number;
-  direction: "right" | "left";
+  direction: "right" | "left" | "";
   frameType: string;
-  edgeType: "ABS" | "film";
+  edgeType: "ABS" | "film" | "";
   doorColor: string;
   frameColor: string;
   lockType: string;
@@ -571,10 +585,68 @@ export default function AdminWorkOrders() {
   const [filterDept, setFilterDept] = useState<string>("all");
   const [filterPriority, setFilterPriority] = useState<string>("all");
   const [selectedWO, setSelectedWO] = useState<WorkOrder | null>(null);
-  const [showCreateWizard, setShowCreateWizard] = useState(false);
   const [expandedDepts, setExpandedDepts] = useState<Set<DeptId>>(
     new Set<DeptId>(["door_line", "frame_line", "accessories"])
   );
+  const prefillSearch = useSearch();
+  const [, navigate] = useLocation();
+  const prefillOrderId = prefillOrderIdFromSearch(prefillSearch);
+  const [wizardSession, setWizardSession] = useState<WizardSession>({ mode: "closed", generation: 0 });
+  const sessionRef = useRef(wizardSession);
+  const manualHold = useRef(false);
+  let session = wizardSession;
+  if (!(manualHold.current && prefillOrderId !== null)) {
+    session = wizardSessionAfterSearch(wizardSession, prefillOrderId);
+  }
+  if (manualHold.current && prefillOrderId === null) manualHold.current = false;
+  if (session !== wizardSession) {
+    sessionRef.current = session;
+    setWizardSession(session);
+  } else {
+    sessionRef.current = wizardSession;
+  }
+
+  const prefillQuery = trpc.orders.getById.useQuery(
+    { id: prefillOrderId ?? 0 },
+    { enabled: prefillOrderId !== null }
+  );
+  const prefillLoad = resolvePrefillLoad({
+    requestedId: prefillOrderId,
+    order: prefillQuery.isError ? undefined : prefillQuery.data,
+    isError: prefillOrderId !== null && prefillQuery.isError,
+  });
+  const activePrefill = prefillWizardData(prefillLoad, session);
+  const showWizard = wizardIsOpen(session, activePrefill);
+  const prefillNotice =
+    session.mode === "prefill" && !showWizard
+      ? prefillStatusMessage(prefillLoad)
+      : null;
+
+  function handleCloseWizard(origin: WizardMutationOrigin) {
+    manualHold.current = false;
+    const decision = wizardDismissDecision({
+      recorded: sessionRef.current,
+      liveRequestedId: readLivePrefillOrderId(),
+      origin,
+    });
+    if (decision.disposition !== "apply") return;
+    sessionRef.current = decision.session;
+    setWizardSession(decision.session);
+    if (decision.clearUrl) {
+      navigate("/admin/work-orders", { replace: true });
+    }
+  }
+
+  function openManualWizard() {
+    manualHold.current = true;
+    if (readLivePrefillOrderId() !== null) {
+      navigate("/admin/work-orders", { replace: true });
+    }
+    const cleared = wizardSessionAfterSearch(sessionRef.current, null);
+    const next = wizardSessionOpenManual(cleared, null);
+    sessionRef.current = next;
+    setWizardSession(next);
+  }
 
   // ── جلب الطلبات من DB ──
   const {
@@ -676,6 +748,11 @@ export default function AdminWorkOrders() {
       }
       backHref="/admin/workflow"
     >
+      {prefillNotice && (
+        <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {prefillNotice}
+        </div>
+      )}
       {/* ── KPIs ───────────────────────────────────────────── */}
       {isLoading && (
         <div className="flex items-center justify-center py-16 text-gray-400 text-sm">
@@ -692,7 +769,7 @@ export default function AdminWorkOrders() {
             <Button
               size="sm"
               style={{ background: "oklch(0.38 0.06 160)" }}
-              onClick={() => setShowCreateWizard(true)}
+              onClick={openManualWizard}
             >
               <Plus className="w-4 h-4 ml-1" /> أمر تشغيل جديد
             </Button>
@@ -839,7 +916,7 @@ export default function AdminWorkOrders() {
               size="sm"
               className="gap-1.5 h-9"
               style={{ background: "oklch(0.38 0.06 160)" }}
-              onClick={() => setShowCreateWizard(true)}
+              onClick={openManualWizard}
             >
               <Plus className="w-4 h-4" /> أمر تشغيل جديد
             </Button>
@@ -1180,17 +1257,30 @@ export default function AdminWorkOrders() {
       </AnimatePresence>
 
       {/* ── Create Work Order Wizard ────────────────────────── */}
-      <AnimatePresence>
-        {showCreateWizard && (
-          <CreateWorkOrderWizard
-            onClose={() => setShowCreateWizard(false)}
-            onCreated={() => {
-              refetch();
-              setShowCreateWizard(false);
-            }}
-          />
-        )}
-      </AnimatePresence>
+      {showWizard && (
+        <CreateWorkOrderWizard
+          key={
+            session.mode === "prefill"
+              ? `prefill-${session.orderId}-g${session.generation}`
+              : `manual-g${session.generation}`
+          }
+          initialData={activePrefill}
+          sessionGeneration={session.generation}
+          readRecordedSession={() => sessionRef.current}
+          onClose={() =>
+            handleCloseWizard({
+              generation: session.generation,
+              orderId: session.mode === "prefill" ? session.orderId : 0,
+            })
+          }
+          onCreated={() => {
+            refetch();
+          }}
+          onCommittedWithoutSession={() => {
+            refetch();
+          }}
+        />
+      )}
     </AdminLayout>
   );
 }

@@ -63,6 +63,19 @@ import {
   parseOrderIdInput,
   selectedOrderId,
 } from "@/components/admin/workOrderLink";
+import {
+  commercialManufacturingBlock,
+  CONFIRMED_FRAME_TYPES,
+  doorAfterConfigurationEdit,
+  doorsWithConfirmedManufacture,
+  formAfterOrderSelection,
+  readLivePrefillOrderId,
+  submissionOrderId,
+  unconfirmedCommercialManufacture,
+  wizardMayStartMutation,
+  wizardMutationUiEffects,
+  type WizardSession,
+} from "@/pages/admin/workOrderPrefill";
 
 
 // ─── أنواع النموذج ────────────────────────────────────────────
@@ -109,13 +122,6 @@ const MODELS = [
   "Premium 400",
   "Royal 500",
   "Slim 600",
-];
-const FRAME_TYPES = [
-  "Standard",
-  "Rebated",
-  "Double Rebated",
-  "Flush",
-  "Fire Rated",
 ];
 const COLORS = [
   "White",
@@ -287,9 +293,11 @@ const STEPS = [
 function Step1POData({
   data,
   onChange,
+  orderLocked,
 }: {
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
+  orderLocked: boolean;
 }) {
   const { data: orders = [], isLoading, isError } = trpc.orders.list.useQuery(undefined);
   const linkableOrders = orders.filter(order => isLinkableCommercialOrder(order));
@@ -315,7 +323,7 @@ function Step1POData({
           <select
             value={data.orderId == null ? "" : String(data.orderId)}
             onChange={e => onChange({ orderId: parseOrderIdInput(e.target.value) })}
-            disabled={isLoading}
+            disabled={isLoading || orderLocked}
             className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-xl bg-white text-right focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="">
@@ -334,6 +342,11 @@ function Step1POData({
               </option>
             ))}
           </select>
+        )}
+        {orderLocked && (
+          <p className="text-xs text-gray-600 mt-2">
+            الطلب مثبت لهذه الجلسة. لإصدار أمر تشغيل لطلب آخر، أغلق النموذج ثم افتح الطلب المطلوب.
+          </p>
         )}
         {!isLoading && !isError && linkableOrders.length === 0 && (
           <p className="text-xs text-amber-700 mt-2">
@@ -547,21 +560,44 @@ function Step1POData({
 }
 
 // ─── خطوة 2: جدول الأبواب ─────────────────────────────────────
+function catalogOptions(catalog: readonly string[], current: string): string[] {
+  if (current && !catalog.includes(current)) return [current, ...catalog];
+  return [...catalog];
+}
+
 function Step2Doors({
   data,
   onChange,
+  onManufacturingDimensionEdit,
+  explicitSpecs,
 }: {
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
+  onManufacturingDimensionEdit?: () => void;
+  explicitSpecs?: boolean;
 }) {
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
 
   function addDoor() {
     const idx = data.doors.length + 1;
-    const newDoor: DoorItem = {
-      ...EMPTY_DOOR,
-      code: `D-${String(idx).padStart(3, "0")}`,
-    };
+    const newDoor: DoorItem = explicitSpecs
+      ? {
+          ...EMPTY_DOOR,
+          code: `D-${String(idx).padStart(3, "0")}`,
+          model: "",
+          width: 0,
+          height: 0,
+          doorColor: "",
+          frameColor: "",
+          lockType: "",
+          hingeType: "",
+          quantity: 0,
+          ...unconfirmedCommercialManufacture(),
+        }
+      : {
+          ...EMPTY_DOOR,
+          code: `D-${String(idx).padStart(3, "0")}`,
+        };
     onChange({ doors: [...data.doors, newDoor] });
     setExpandedIdx(data.doors.length);
   }
@@ -574,7 +610,7 @@ function Step2Doors({
 
   function updateDoor(i: number, updates: Partial<DoorItem>) {
     const updated = data.doors.map((d, idx) =>
-      idx === i ? { ...d, ...updates } : d
+      idx === i ? doorAfterConfigurationEdit(d, updates, explicitSpecs === true) : d
     );
     onChange({ doors: updated });
   }
@@ -683,13 +719,13 @@ function Step2Doors({
                       {door.width}×{door.height} سم
                     </span>
                     <Badge variant="outline" className="text-xs">
-                      {door.direction === "right" ? "يمين" : "يسار"}
+                      {door.direction === "right" ? "يمين" : door.direction === "left" ? "يسار" : "اتجاه غير مؤكد"}
                     </Badge>
                     <Badge
                       variant="outline"
-                      className={`text-xs ${door.edgeType === "ABS" ? "border-green-200 text-green-700" : "border-orange-200 text-orange-700"}`}
+                      className={`text-xs ${door.edgeType === "ABS" ? "border-green-200 text-green-700" : door.edgeType === "film" ? "border-orange-200 text-orange-700" : "border-amber-200 text-amber-700"}`}
                     >
-                      {door.edgeType}
+                      {door.edgeType === "ABS" ? "ABS" : door.edgeType === "film" ? "فيلم" : "حافة غير مؤكدة"}
                     </Badge>
                     {door.specialReqs && (
                       <span className="text-xs text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
@@ -778,7 +814,7 @@ function Step2Doors({
                             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
                             <option value="">اختر...</option>
-                            {MODELS.map(m => (
+                            {catalogOptions(MODELS, door.model).map(m => (
                               <option key={m} value={m}>
                                 {m}
                               </option>
@@ -793,9 +829,10 @@ function Step2Doors({
                           <Input
                             type="number"
                             value={door.width}
-                            onChange={e =>
-                              updateDoor(i, { width: Number(e.target.value) })
-                            }
+                            onChange={e => {
+                              updateDoor(i, { width: Number(e.target.value) });
+                              onManufacturingDimensionEdit?.();
+                            }}
                             min={60}
                             max={150}
                             className="text-sm text-right"
@@ -809,9 +846,10 @@ function Step2Doors({
                           <Input
                             type="number"
                             value={door.height}
-                            onChange={e =>
-                              updateDoor(i, { height: Number(e.target.value) })
-                            }
+                            onChange={e => {
+                              updateDoor(i, { height: Number(e.target.value) });
+                              onManufacturingDimensionEdit?.();
+                            }}
                             min={180}
                             max={260}
                             className="text-sm text-right"
@@ -821,6 +859,9 @@ function Step2Doors({
                         <div>
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             الاتجاه
+                            {explicitSpecs && door.direction !== "right" && door.direction !== "left" && (
+                              <span className="text-amber-700"> — غير مؤكد</span>
+                            )}
                           </label>
                           <div className="flex gap-2">
                             {(["right", "left"] as const).map(d => (
@@ -852,6 +893,9 @@ function Step2Doors({
                         <div>
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             نوع الإطار
+                            {explicitSpecs && !door.frameType && (
+                              <span className="text-amber-700"> — غير مؤكد</span>
+                            )}
                           </label>
                           <select
                             value={door.frameType}
@@ -860,7 +904,8 @@ function Step2Doors({
                             }
                             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            {FRAME_TYPES.map(f => (
+                            {explicitSpecs && <option value="">غير مؤكد — يلزم الاختيار</option>}
+                            {CONFIRMED_FRAME_TYPES.map(f => (
                               <option key={f} value={f}>
                                 {f}
                               </option>
@@ -871,6 +916,9 @@ function Step2Doors({
                         <div>
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             نوع الحافة
+                            {explicitSpecs && door.edgeType !== "ABS" && door.edgeType !== "film" && (
+                              <span className="text-amber-700"> — غير مؤكد</span>
+                            )}
                           </label>
                           <div className="flex gap-2">
                             {(["ABS", "film"] as const).map(e => (
@@ -910,7 +958,8 @@ function Step2Doors({
                             }
                             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            {COLORS.map(c => (
+                            <option value="">يلزم الاختيار</option>
+                            {catalogOptions(COLORS, door.doorColor).map(c => (
                               <option key={c} value={c}>
                                 {c}
                               </option>
@@ -929,7 +978,8 @@ function Step2Doors({
                             }
                             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            {COLORS.map(c => (
+                            <option value="">يلزم الاختيار</option>
+                            {catalogOptions(COLORS, door.frameColor).map(c => (
                               <option key={c} value={c}>
                                 {c}
                               </option>
@@ -948,7 +998,8 @@ function Step2Doors({
                             }
                             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            {LOCK_TYPES.map(l => (
+                            <option value="">يلزم الاختيار</option>
+                            {catalogOptions(LOCK_TYPES, door.lockType).map(l => (
                               <option key={l} value={l}>
                                 {l}
                               </option>
@@ -967,7 +1018,8 @@ function Step2Doors({
                             }
                             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            {HINGE_TYPES.map(h => (
+                            <option value="">يلزم الاختيار</option>
+                            {catalogOptions(HINGE_TYPES, door.hingeType).map(h => (
                               <option key={h} value={h}>
                                 {h}
                               </option>
@@ -1413,14 +1465,14 @@ function Step4Review({ data }: { data: WizardFormData }) {
                     {door.width}×{door.height}
                   </td>
                   <td className="py-2 px-2">
-                    {door.direction === "right" ? "يمين" : "يسار"}
+                    {door.direction === "right" ? "يمين" : door.direction === "left" ? "يسار" : "اتجاه غير مؤكد"}
                   </td>
                   <td className="py-2 px-2">
                     <Badge
                       variant="outline"
-                      className={`text-[10px] ${door.edgeType === "ABS" ? "border-green-200 text-green-700" : "border-orange-200 text-orange-700"}`}
+                      className={`text-[10px] ${door.edgeType === "ABS" ? "border-green-200 text-green-700" : door.edgeType === "film" ? "border-orange-200 text-orange-700" : "border-amber-200 text-amber-700"}`}
                     >
-                      {door.edgeType}
+                      {door.edgeType === "ABS" ? "ABS" : door.edgeType === "film" ? "فيلم" : "حافة غير مؤكدة"}
                     </Badge>
                   </td>
                   <td className="py-2 px-2 text-gray-700">{door.doorColor}</td>
@@ -1488,6 +1540,8 @@ function Step4Review({ data }: { data: WizardFormData }) {
 // ─── المكوّن الرئيسي للـ Wizard ────────────────────────────────
 // ─── نوع البيانات المسبقة من طلب الموزع ────────────────────────────────────
 export interface WizardPrefillData {
+  source?: "commercial";
+  orderLocked?: boolean;
   orderId?: number;
   poNumber?: string;
   distributorName?: string;
@@ -1495,6 +1549,10 @@ export interface WizardPrefillData {
   notes?: string;
   priority?: Priority;
   orderType?: "standard" | "custom";
+  copiedProductName?: string;
+  openingHeightCm?: number;
+  confirmedDimensions?: boolean;
+  specificationGaps?: string[];
   // أبواب مستخرجة من بنود الطلب
   doors?: Partial<DoorItem>[];
 }
@@ -1503,34 +1561,64 @@ export default function CreateWorkOrderWizard({
   onClose,
   onCreated,
   initialData,
+  sessionGeneration = 0,
+  readRecordedSession,
+  onCommittedWithoutSession,
 }: {
   onClose: () => void;
   onCreated: (wo: { woNumber: string }) => void;
   initialData?: WizardPrefillData;
+  sessionGeneration?: number;
+  readRecordedSession?: () => WizardSession;
+  onCommittedWithoutSession?: () => void;
 }) {
   const today = new Date().toISOString().split("T")[0];
   const twoWeeks = new Date(Date.now() + 14 * 86400000)
     .toISOString()
     .split("T")[0];
 
-  // تحويل بنود الطلب إلى أبواب كاملة إن وجدت
-  const prefillDoors: DoorItem[] = (initialData?.doors ?? []).map((d, i) => ({
-    code: d.code || `DOOR-${String(i + 1).padStart(3, "0")}`,
-    model: d.model || MODELS[0],
-    width: d.width || 90,
-    height: d.height || 210,
-    direction: d.direction || "right",
-    frameType: d.frameType || "Standard",
-    edgeType: d.edgeType || "ABS",
-    doorColor: d.doorColor || "White",
-    frameColor: d.frameColor || "White",
-    lockType: d.lockType || "Mortise",
-    hingeType: d.hingeType || "3 مفصلات",
-    quantity: d.quantity || 1,
-    specialReqs: d.specialReqs || "",
-  }));
+  const commercial = initialData?.source === "commercial";
+  const lockedOrderId = initialData?.orderLocked
+    ? selectedOrderId(initialData.orderId)
+    : null;
+
+  // التحويل اليدوي يحتفظ بقوالب النموذج. التعبئة من طلب تجاري تنقل القيم الموجودة فقط.
+  const prefillDoors: DoorItem[] = (initialData?.doors ?? []).map((d, i) =>
+    commercial
+      ? {
+          code: d.code || `DOOR-${String(i + 1).padStart(3, "0")}`,
+          model: d.model ?? "",
+          width: typeof d.width === "number" ? d.width : 0,
+          height: typeof d.height === "number" ? d.height : 0,
+          ...unconfirmedCommercialManufacture(),
+          doorColor: d.doorColor ?? "",
+          frameColor: d.frameColor ?? "",
+          lockType: d.lockType ?? "",
+          hingeType: d.hingeType ?? "",
+          quantity: typeof d.quantity === "number" ? d.quantity : 0,
+          specialReqs: d.specialReqs ?? "",
+        }
+      : {
+          code: d.code || `DOOR-${String(i + 1).padStart(3, "0")}`,
+          model: d.model || MODELS[0],
+          width: d.width || 90,
+          height: d.height || 210,
+          direction: d.direction || "right",
+          frameType: d.frameType || "Standard",
+          edgeType: d.edgeType || "ABS",
+          doorColor: d.doorColor || "White",
+          frameColor: d.frameColor || "White",
+          lockType: d.lockType || "Mortise",
+          hingeType: d.hingeType || "3 مفصلات",
+          quantity: d.quantity || 1,
+          specialReqs: d.specialReqs || "",
+        }
+  );
 
   const [step, setStep] = useState(1);
+  const [dimensionsEdited, setDimensionsEdited] = useState(
+    () => commercial && initialData?.confirmedDimensions === true
+  );
   const [form, setForm] = useState<WizardFormData>({
     orderId: selectedOrderId(initialData?.orderId),
     poNumber: initialData?.poNumber || "",
@@ -1547,10 +1635,25 @@ export default function CreateWorkOrderWizard({
   });
 
   const updateForm = useCallback((updates: Partial<WizardFormData>) => {
+    const keys = Object.keys(updates);
+    if (keys.length === 1 && keys[0] === "orderId") {
+      if (lockedOrderId === null) setDimensionsEdited(false);
+      setForm(prev => formAfterOrderSelection(prev, updates.orderId ?? null, lockedOrderId));
+      return;
+    }
     setForm(prev => ({ ...prev, ...updates }));
-  }, []);
+  }, [lockedOrderId]);
 
-  const isPrefilled = !!initialData?.poNumber;
+  const isPrefilled = commercial || !!initialData?.poNumber;
+
+  function manufacturingBlock(): string | null {
+    return commercialManufacturingBlock({
+      commercial,
+      confirmedDimensions: initialData?.confirmedDimensions === true,
+      dimensionsEdited,
+      doors: form.doors,
+    });
+  }
 
   // ── التحقق من صحة كل خطوة ────────────────────────────────────
   function validateStep(s: number): { valid: boolean; message?: string } {
@@ -1573,6 +1676,8 @@ export default function CreateWorkOrderWizard({
         };
     }
     if (s === 2) {
+      const specBlock = manufacturingBlock();
+      if (specBlock) return { valid: false, message: specBlock };
       if (form.doors.length === 0)
         return { valid: false, message: "أضف باباً واحداً على الأقل" };
       const invalid = form.doors.find(d => !d.model || !d.code);
@@ -1586,8 +1691,20 @@ export default function CreateWorkOrderWizard({
   }
 
   const createMutation = trpc.workOrders.create.useMutation();
+  const recordedSession = readRecordedSession ?? (() => ({ mode: "manual" as const, generation: sessionGeneration }));
+
+  function mutationIsCurrent(orderId: number) {
+    return wizardMayStartMutation({
+      recorded: recordedSession(),
+      liveRequestedId: readLivePrefillOrderId(),
+      origin: { generation: sessionGeneration, orderId },
+    });
+  }
+
+  const interactionLive = mutationIsCurrent(lockedOrderId ?? form.orderId ?? 0);
 
   function handleNext() {
+    if (!mutationIsCurrent(lockedOrderId ?? form.orderId ?? 0)) return;
     const { valid, message } = validateStep(step);
     if (!valid) {
       toast.error(message);
@@ -1603,19 +1720,28 @@ export default function CreateWorkOrderWizard({
   }
 
   function handleBack() {
+    if (!mutationIsCurrent(lockedOrderId ?? form.orderId ?? 0)) return;
     setStep(s => s - 1);
   }
 
   async function handleSubmit() {
+    if (!mutationIsCurrent(lockedOrderId ?? form.orderId ?? 0)) return;
+
     const { valid, message } = validateStep(step);
     if (!valid) {
       toast.error(message);
       return;
     }
 
+    const specBlock = manufacturingBlock();
+    if (specBlock) {
+      toast.error(specBlock);
+      return;
+    }
+
     let orderId: number;
     try {
-      orderId = assertSubmittableOrderId(form.orderId);
+      orderId = submissionOrderId(assertSubmittableOrderId(form.orderId), lockedOrderId);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -1625,10 +1751,25 @@ export default function CreateWorkOrderWizard({
       return;
     }
 
+    const issuedDoors = commercial ? doorsWithConfirmedManufacture(form.doors) : form.doors;
+    if (!issuedDoors) {
+      toast.error(specBlock ?? "أكد اتجاه الفتح ونوع الإطار ونوع الحافة لكل باب قبل الإصدار.");
+      return;
+    }
+
+    const submitOrigin = { generation: sessionGeneration, orderId };
+    if (!wizardMayStartMutation({
+      recorded: recordedSession(),
+      liveRequestedId: readLivePrefillOrderId(),
+      origin: submitOrigin,
+    })) {
+      return;
+    }
+
     // إنشاء رقم أمر التشغيل
     const now = new Date();
     const woNumber = `WO-${now.getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`;
-    const totalDoors = form.doors.reduce((s, d) => s + d.quantity, 0);
+    const totalDoors = issuedDoors.reduce((s, d) => s + d.quantity, 0);
 
     // ── حفظ في DB ──────────────────────────────────────────────────────────────
     try {
@@ -1646,18 +1787,37 @@ export default function CreateWorkOrderWizard({
         orderType: form.orderType,
         totalDoors,
         totalValue: totalDoors * 1800,
-        doors: form.doors,
+        doors: issuedDoors,
         deptTasks: form.deptTasks,
         supervisorName: form.supervisorName,
         notes: form.notes || undefined,
         progressPercent: 0,
       });
     } catch (error) {
-      toast.error(
-        error instanceof Error
+      const failure = wizardMutationUiEffects({
+        recorded: recordedSession(),
+        liveRequestedId: readLivePrefillOrderId(),
+        origin: submitOrigin,
+        outcome: "failure",
+        message: error instanceof Error
           ? error.message
-          : "تعذر إنشاء أمر التشغيل. تحقق من الطلب التجاري ثم أعد المحاولة"
-      );
+          : "تعذر إنشاء أمر التشغيل. تحقق من الطلب التجاري ثم أعد المحاولة",
+      });
+      if (failure.disposition !== "apply") return;
+      const effect = failure.effects.find(item => item.type === "failure");
+      if (effect?.type === "failure") toast.error(effect.message);
+      return;
+    }
+
+    const success = wizardMutationUiEffects({
+      recorded: recordedSession(),
+      liveRequestedId: readLivePrefillOrderId(),
+      origin: submitOrigin,
+      outcome: "success",
+      woNumber,
+    });
+    if (success.disposition !== "apply") {
+      onCommittedWithoutSession?.();
       return;
     }
 
@@ -1675,15 +1835,23 @@ export default function CreateWorkOrderWizard({
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(0,0,0,0.55)" }}
-      onClick={onClose}
+      style={{ background: "rgba(0,0,0,0.55)", pointerEvents: interactionLive ? undefined : "none" }}
+      inert={interactionLive ? undefined : true}
+      aria-hidden={interactionLive ? undefined : true}
+      onKeyDownCapture={event => {
+        if (interactionLive) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onClick={() => {
+        if (!interactionLive) return;
+        onClose();
+      }}
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 16 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 16 }}
         transition={{ duration: 0.2 }}
         className="bg-white rounded-3xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden"
         onClick={e => e.stopPropagation()}
@@ -1716,8 +1884,10 @@ export default function CreateWorkOrderWizard({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl hover:bg-gray-100 transition-colors text-gray-400 hover:text-gray-600"
+            disabled={!interactionLive}
+            className="p-2 rounded-xl hover:bg-gray-100 transition-colors text-gray-400 hover:text-gray-600 disabled:pointer-events-none"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1778,12 +1948,32 @@ export default function CreateWorkOrderWizard({
               <Sparkles className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
               <div>
                 <p className="text-sm font-bold text-emerald-800">
-                  تم الملء التلقائي من طلب الموزع
+                  {commercial
+                    ? "مراجعة بيانات الطلب التجاري"
+                    : "تم الملء التلقائي من طلب الموزع"}
                 </p>
                 <p className="text-xs text-emerald-700 mt-0.5">
-                  تم نقل بيانات الطلب <strong>{initialData?.poNumber}</strong>{" "}
-                  تلقائياً. يمكنك مراجعة وتعديل أي حقل قبل الإصدار.
+                  {commercial
+                    ? "نُقلت هوية العميل والمقاسات الصالحة فقط. طول الفتحة الإنشائية ليس ارتفاع الباب، والقيم الناقصة لم تُستبدل بتشطيب افتراضي."
+                    : `تم نقل بيانات الطلب ${initialData?.poNumber ?? ""} تلقائياً. يمكنك مراجعة وتعديل أي حقل قبل الإصدار.`}
                 </p>
+                {commercial && initialData?.copiedProductName && (
+                  <p className="text-xs text-emerald-700 mt-1">
+                    المنتج في الطلب: {initialData.copiedProductName}
+                  </p>
+                )}
+                {commercial && initialData?.openingHeightCm != null && (
+                  <p className="text-xs text-emerald-700 mt-1">
+                    طول الفتحة الإنشائية المسجّل: {initialData.openingHeightCm} سم. لم يُنسخ إلى ارتفاع الباب.
+                  </p>
+                )}
+                {commercial && (initialData?.specificationGaps?.length ?? 0) > 0 && (
+                  <ul className="mt-2 list-disc pr-4 text-xs text-amber-800">
+                    {initialData?.specificationGaps?.map(gap => (
+                      <li key={gap}>{gap}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           </div>
@@ -1798,8 +1988,21 @@ export default function CreateWorkOrderWizard({
               exit={{ opacity: 0, x: -20 }}
               transition={{ duration: 0.18 }}
             >
-              {step === 1 && <Step1POData data={form} onChange={updateForm} />}
-              {step === 2 && <Step2Doors data={form} onChange={updateForm} />}
+              {step === 1 && (
+                <Step1POData
+                  data={form}
+                  onChange={updateForm}
+                  orderLocked={lockedOrderId !== null}
+                />
+              )}
+              {step === 2 && (
+                <Step2Doors
+                  data={form}
+                  onChange={updateForm}
+                  explicitSpecs={commercial}
+                  onManufacturingDimensionEdit={() => setDimensionsEdited(true)}
+                />
+              )}
               {step === 3 && (
                 <Step3Departments data={form} onChange={updateForm} />
               )}
@@ -1811,8 +2014,10 @@ export default function CreateWorkOrderWizard({
         {/* ── Footer ─────────────────────────────────────────── */}
         <div className="flex items-center justify-between px-6 py-4 border-t border-gray-100 bg-gray-50 flex-shrink-0">
           <Button
+            type="button"
             variant="outline"
             onClick={step === 1 ? onClose : handleBack}
+            disabled={!interactionLive}
             className="gap-2"
           >
             {step === 1 ? (
@@ -1849,7 +2054,9 @@ export default function CreateWorkOrderWizard({
 
             {step < 4 ? (
               <Button
+                type="button"
                 onClick={handleNext}
+                disabled={!interactionLive}
                 className="gap-2"
                 style={{ background: "oklch(0.38 0.06 160)" }}
               >
@@ -1858,8 +2065,9 @@ export default function CreateWorkOrderWizard({
               </Button>
             ) : (
               <Button
+                type="button"
                 onClick={handleSubmit}
-                disabled={createMutation.isPending}
+                disabled={!interactionLive || createMutation.isPending}
                 className="gap-2 px-6"
                 style={{ background: "oklch(0.50 0.16 140)" }}
               >
