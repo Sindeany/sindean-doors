@@ -3,6 +3,7 @@
 // توزيع الكميات على الأقسام + جدول الأبواب + تتبع التقدم
 // ============================================================
 import { useState } from "react";
+import { Link } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
 import { trpc } from "@/lib/trpc";
 import {
@@ -43,6 +44,7 @@ import type {
   WorkOrderStatus,
 } from "@/pages/admin/AdminWorkOrders";
 import { DEPARTMENTS, WO_STATUS } from "@/pages/admin/AdminWorkOrders";
+import { commercialOrderLink } from "@/components/admin/workOrderDisplay";
 import { printWorkOrder } from "@/lib/workOrderPDF";
 
 // ─── تبويبات النافذة ──────────────────────────────────────────
@@ -93,6 +95,7 @@ function StatusBadge({ status }: { status: WorkOrderStatus }) {
 
 // ─── تبويب النظرة العامة ──────────────────────────────────────
 function OverviewTab({ wo }: { wo: WorkOrder }) {
+  const commercialHref = commercialOrderLink(wo.orderId);
   return (
     <div className="space-y-5">
       {wo.status === "cancelled" && (
@@ -164,8 +167,8 @@ function OverviewTab({ wo }: { wo: WorkOrder }) {
         ))}
       </div>
 
-      {/* Distributor + Supervisor */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Distributor + Supervisor + linked commercial order */}
+      <div className={`grid grid-cols-1 ${commercialHref ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-4`}>
         <div className="bg-gray-50 rounded-xl p-4">
           <div className="text-xs font-bold text-gray-500 mb-3 uppercase tracking-wide">
             بيانات الموزع
@@ -202,6 +205,28 @@ function OverviewTab({ wo }: { wo: WorkOrder }) {
             </div>
           </div>
         </div>
+
+        {commercialHref && (
+          <div className="bg-emerald-50/50 border border-emerald-100 rounded-xl p-4">
+            <div className="text-xs font-bold text-emerald-600 mb-3 uppercase tracking-wide">
+              الطلب التجاري المرتبط
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center shadow-sm border border-emerald-50">
+                <FileText className="w-5 h-5 text-emerald-500" />
+              </div>
+              <div>
+                <Link
+                  href={commercialHref}
+                  className="font-bold text-emerald-700 hover:text-emerald-950 hover:underline text-sm block"
+                >
+                  طلب رقم #{wo.orderId}
+                </Link>
+                <div className="text-xs text-emerald-600/70 mt-0.5">انقر لعرض التفاصيل</div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Dates */}

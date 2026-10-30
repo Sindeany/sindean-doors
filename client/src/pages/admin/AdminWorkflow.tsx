@@ -4,6 +4,7 @@
 // Pre-Production → Pre-Operation → Post-Production → After Delivery
 // ============================================================
 import { useState, useMemo } from "react";
+import { useLocation } from "wouter";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { trpc } from "@/lib/trpc";
 import { motion, AnimatePresence } from "framer-motion";
@@ -42,6 +43,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import OrderWorkflowModal from "@/components/admin/OrderWorkflowModal";
+import { NEW_WORK_ORDER_PATH } from "@/components/admin/workOrderDisplay";
 
 // ─── أنواع البيانات ───────────────────────────────────────────
 export type WorkflowStage =
@@ -702,6 +704,7 @@ function StageColumn({
 
 // ─── الصفحة الرئيسية ─────────────────────────────────────────
 export default function AdminWorkflow() {
+  const [, navigate] = useLocation();
   const [view, setView] = useState<"kanban" | "list" | "phase">("phase");
   const [filterPhase, setFilterPhase] = useState<string>("all");
   const [filterPriority, setFilterPriority] = useState<string>("all");
@@ -935,9 +938,11 @@ export default function AdminWorkflow() {
           تصدير
         </Button>
         <Button
+          type="button"
           size="sm"
           className="gap-1.5 h-9"
           style={{ background: "oklch(0.38 0.06 160)" }}
+          onClick={() => navigate(NEW_WORK_ORDER_PATH)}
         >
           <Plus className="w-4 h-4" />
           طلب جديد

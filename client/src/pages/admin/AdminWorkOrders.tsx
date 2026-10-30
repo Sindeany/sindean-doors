@@ -51,6 +51,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import WorkOrderModal from "@/components/admin/WorkOrderModal";
 import CreateWorkOrderWizard from "@/components/admin/CreateWorkOrderWizard";
+import { mapDbWORow } from "@/components/admin/workOrderDisplay";
 import {
   prefillOrderIdFromSearch,
   prefillStatusMessage,
@@ -130,6 +131,8 @@ export interface WorkOrder {
   supervisorName: string;
   notes?: string;
   progressPercent: number;
+  /** Canonical doorOrders.id. Absent when the stored value is not a positive integer. */
+  orderId?: number;
   cancelReason?: string;
   cancelledBy?: string;
   cancelledAt?: number;
@@ -230,50 +233,6 @@ export const WO_STATUS: Record<
     icon: <X className="w-3.5 h-3.5" />,
   },
 };
-
-function safeParseJsonArray(val: any): any[] {
-  if (Array.isArray(val)) {
-    return val;
-  }
-  if (typeof val === "string" && val.trim() !== "") {
-    try {
-      const parsed = JSON.parse(val);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (e) {
-      console.error("Failed to parse JSON field:", e);
-      return [];
-    }
-  }
-  return [];
-}
-
-// ─── تحويل صف DB إلى WorkOrder ─────────────────────────────────────────────
-function mapDbWORow(row: any): WorkOrder {
-  return {
-    id: row.woNumber,
-    dbId: row.id,
-    woNumber: row.woNumber,
-    poNumber: row.poNumber,
-    distributorName: row.distributorName,
-    distributorPhone: row.distributorPhone ?? "",
-    issuedAt: new Date(row.issuedAt).toLocaleString("ar-SA"),
-    startDate: row.startDate,
-    dueDate: row.dueDate,
-    status: row.status as WorkOrderStatus,
-    priority: row.priority as Priority,
-    orderType: row.orderType as "standard" | "custom",
-    totalDoors: row.totalDoors,
-    totalValue: row.totalValue,
-    doors: safeParseJsonArray(row.doors),
-    deptTasks: safeParseJsonArray(row.deptTasks),
-    supervisorName: row.supervisorName ?? "",
-    notes: row.notes ?? undefined,
-    progressPercent: row.progressPercent,
-    cancelReason: row.cancelReason ?? undefined,
-    cancelledBy: row.cancelledBy ?? undefined,
-    cancelledAt: row.cancelledAt ?? undefined,
-  };
-}
 
 // ─── بيانات تجريبية ──────────────────────────────────────
 // (تُحتفظ بها فارغة — البيانات تأتي من DB)
