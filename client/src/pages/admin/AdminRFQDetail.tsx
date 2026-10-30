@@ -79,8 +79,21 @@ export default function AdminRFQDetail({ rfqId, onBack }: Props) {
   if (!data) return null;
 
   const { rfq, invitations, suppliers } = data;
-  const quotes = data.quotes as Array<typeof data.quotes[number] & { lineItems: any[]; aiScoreBreakdown: any; aiRecommendation: string | null }>;
-  const rfqItems = rfq.items as any[];
+  const asArray = (v: unknown): any[] => {
+    if (Array.isArray(v)) return v;
+    if (typeof v === "string") { try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch { return []; } }
+    return [];
+  };
+
+  const quotes = (data.quotes as any[]).map(q => ({
+    ...q,
+    lineItems: asArray(q.lineItems),
+    aiScoreBreakdown: typeof q.aiScoreBreakdown === "string"
+      ? (() => { try { return JSON.parse(q.aiScoreBreakdown); } catch { return null; } })()
+      : q.aiScoreBreakdown,
+  })) as Array<typeof data.quotes[number] & { lineItems: any[]; aiScoreBreakdown: any; aiRecommendation: string | null }>;
+
+  const rfqItems = asArray(rfq.items);
   const aiEval = rfq.aiEvaluation as any;
 
   // الموردون غير المدعوين
