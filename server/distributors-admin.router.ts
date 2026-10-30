@@ -16,19 +16,19 @@ const distInput = z.object({
   region: z.string().max(100).default(""),
   phone: z.string().min(1).max(50),
   email: z.string().email().max(255),
-  whatsapp: z.string().max(50).optional(),
-  website: z.string().max(255).optional(),
-  commercialReg: z.string().max(50).optional(),
-  vatNumber: z.string().max(20).optional(),
-  bankName: z.string().max(255).optional(),
-  bankIban: z.string().max(40).optional(),
+  whatsapp: z.string().max(50).nullable().optional(),
+  website: z.string().max(255).nullable().optional(),
+  commercialReg: z.string().max(50).nullable().optional(),
+  vatNumber: z.string().max(20).nullable().optional(),
+  bankName: z.string().max(255).nullable().optional(),
+  bankIban: z.string().max(40).nullable().optional(),
   status: z
     .enum(["active", "pending", "suspended", "rejected"])
     .default("pending"),
   tier: z.enum(["bronze", "silver", "gold", "platinum"]).default("bronze"),
   joinDate: z.string().max(10),
-  contractStart: z.string().max(10).optional(),
-  contractEnd: z.string().max(10).optional(),
+  contractStart: z.string().max(10).nullable().optional(),
+  contractEnd: z.string().max(10).nullable().optional(),
   creditLimit: z.number().int().min(0).default(50000),
   discountRate: z.number().int().min(0).max(100).default(5),
   totalOrders: z.number().int().min(0).default(0),
@@ -36,8 +36,8 @@ const distInput = z.object({
   avgRating: z.number().min(0).max(5).default(0),
   pendingOrders: z.number().int().min(0).default(0),
   openComplaints: z.number().int().min(0).default(0),
-  notes: z.string().optional(),
-  adminNotes: z.string().optional(),
+  notes: z.string().nullable().optional(),
+  adminNotes: z.string().nullable().optional(),
   password: z.string().min(8).optional(), // كلمة مرور اختيارية — تُشفَّر بـ bcrypt قبل الحفظ
 });
 
