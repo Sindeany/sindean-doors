@@ -22,7 +22,7 @@ const categoryEnum = z.enum([
 const itemMetadataInput = z.object({
   code:          z.string().min(1).max(100),
   name:          z.string().min(1).max(255),
-  nameEn:        z.string().max(255).optional(),
+  nameEn:        z.string().max(255).nullable().optional(),
   category:      categoryEnum,
   unit:          z.string().min(1).max(50),
   minQty:        z.number().int().min(0),
@@ -30,11 +30,11 @@ const itemMetadataInput = z.object({
   reorderQty:    z.number().int().min(0),
   unitCost:      z.number().min(0),
   supplier:      z.string().max(255).default(""),
-  supplierPhone: z.string().max(50).optional(),
+  supplierPhone: z.string().max(50).nullable().optional(),
   location:      z.string().max(255).default(""),
-  lastReceived:  z.string().max(10).optional(),
-  lastConsumed:  z.string().max(10).optional(),
-  notes:         z.string().optional(),
+  lastReceived:  z.string().max(10).nullable().optional(),
+  lastConsumed:  z.string().max(10).nullable().optional(),
+  notes:         z.string().nullable().optional(),
 });
 
 export const itemCreateInput = itemMetadataInput;
