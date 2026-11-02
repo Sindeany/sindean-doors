@@ -3,6 +3,7 @@
 // تتبع المواد الخام: WPC، أفلام، إطارات، إكسسوارات، تغليف
 // ============================================================
 import { useState, useMemo, useEffect } from "react";
+import { Link } from "wouter";
 import { useLanguage } from "@/contexts/LanguageContext";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { trpc } from "@/lib/trpc";
@@ -13,7 +14,7 @@ import {
   ArrowDownToLine, ArrowUpFromLine, BarChart3, Layers,
   Boxes, Tag, Calendar, Hash, Eye, Edit3, Trash2,
   ChevronDown, X, Download, Upload, ClipboardList,
-  ShieldAlert, Clock, Warehouse, Zap,
+  ShieldAlert, Clock, Warehouse, Zap, PackageCheck,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -349,6 +350,11 @@ export default function AdminInventory() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Link href="/admin/inventory/material-release">
+              <Button variant="outline" size="sm" className="gap-1.5 border-emerald-600 text-emerald-700 hover:bg-emerald-50">
+                <PackageCheck className="w-4 h-4" /> صرف المواد للمصنع
+              </Button>
+            </Link>
             <Button variant="outline" size="sm" className="gap-1.5" onClick={() => refetch()}>
               <RefreshCw className="w-4 h-4" /> تحديث
             </Button>

@@ -11,7 +11,8 @@ import {
   recordConfirmedPayment,
   setOrderAcceptedTotal,
 } from "./advance-payment.js";
-import { db } from "./db.js";
+import { db, schema } from "./db.js";
+import { eq } from "drizzle-orm";
 import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
 
 const orderId = z.number().int().positive();
@@ -36,6 +37,21 @@ function rethrow(error: unknown): never {
 }
 
 export const advanceRouter = router({
+  currentPolicy: requireAnyStaffRole(["admin", "sales_coordinator", "stock_manager", "production_manager"])
+    .query(async () => {
+      const [policy] = await db
+        .select({
+          id: schema.advancePolicies.id,
+          requiredAdvanceBps: schema.advancePolicies.requiredAdvanceBps,
+          publishedAt: schema.advancePolicies.publishedAt,
+          publishedByStaffUserId: schema.advancePolicies.publishedByStaffUserId,
+        })
+        .from(schema.advancePolicies)
+        .where(eq(schema.advancePolicies.isCurrent, 1))
+        .limit(1);
+      return policy ?? null;
+    }),
+
   publishPolicy: requireStaffRole("admin")
     .input(z.object({ requiredAdvanceBps: z.number().int().min(0).max(10000) }).strict())
     .mutation(async ({ input, ctx }) => {

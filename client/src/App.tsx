@@ -68,6 +68,12 @@ import AdminBIDashboard from "./pages/admin/AdminBIDashboard";
 import AdminStaffManagement from "./pages/admin/AdminStaffManagement";
 import AdminFactoryOrderEntry from "./pages/admin/AdminFactoryOrderEntry";
 import StaffOrderPaymentDesk from "./pages/admin/StaffOrderPaymentDesk";
+import StaffMaterialReleaseDesk from "./pages/admin/StaffMaterialReleaseDesk";
+import StaffShopFloorDesk from "./pages/admin/StaffShopFloorDesk";
+import StaffCommercialReleaseDesk from "./pages/admin/StaffCommercialReleaseDesk";
+import StaffDeliveryDesk from "./pages/admin/StaffDeliveryDesk";
+import StaffCommercialApprovalDesk from "./pages/admin/StaffCommercialApprovalDesk";
+import StaffAdvancePolicyDesk from "./pages/admin/StaffAdvancePolicyDesk";
 import CustomerPortal from "./pages/customer/CustomerPortal";
 
 // Supplier portal
@@ -148,7 +154,14 @@ function Router() {
         <Route path={"/admin/distributors"} component={AdminDistributors} />
         <Route path={"/admin/distributor-orders"} component={AdminDistributorOrders} />
         <Route path={"/admin/orders/new"} component={AdminFactoryOrderEntry} />
+        <Route path={"/admin/orders/approval"} component={StaffCommercialApprovalDesk} />
+        <Route path={"/admin/orders/commercial-approval"} component={StaffCommercialApprovalDesk} />
         <Route path={"/admin/orders/payments"} component={StaffOrderPaymentDesk} />
+        <Route path={"/admin/orders/advance-policy"} component={StaffAdvancePolicyDesk} />
+        <Route path={"/admin/advance-policy"} component={StaffAdvancePolicyDesk} />
+        <Route path={"/admin/orders/commercial-release"} component={StaffCommercialReleaseDesk} />
+        <Route path={"/admin/orders/delivery"} component={StaffDeliveryDesk} />
+        <Route path={"/admin/delivery"} component={StaffDeliveryDesk} />
         <Route path={"/admin/orders"} component={AdminOrders} />
         <Route path={"/admin/orders-db"} component={AdminOrders} />
         <Route path={"/admin/complaints"} component={AdminComplaints} />
@@ -175,9 +188,11 @@ function Router() {
         <Route path={"/admin/post-review"} component={AdminPostOrderReview} />
         <Route path={"/admin/work-orders"} component={AdminWorkOrders} />
         <Route path={"/admin/production"} component={AdminProductionPlanning} />
+        <Route path={"/admin/production/floor"} component={StaffShopFloorDesk} />
         <Route path={"/admin/bom"} component={AdminBOM} />
         <Route path={"/admin/bi"} component={AdminBIDashboard} />
         <Route path={"/admin/inventory"} component={AdminInventory} />
+        <Route path={"/admin/inventory/material-release"} component={StaffMaterialReleaseDesk} />
         <Route path={"/admin/stocktaking"} component={AdminStocktaking} />
         <Route
           path={"/admin/product-options"}

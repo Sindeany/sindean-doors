@@ -85,6 +85,34 @@
       "when": 1792900000000,
       "tag": "0011_payment_idempotency",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "5",
+      "when": 1792950000000,
+      "tag": "0012_commercial_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "5",
+      "when": 1793000000000,
+      "tag": "0013_order_doors",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "5",
+      "when": 1793050000000,
+      "tag": "0014_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "5",
+      "when": 1793100000000,
+      "tag": "0015_rework_tickets",
+      "breakpoints": true
     }
   ]
 }

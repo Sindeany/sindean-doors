@@ -336,13 +336,22 @@ export default function AdminFactoryOrderEntry() {
           <div className="min-w-0">
             <h1 className="text-lg font-semibold text-gray-900">{copy.title}</h1>
             <p className="text-sm text-gray-500 leading-6">{copy.subtitle}</p>
-            <Link
-              href={PAYMENT_DESK_PATH}
-              className="text-sm text-sky-700 underline"
-              data-testid="payment-desk-link"
-            >
-              مكتب الدفعات (لمنسق المبيعات)
-            </Link>
+            <div className="flex items-center gap-3">
+              <Link
+                href="/admin/orders/approval"
+                className="text-sm text-blue-700 underline"
+                data-testid="commercial-approval-desk-link"
+              >
+                مكتب الاعتماد التجاري
+              </Link>
+              <Link
+                href={PAYMENT_DESK_PATH}
+                className="text-sm text-sky-700 underline"
+                data-testid="payment-desk-link"
+              >
+                مكتب الدفعات (لمنسق المبيعات)
+              </Link>
+            </div>
           </div>
           <StaffIdentityControl />
         </div>
@@ -417,6 +426,13 @@ export default function AdminFactoryOrderEntry() {
               <Button type="button" onClick={resetForAnother}>
                 {copy.another}
               </Button>
+              <Link
+                href={`/admin/orders/approval?orderId=${success.orderId}`}
+                className="inline-flex items-center justify-center rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 transition"
+                data-testid="factory-order-go-to-approval"
+              >
+                الانتقال لمكتب الاعتماد التجاري
+              </Link>
             </div>
           </div>
         )}

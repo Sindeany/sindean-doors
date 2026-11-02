@@ -1021,3 +1021,5 @@ export async function readPaymentDesk(
         : null,
   };
 }
+
+export { sumConfirmedPayments };

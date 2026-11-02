@@ -2,14 +2,14 @@
  * AdminOrdersDB — صفحة إدارة الطلبات المبنية على بيانات قاعدة البيانات الحقيقية
  */
 import { useState, useEffect } from "react";
-import { useLocation } from "wouter";
+import { useLocation, Link } from "wouter";
 import { trpc } from "@/lib/trpc";
 import AdminLayout from "@/components/admin/AdminLayout";
 import {
   Package, Clock, CheckCircle2, Wrench, Truck, XCircle,
   Eye, Trash2, Phone, Mail, RefreshCw, ChevronDown,
   User, Calendar, DollarSign, FileText, Search, Receipt,
-  ChevronRight, Loader2,
+  ChevronRight, Loader2, FileCheck2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -624,17 +624,33 @@ export default function AdminOrdersDB() {
     <AdminLayout title="إدارة الطلبات" subtitle="جميع طلبات الأبواب من العملاء">
       <div className="p-6 space-y-6" dir="rtl">
         {/* Header */}
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-black text-gray-800">إدارة الطلبات</h1>
             <p className="text-gray-500 text-sm mt-1">جميع طلبات الأبواب من العملاء</p>
           </div>
-          <button
-            onClick={() => refetch()}
-            className="flex items-center gap-2 px-4 py-2 bg-oak text-white rounded-xl text-sm font-semibold hover:bg-oak/90 transition-colors"
-          >
-            <RefreshCw className="w-4 h-4" /> تحديث
-          </button>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/admin/orders/commercial-release"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors shadow-sm"
+            >
+              <FileCheck2 className="w-4 h-4" />
+              مكتب إذن الصرف التجاري
+            </Link>
+            <Link
+              href="/admin/orders/delivery"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-colors shadow-sm"
+            >
+              <Truck className="w-4 h-4" />
+              مكتب تسليم الأبواب
+            </Link>
+            <button
+              onClick={() => refetch()}
+              className="flex items-center gap-2 px-4 py-2 bg-oak text-white rounded-xl text-sm font-semibold hover:bg-oak/90 transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" /> تحديث
+            </button>
+          </div>
         </div>
 
         {/* Stats */}

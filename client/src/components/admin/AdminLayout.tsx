@@ -42,6 +42,8 @@ import {
   Factory,
   UserCog,
   FilePlus,
+  FileCheck2,
+  Truck,
 } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
@@ -49,6 +51,8 @@ import type { Language } from "@/contexts/LanguageContext";
 import { useAdminAuth } from "@/contexts/AdminAuthContext";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { canCreateFactoryOrder } from "@/lib/staffFactoryOrder";
+import { canUseCommercialReleaseDesk } from "@/lib/commercialRelease";
+import { canUseDeliveryDesk } from "@/lib/delivery";
 
 interface NavItem {
   id: string;
@@ -58,6 +62,8 @@ interface NavItem {
   icon: React.ReactNode;
   path: string;
   salesOrderEntry?: boolean;
+  commercialReleaseDesk?: boolean;
+  deliveryDesk?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -157,6 +163,24 @@ const NAV_ITEMS: NavItem[] = [
     labelZh: "质量检验",
     icon: <ShieldCheck className="w-5 h-5" />,
     path: "/admin/qc",
+  },
+  {
+    id: "commercial-release",
+    labelAr: "إذن الصرف التجاري",
+    labelEn: "Commercial Release",
+    labelZh: "商业出库许可",
+    icon: <FileCheck2 className="w-5 h-5" />,
+    path: "/admin/orders/commercial-release",
+    commercialReleaseDesk: true,
+  },
+  {
+    id: "delivery-desk",
+    labelAr: "تسليم الأبواب",
+    labelEn: "Door Delivery",
+    labelZh: "门扇交付",
+    icon: <Truck className="w-5 h-5" />,
+    path: "/admin/orders/delivery",
+    deliveryDesk: true,
   },
   {
     id: "packing",
@@ -360,6 +384,12 @@ export default function AdminLayout({
   const showFactoryOrderNav = canCreateFactoryOrder(
     staffMe.isSuccess ? staffMe.data.roles : undefined
   );
+  const showCommercialReleaseNav = canUseCommercialReleaseDesk(
+    staffMe.isSuccess ? staffMe.data.roles : undefined
+  );
+  const showDeliveryNav = canUseDeliveryDesk(
+    staffMe.isSuccess ? staffMe.data.roles : undefined
+  );
 
   const isRtl = dir === "rtl";
 
@@ -377,9 +407,12 @@ export default function AdminLayout({
     navigate("/admin/login");
   };
 
-  const navItems = NAV_ITEMS.filter(
-    (item) => !item.salesOrderEntry || showFactoryOrderNav
-  );
+  const navItems = NAV_ITEMS.filter((item) => {
+    if (item.salesOrderEntry && !showFactoryOrderNav) return false;
+    if (item.commercialReleaseDesk && !showCommercialReleaseNav) return false;
+    if (item.deliveryDesk && !showDeliveryNav) return false;
+    return true;
+  });
   const activeItem = navItems
     .filter((n) =>
       n.path === "/admin" ? location === "/admin" : location.startsWith(n.path)

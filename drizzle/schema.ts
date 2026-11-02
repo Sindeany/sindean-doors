@@ -14,7 +14,9 @@ import {
   index,
   unique,
   foreignKey,
+  check,
 } from "drizzle-orm/mysql-core";
+import { sql } from "drizzle-orm";
 
 // ── Door Orders ──────────────────────────────────────────────────────────────
 export const doorOrders = mysqlTable("door_orders", {
@@ -1691,4 +1693,267 @@ export const materialIssueLines = mysqlTable(
 
 export type MaterialIssueLineRow = typeof materialIssueLines.$inferSelect;
 export type NewMaterialIssueLine = typeof materialIssueLines.$inferInsert;
+
+
+// ── Commercial Releases ──────────────────────────────────────────────────────
+// إذن الصرف التجاري: يصدره منسق المبيعات بعد اكتمال التصنيع واجتياز الجودة وسداد كامل المبلغ
+export const commercialReleases = mysqlTable(
+  "commercial_releases",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull(),
+    releasedByStaffUserId: int("released_by_staff_user_id").notNull(),
+    releasedAt: bigint("released_at", { mode: "number" }).notNull(),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
+    notes: text("notes"),
+    acceptedTotalMinor: bigint("accepted_total_minor", { mode: "bigint" }).notNull(),
+    paidTotalMinor: bigint("paid_total_minor", { mode: "bigint" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    doorOrderUnique: unique("commercial_releases_door_order_uq").on(table.doorOrderId),
+    idempotencyUnique: unique("commercial_releases_idempotency_uq").on(table.idempotencyKey),
+    doorOrderFk: foreignKey({
+      name: "cr_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id],
+    }).onDelete("restrict"),
+    releasedByFk: foreignKey({
+      name: "cr_released_by_fk",
+      columns: [table.releasedByStaffUserId],
+      foreignColumns: [staffUsers.id],
+    }).onDelete("restrict"),
+    paidCk: check(
+      "commercial_releases_paid_ck",
+      sql`${table.acceptedTotalMinor} > 0 AND ${table.paidTotalMinor} >= ${table.acceptedTotalMinor}`
+    ),
+  })
+);
+
+export type CommercialRelease = typeof commercialReleases.$inferSelect;
+export type NewCommercialRelease = typeof commercialReleases.$inferInsert;
+
+// ── Order Doors (Individual Door Identity) ───────────────────────────────────
+// هوية الأبواب الفردية: تمثيل علائقي ثابت لكل باب فيزيائي برقم تسلسلي وكود ملصق ومواصفات
+export const orderDoors = mysqlTable(
+  "order_doors",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    orderId: int("order_id").notNull(),
+    doorNumber: int("door_number").notNull(),
+    doorCode: varchar("door_code", { length: 64 }).notNull(),
+    model: varchar("model", { length: 100 }).notNull(),
+    width: int("width").notNull(),
+    height: int("height").notNull(),
+    direction: mysqlEnum("direction", ["right", "left", "universal", "none"])
+      .notNull()
+      .default("none"),
+    doorColor: varchar("door_color", { length: 100 }),
+    frameColor: varchar("frame_color", { length: 100 }),
+    frameType: varchar("frame_type", { length: 100 }),
+    edgeType: varchar("edge_type", { length: 50 }),
+    lockType: varchar("lock_type", { length: 100 }),
+    hingeType: varchar("hinge_type", { length: 100 }),
+    location: varchar("location", { length: 255 }),
+    specialReqs: text("special_reqs"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    orderDoorNumberUq: unique("order_doors_order_door_number_uq").on(table.orderId, table.doorNumber),
+    doorCodeUq: unique("order_doors_door_code_uq").on(table.doorCode),
+    orderIdIdx: index("order_doors_order_id_idx").on(table.orderId),
+    orderFk: foreignKey({
+      name: "od_order_fk",
+      columns: [table.orderId],
+      foreignColumns: [doorOrders.id],
+    }).onDelete("restrict"),
+  })
+);
+
+export type OrderDoor = typeof orderDoors.$inferSelect;
+export type NewOrderDoor = typeof orderDoors.$inferInsert;
+
+// ── Deliveries & Delivery Doors (Phase 13 — Delivery Domain) ─────────────────
+export const deliveries = mysqlTable(
+  "deliveries",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull(),
+    commercialReleaseId: int("commercial_release_id").notNull(),
+    deliveryNumber: varchar("delivery_number", { length: 64 }).notNull(),
+    deliveryType: mysqlEnum("delivery_type", ["partial", "final"])
+      .notNull()
+      .default("partial"),
+    status: mysqlEnum("status", ["completed", "cancelled"])
+      .notNull()
+      .default("completed"),
+    deliveredDoorsCount: int("delivered_doors_count").notNull(),
+    recipientName: varchar("recipient_name", { length: 255 }).notNull(),
+    recipientPhone: varchar("recipient_phone", { length: 50 }).notNull(),
+    recipientType: varchar("recipient_type", { length: 50 })
+      .notNull()
+      .default("customer"),
+    proofOfDeliveryType: varchar("proof_of_delivery_type", { length: 50 })
+      .notNull()
+      .default("signature"),
+    proofOfDeliveryRef: varchar("proof_of_delivery_ref", { length: 255 }),
+    deliveredByStaffUserId: int("delivered_by_staff_user_id").notNull(),
+    deliveredAt: bigint("delivered_at", { mode: "number" }).notNull(),
+    notes: text("notes"),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    deliveryNumberUq: unique("deliveries_delivery_number_uq").on(table.deliveryNumber),
+    idempotencyUq: unique("deliveries_idempotency_uq").on(table.idempotencyKey),
+    doorOrderIdIdx: index("deliveries_door_order_id_idx").on(table.doorOrderId),
+    commercialReleaseIdIdx: index("deliveries_commercial_release_id_idx").on(table.commercialReleaseId),
+    doorOrderFk: foreignKey({
+      name: "del_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id],
+    }).onDelete("restrict"),
+    commercialReleaseFk: foreignKey({
+      name: "del_commercial_release_fk",
+      columns: [table.commercialReleaseId],
+      foreignColumns: [commercialReleases.id],
+    }).onDelete("restrict"),
+    deliveredByFk: foreignKey({
+      name: "del_delivered_by_fk",
+      columns: [table.deliveredByStaffUserId],
+      foreignColumns: [staffUsers.id],
+    }).onDelete("restrict"),
+  })
+);
+
+export type Delivery = typeof deliveries.$inferSelect;
+export type NewDelivery = typeof deliveries.$inferInsert;
+
+export const deliveryDoors = mysqlTable(
+  "delivery_doors",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    deliveryId: int("delivery_id").notNull(),
+    doorOrderId: int("door_order_id").notNull(),
+    orderDoorId: int("order_door_id").notNull(),
+    doorNumber: int("door_number").notNull(),
+    doorCode: varchar("door_code", { length: 64 }).notNull(),
+    deliveredAt: bigint("delivered_at", { mode: "number" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    orderDoorIdUq: unique("delivery_doors_order_door_id_uq").on(table.orderDoorId),
+    deliveryIdIdx: index("delivery_doors_delivery_id_idx").on(table.deliveryId),
+    doorOrderIdIdx: index("delivery_doors_door_order_id_idx").on(table.doorOrderId),
+    deliveryFk: foreignKey({
+      name: "dd_delivery_fk",
+      columns: [table.deliveryId],
+      foreignColumns: [deliveries.id],
+    }).onDelete("restrict"),
+    doorOrderFk: foreignKey({
+      name: "dd_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id],
+    }).onDelete("restrict"),
+    orderDoorFk: foreignKey({
+      name: "dd_order_door_fk",
+      columns: [table.orderDoorId],
+      foreignColumns: [orderDoors.id],
+    }).onDelete("restrict"),
+  })
+);
+
+export type DeliveryDoor = typeof deliveryDoors.$inferSelect;
+export type NewDeliveryDoor = typeof deliveryDoors.$inferInsert;
+
+// ── Rework Tickets (Phase 14 — Rework Management Domain) ─────────────────────
+export const reworkTickets = mysqlTable(
+  "rework_tickets",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    ticketNumber: varchar("ticket_number", { length: 64 }).notNull(),
+    orderId: int("order_id").notNull(),
+    workOrderId: int("work_order_id").notNull(),
+    qcInspectionId: int("qc_inspection_id").notNull(),
+    orderDoorId: int("order_door_id"),
+    responsibleTeam: mysqlEnum("responsible_team", [
+      "laminating",
+      "cutting",
+      "auto_line",
+      "frame_architrave",
+      "packing",
+    ]).notNull(),
+    defectType: varchar("defect_type", { length: 100 }).notNull(),
+    defectDescription: text("defect_description").notNull(),
+    status: mysqlEnum("status", [
+      "assigned",
+      "in_progress",
+      "completed",
+      "verified",
+      "cancelled",
+    ])
+      .notNull()
+      .default("assigned"),
+    assignedByStaffUserId: int("assigned_by_staff_user_id").notNull(),
+    assignedAt: bigint("assigned_at", { mode: "number" }).notNull(),
+    startedAt: bigint("started_at", { mode: "number" }),
+    completedAt: bigint("completed_at", { mode: "number" }),
+    resolutionNotes: text("resolution_notes"),
+    verifiedAt: bigint("verified_at", { mode: "number" }),
+    verifiedByStaffUserId: int("verified_by_staff_user_id"),
+    verificationQcInspectionId: int("verification_qc_inspection_id"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    ticketNumberUq: unique("rework_tickets_ticket_number_uq").on(table.ticketNumber),
+    orderIdIdx: index("rework_tickets_order_id_idx").on(table.orderId),
+    workOrderIdIdx: index("rework_tickets_work_order_id_idx").on(table.workOrderId),
+    qcInspectionIdIdx: index("rework_tickets_qc_inspection_id_idx").on(table.qcInspectionId),
+    orderDoorIdIdx: index("rework_tickets_order_door_id_idx").on(table.orderDoorId),
+    responsibleTeamIdx: index("rework_tickets_responsible_team_idx").on(table.responsibleTeam),
+    statusIdx: index("rework_tickets_status_idx").on(table.status),
+    orderFk: foreignKey({
+      name: "rwk_order_fk",
+      columns: [table.orderId],
+      foreignColumns: [doorOrders.id],
+    }).onDelete("restrict"),
+    workOrderFk: foreignKey({
+      name: "rwk_work_order_fk",
+      columns: [table.workOrderId],
+      foreignColumns: [workOrders.id],
+    }).onDelete("restrict"),
+    qcInspectionFk: foreignKey({
+      name: "rwk_qc_inspection_fk",
+      columns: [table.qcInspectionId],
+      foreignColumns: [qcInspections.id],
+    }).onDelete("restrict"),
+    orderDoorFk: foreignKey({
+      name: "rwk_order_door_fk",
+      columns: [table.orderDoorId],
+      foreignColumns: [orderDoors.id],
+    }).onDelete("restrict"),
+    assignedByFk: foreignKey({
+      name: "rwk_assigned_by_fk",
+      columns: [table.assignedByStaffUserId],
+      foreignColumns: [staffUsers.id],
+    }).onDelete("restrict"),
+    verifiedByFk: foreignKey({
+      name: "rwk_verified_by_fk",
+      columns: [table.verifiedByStaffUserId],
+      foreignColumns: [staffUsers.id],
+    }).onDelete("restrict"),
+    verificationQcFk: foreignKey({
+      name: "rwk_verification_qc_fk",
+      columns: [table.verificationQcInspectionId],
+      foreignColumns: [qcInspections.id],
+    }).onDelete("restrict"),
+  })
+);
+
+export type ReworkTicket = typeof reworkTickets.$inferSelect;
+export type NewReworkTicket = typeof reworkTickets.$inferInsert;
+
 

@@ -10,6 +10,7 @@
  * never uses the legacy admin shell or admin session.
  */
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { Link } from "wouter";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -92,6 +93,11 @@ export default function StaffOrderPaymentDesk() {
             <p className="text-sm text-gray-500 leading-6">
               تحديد الإجمالي التعاقدي مرة واحدة وتسجيل الدفعات المؤكدة بعد الاعتماد التجاري.
             </p>
+            <div className="mt-1">
+              <Link href="/admin/orders/advance-policy" className="text-xs text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1">
+                <span>إدارة سياسة الدفعة المقدمة (للإدارة) &larr;</span>
+              </Link>
+            </div>
           </div>
           <StaffIdentityControl />
         </div>

@@ -1,0 +1,586 @@
+import { and, desc, eq, isNotNull, ne } from "drizzle-orm";
+import type { MySql2Database } from "drizzle-orm/mysql2";
+import * as schema from "../drizzle/schema.js";
+import {
+  assertCanonicalUuid,
+  parseExactMinor,
+  sumConfirmedPayments,
+  minorToString,
+} from "./advance-payment.js";
+import type { StaffIdentity } from "./staff-sessions.js";
+
+export class CommercialReleaseError extends Error {
+  readonly code: "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST" | "FORBIDDEN" | "PRECONDITION_FAILED";
+
+  constructor(
+    code: "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST" | "FORBIDDEN" | "PRECONDITION_FAILED",
+    message: string
+  ) {
+    super(message);
+    this.name = "CommercialReleaseError";
+    this.code = code;
+  }
+}
+
+function databaseErrorParts(error: unknown): Array<{ errno: number | null; code: string; message: string }> {
+  const found: Array<{ errno: number | null; code: string; message: string }> = [];
+  const queue: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current as { errno?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+    found.push({
+      errno: typeof record.errno === "number" ? record.errno : null,
+      code: typeof record.code === "string" ? record.code : "",
+      message: typeof record.message === "string" ? record.message : "",
+    });
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return found;
+}
+
+export function conflictFromCommercialDatabaseError(error: unknown): CommercialReleaseError | null {
+  for (const part of databaseErrorParts(error)) {
+    if (
+      part.errno === 1062 ||
+      part.code === "ER_DUP_ENTRY" ||
+      part.message.includes("Duplicate entry")
+    ) {
+      return new CommercialReleaseError(
+        "CONFLICT",
+        "تم إصدار إذن صرف تجاري لهذا الطلب مسبقاً أو تعارض في مفتاح عدم التكرار"
+      );
+    }
+    if (
+      part.errno === 1205 ||
+      part.errno === 1213 ||
+      part.code === "ER_LOCK_WAIT_TIMEOUT" ||
+      part.code === "ER_LOCK_DEADLOCK" ||
+      part.message.includes("Lock wait timeout") ||
+      part.message.includes("Deadlock found")
+    ) {
+      return new CommercialReleaseError("CONFLICT", "تعارض في قفل السجلات؛ يرجى إعادة المحاولة");
+    }
+  }
+  return null;
+}
+
+export type CommercialReleaseEligibility = {
+  orderId: number;
+  canonicalNumber: string | null;
+  customerName: string;
+  customerPhone: string;
+  commercialStatus: string | null;
+  alreadyReleased: boolean;
+  releasedAt: number | null;
+  releasedByStaffUserId: number | null;
+  canIssue: boolean;
+  ineligibilityReasons: string[];
+  financials: {
+    acceptedTotalMinor: string | null;
+    totalPaidMinor: string;
+    remainingMinor: string;
+    fullyPaid: boolean;
+  };
+  production: {
+    totalWorkOrders: number;
+    activeWorkOrders: number;
+    completedWorkOrders: number;
+    isComplete: boolean;
+    workOrders: Array<{
+      id: number;
+      woNumber: string;
+      status: string;
+      isComplete: boolean;
+    }>;
+  };
+  qc: {
+    totalWorkOrders: number;
+    passedWorkOrders: number;
+    failedWorkOrders: number;
+    pendingWorkOrders: number;
+    isAllPassed: boolean;
+    inspections: Array<{
+      workOrderId: number;
+      woNumber: string;
+      latestResult: "pass" | "fail" | "pending";
+      inspectionId: number | null;
+      inspectedAt: number | null;
+    }>;
+  };
+};
+
+export async function readCommercialReleaseEligibility(
+  reader: any,
+  orderId: number
+): Promise<CommercialReleaseEligibility> {
+  const [order] = await reader
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      customerName: schema.doorOrders.customerName,
+      customerPhone: schema.doorOrders.customerPhone,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, orderId))
+    .limit(1);
+
+  if (!order) {
+    throw new CommercialReleaseError("NOT_FOUND", "الطلب التجاري غير موجود");
+  }
+
+  const [existingRelease] = await reader
+    .select()
+    .from(schema.commercialReleases)
+    .where(eq(schema.commercialReleases.doorOrderId, orderId))
+    .limit(1);
+
+  const alreadyReleased = !!existingRelease;
+  const ineligibilityReasons: string[] = [];
+
+  if (alreadyReleased) {
+    ineligibilityReasons.push("تم إصدار إذن الصرف التجاري لهذا الطلب مسبقاً");
+  }
+
+  if (!order.canonicalNumber || order.commercialStatus !== "approved") {
+    ineligibilityReasons.push(
+      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة الحالية: ${order.commercialStatus ?? "غير محددة"})`
+    );
+  }
+
+  const accepted = parseExactMinor(order.acceptedTotalMinor);
+  if (accepted == null || accepted <= 0n) {
+    ineligibilityReasons.push("لم يتم تحديد إجمالي تعاقدي مقبول موجب للطلب");
+  }
+
+  const totalPaid = (await sumConfirmedPayments(reader, orderId)) ?? 0n;
+  const acceptedStr = accepted != null ? minorToString(accepted) : null;
+  const paidStr = minorToString(totalPaid);
+  const fullyPaid = accepted != null && totalPaid >= accepted;
+  const remaining = accepted != null && totalPaid < accepted ? accepted - totalPaid : 0n;
+  const remainingStr = minorToString(remaining);
+
+  if (accepted != null && !fullyPaid) {
+    ineligibilityReasons.push(
+      `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${remainingStr} هللة)`
+    );
+  }
+
+  const wos = await reader
+    .select({
+      id: schema.workOrders.id,
+      woNumber: schema.workOrders.woNumber,
+      status: schema.workOrders.status,
+    })
+    .from(schema.workOrders)
+    .where(eq(schema.workOrders.orderId, orderId));
+
+  const activeWos = wos.filter((w: any) => w.status !== "cancelled");
+  const completedWos = activeWos.filter((w: any) => w.status === "completed");
+  const isProductionComplete = activeWos.length > 0 && completedWos.length === activeWos.length;
+
+  if (activeWos.length === 0) {
+    ineligibilityReasons.push("لا توجد أوامر تشغيل مؤهلة (غير ملغاة) مرتبطة بهذا الطلب");
+  } else if (!isProductionComplete) {
+    const uncompleted = activeWos.filter((w: any) => w.status !== "completed");
+    ineligibilityReasons.push(
+      `يوجد أوامر تشغيل لم تكتمل بعد: ${uncompleted.map((w: any) => w.woNumber).join(", ")}`
+    );
+  }
+
+  const inspectionsSummary: Array<{
+    workOrderId: number;
+    woNumber: string;
+    latestResult: "pass" | "fail" | "pending";
+    inspectionId: number | null;
+    inspectedAt: number | null;
+  }> = [];
+
+  for (const wo of activeWos) {
+    const [latestQc] = await reader
+      .select({
+        id: schema.qcInspections.id,
+        result: schema.qcInspections.result,
+        inspectedAt: schema.qcInspections.inspectedAt,
+      })
+      .from(schema.qcInspections)
+      .where(
+        and(
+          eq(schema.qcInspections.qcType, "final"),
+          eq(schema.qcInspections.orderSource, "door_order"),
+          eq(schema.qcInspections.sourceId, wo.id)
+        )
+      )
+      .orderBy(desc(schema.qcInspections.id))
+      .limit(1);
+
+    if (!latestQc) {
+      inspectionsSummary.push({
+        workOrderId: wo.id,
+        woNumber: wo.woNumber,
+        latestResult: "pending",
+        inspectionId: null,
+        inspectedAt: null,
+      });
+      ineligibilityReasons.push(`أمر التشغيل ${wo.woNumber} بانتظار الفحص النهائي للجودة`);
+    } else {
+      inspectionsSummary.push({
+        workOrderId: wo.id,
+        woNumber: wo.woNumber,
+        latestResult: latestQc.result as "pass" | "fail" | "pending",
+        inspectionId: latestQc.id,
+        inspectedAt: latestQc.inspectedAt,
+      });
+      if (latestQc.result !== "pass") {
+        ineligibilityReasons.push(
+          `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة (النتيجة: ${latestQc.result})`
+        );
+      }
+    }
+  }
+
+  const passedCount = inspectionsSummary.filter((i) => i.latestResult === "pass").length;
+  const failedCount = inspectionsSummary.filter((i) => i.latestResult === "fail").length;
+  const pendingCount = inspectionsSummary.filter((i) => i.latestResult === "pending").length;
+  const isQcAllPassed = activeWos.length > 0 && passedCount === activeWos.length;
+
+  const canIssue = ineligibilityReasons.length === 0 && !alreadyReleased;
+
+  return {
+    orderId,
+    canonicalNumber: order.canonicalNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    commercialStatus: order.commercialStatus,
+    alreadyReleased,
+    releasedAt: existingRelease?.releasedAt ?? null,
+    releasedByStaffUserId: existingRelease?.releasedByStaffUserId ?? null,
+    canIssue,
+    ineligibilityReasons,
+    financials: {
+      acceptedTotalMinor: acceptedStr,
+      totalPaidMinor: paidStr,
+      remainingMinor: remainingStr,
+      fullyPaid,
+    },
+    production: {
+      totalWorkOrders: wos.length,
+      activeWorkOrders: activeWos.length,
+      completedWorkOrders: completedWos.length,
+      isComplete: isProductionComplete,
+      workOrders: wos.map((w: any) => ({
+        id: w.id,
+        woNumber: w.woNumber,
+        status: w.status,
+        isComplete: w.status === "completed",
+      })),
+    },
+    qc: {
+      totalWorkOrders: activeWos.length,
+      passedWorkOrders: passedCount,
+      failedWorkOrders: failedCount,
+      pendingWorkOrders: pendingCount,
+      isAllPassed: isQcAllPassed,
+      inspections: inspectionsSummary,
+    },
+  };
+}
+
+export async function issueCommercialRelease(
+  dbInstance: MySql2Database<typeof schema>,
+  staffActor: StaffIdentity,
+  input: { orderId: number; idempotencyKey: string; notes?: string }
+): Promise<{
+  id: number;
+  doorOrderId: number;
+  releasedByStaffUserId: number;
+  releasedAt: number;
+  idempotencyKey: string;
+  acceptedTotalMinor: string;
+  paidTotalMinor: string;
+  notes: string | null;
+  isRetry: boolean;
+}> {
+  // 1. Role verification: sales_coordinator strictly required
+  if (!staffActor.roles.includes("sales_coordinator")) {
+    throw new CommercialReleaseError("FORBIDDEN", "إصدار إذن الصرف التجاري مخصص لمنسق المبيعات حصراً");
+  }
+
+  // 2. Validate canonical UUIDv4 idempotency key
+  assertCanonicalUuid(input.idempotencyKey);
+
+  try {
+    return await dbInstance.transaction(async (tx) => {
+      // 4. Lock door_orders row first with FOR UPDATE
+      const [order] = await tx
+        .select({
+          id: schema.doorOrders.id,
+          canonicalNumber: schema.doorOrders.canonicalNumber,
+          commercialStatus: schema.doorOrders.commercialStatus,
+          acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+        })
+        .from(schema.doorOrders)
+        .where(eq(schema.doorOrders.id, input.orderId))
+        .for("update")
+        .limit(1);
+
+      if (!order) {
+        throw new CommercialReleaseError("NOT_FOUND", "الطلب التجاري غير موجود");
+      }
+
+      // Check existing release for this order or key
+      const [existingForOrder] = await tx
+        .select()
+        .from(schema.commercialReleases)
+        .where(eq(schema.commercialReleases.doorOrderId, input.orderId))
+        .for("update")
+        .limit(1);
+
+      const [existingForKey] = await tx
+        .select()
+        .from(schema.commercialReleases)
+        .where(eq(schema.commercialReleases.idempotencyKey, input.idempotencyKey))
+        .for("update")
+        .limit(1);
+
+      if (existingForOrder) {
+        if (existingForOrder.idempotencyKey === input.idempotencyKey) {
+          // Idempotent retry: return existing
+          return {
+            id: existingForOrder.id,
+            doorOrderId: existingForOrder.doorOrderId,
+            releasedByStaffUserId: existingForOrder.releasedByStaffUserId,
+            releasedAt: existingForOrder.releasedAt,
+            idempotencyKey: existingForOrder.idempotencyKey,
+            acceptedTotalMinor: minorToString(existingForOrder.acceptedTotalMinor),
+            paidTotalMinor: minorToString(existingForOrder.paidTotalMinor),
+            notes: existingForOrder.notes,
+            isRetry: true,
+          };
+        }
+        throw new CommercialReleaseError("CONFLICT", "تم إصدار إذن صرف تجاري لهذا الطلب مسبقاً بمفتاح مختلف");
+      }
+
+      if (existingForKey) {
+        throw new CommercialReleaseError("CONFLICT", "مفتاح عدم التكرار مستخدم مسبقاً لطلب تجاري آخر");
+      }
+
+      // 5. Order validation: approved, canonical number, accepted total > 0
+      if (!order.canonicalNumber || order.commercialStatus !== "approved") {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          "لا يمكن إصدار إذن الصرف التجاري إلا لطلب معتمد تجارياً برقم موحد"
+        );
+      }
+      if (order.acceptedTotalMinor == null) {
+        throw new CommercialReleaseError("CONFLICT", "لم يتم تحديد إجمالي تعاقدي مقبول للطلب");
+      }
+      const accepted = parseExactMinor(order.acceptedTotalMinor);
+      if (accepted == null || accepted <= 0n) {
+        throw new CommercialReleaseError("CONFLICT", "الإجمالي التعاقدي المقبول للطلب غير صالح أو يساوي صفراً");
+      }
+
+      // 7. Lock work orders and verify completion
+      const wos = await tx
+        .select({
+          id: schema.workOrders.id,
+          woNumber: schema.workOrders.woNumber,
+          status: schema.workOrders.status,
+        })
+        .from(schema.workOrders)
+        .where(eq(schema.workOrders.orderId, input.orderId))
+        .for("update");
+
+      const activeWos = wos.filter((w) => w.status !== "cancelled");
+      if (activeWos.length === 0) {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          "لا يمكن إصدار إذن الصرف: لا توجد أوامر تشغيل مؤهلة (غير ملغاة) للطلب"
+        );
+      }
+      const uncompleted = activeWos.filter((w) => w.status !== "completed");
+      if (uncompleted.length > 0) {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          `لا يمكن إصدار إذن الصرف: يوجد أوامر تشغيل غير مكتملة التصنيع (${uncompleted.map((w) => w.woNumber).join(", ")})`
+        );
+      }
+
+      // 8. Verify latest final QC inspection for each qualifying work order
+      const qualifyingQcIds: number[] = [];
+      for (const wo of activeWos) {
+        const [latestQc] = await tx
+          .select({
+            id: schema.qcInspections.id,
+            result: schema.qcInspections.result,
+          })
+          .from(schema.qcInspections)
+          .where(
+            and(
+              eq(schema.qcInspections.qcType, "final"),
+              eq(schema.qcInspections.orderSource, "door_order"),
+              eq(schema.qcInspections.sourceId, wo.id)
+            )
+          )
+          .orderBy(desc(schema.qcInspections.id))
+          .limit(1);
+
+        if (!latestQc) {
+          throw new CommercialReleaseError(
+            "CONFLICT",
+            `أمر التشغيل ${wo.woNumber} لم يخضع للفحص النهائي للجودة`
+          );
+        }
+        if (latestQc.result !== "pass") {
+          throw new CommercialReleaseError(
+            "CONFLICT",
+            `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة بنجاح (النتيجة: ${latestQc.result})`
+          );
+        }
+        qualifyingQcIds.push(latestQc.id);
+      }
+
+      // 9. Payment verification: full 100% payment
+      const totalPaid = await sumConfirmedPayments(tx, input.orderId);
+      if (totalPaid == null) {
+        throw new CommercialReleaseError("CONFLICT", "تعذر التحقق من مجموع الدفعات المؤكدة للطلب");
+      }
+      if (totalPaid < accepted) {
+        const remaining = accepted - totalPaid;
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${remaining.toString()} هللة)`
+        );
+      }
+
+      // 10. Insert commercial release
+      const now = Date.now();
+      const [insertResult] = await tx.insert(schema.commercialReleases).values({
+        doorOrderId: input.orderId,
+        releasedByStaffUserId: staffActor.userId,
+        releasedAt: now,
+        idempotencyKey: input.idempotencyKey,
+        notes: input.notes?.trim() || null,
+        acceptedTotalMinor: accepted,
+        paidTotalMinor: totalPaid,
+        createdAt: now,
+      });
+
+      const releaseId = Number((insertResult as any).insertId) || 0;
+
+      // 11. Insert audit event in same transaction
+      await tx.insert(schema.auditEvents).values({
+        eventType: "order.commercial_release.issued",
+        entityType: "door_order",
+        entityId: input.orderId,
+        canonicalNumber: order.canonicalNumber,
+        actorStaffUserId: staffActor.userId,
+        occurredAt: now,
+        beforeJson: null,
+        afterJson: {
+          commercialReleaseId: releaseId,
+          idempotencyKey: input.idempotencyKey,
+          acceptedTotalMinor: accepted.toString(),
+          paidTotalMinor: totalPaid.toString(),
+          qcInspectionIds: qualifyingQcIds,
+          workOrderIds: activeWos.map((w) => w.id),
+        },
+      });
+
+      return {
+        id: releaseId,
+        doorOrderId: input.orderId,
+        releasedByStaffUserId: staffActor.userId,
+        releasedAt: now,
+        idempotencyKey: input.idempotencyKey,
+        acceptedTotalMinor: minorToString(accepted),
+        paidTotalMinor: minorToString(totalPaid),
+        notes: input.notes?.trim() || null,
+        isRetry: false,
+      };
+    });
+  } catch (error) {
+    if (error instanceof CommercialReleaseError) throw error;
+    const dbConflict = conflictFromCommercialDatabaseError(error);
+    if (dbConflict) throw dbConflict;
+    throw error;
+  }
+}
+
+export async function readCommercialReleaseQueue(
+  reader: any,
+  input?: {
+    search?: string;
+    filter?: "all" | "eligible" | "released" | "ineligible";
+  }
+) {
+  const searchQuery = input?.search?.trim() || "";
+  const filter = input?.filter ?? "all";
+
+  const orders = await reader
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      customerName: schema.doorOrders.customerName,
+      customerPhone: schema.doorOrders.customerPhone,
+      productName: schema.doorOrders.productName,
+      totalDoors: schema.doorOrders.totalDoors,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      createdAt: schema.doorOrders.createdAt,
+    })
+    .from(schema.doorOrders)
+    .where(
+      and(
+        isNotNull(schema.doorOrders.canonicalNumber),
+        ne(schema.doorOrders.commercialStatus, "cancelled"),
+        ne(schema.doorOrders.commercialStatus, "rejected")
+      )
+    )
+    .orderBy(desc(schema.doorOrders.createdAt));
+
+  const results = [];
+  for (const o of orders) {
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      const matchCanonical = o.canonicalNumber?.toLowerCase().includes(q);
+      const matchCustomer = o.customerName?.toLowerCase().includes(q);
+      const matchPhone = o.customerPhone?.toLowerCase().includes(q);
+      if (!matchCanonical && !matchCustomer && !matchPhone) continue;
+    }
+
+    const elig = await readCommercialReleaseEligibility(reader, o.id);
+
+    if (filter === "eligible" && (!elig.canIssue || elig.alreadyReleased)) continue;
+    if (filter === "released" && !elig.alreadyReleased) continue;
+    if (filter === "ineligible" && (elig.canIssue || elig.alreadyReleased)) continue;
+
+    results.push({
+      id: o.id,
+      canonicalNumber: o.canonicalNumber,
+      customerName: o.customerName,
+      customerPhone: o.customerPhone,
+      productName: o.productName,
+      totalDoors: o.totalDoors ?? 1,
+      commercialStatus: o.commercialStatus,
+      acceptedTotalMinor: elig.financials.acceptedTotalMinor,
+      totalPaidMinor: elig.financials.totalPaidMinor,
+      remainingMinor: elig.financials.remainingMinor,
+      fullyPaid: elig.financials.fullyPaid,
+      alreadyReleased: elig.alreadyReleased,
+      releasedAt: elig.releasedAt,
+      releasedByStaffUserId: elig.releasedByStaffUserId,
+      canIssue: elig.canIssue,
+      ineligibilityReasons: elig.ineligibilityReasons,
+      production: elig.production,
+      qc: elig.qc,
+      createdAt: Number(o.createdAt),
+    });
+  }
+
+  return results;
+}

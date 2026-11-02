@@ -4,7 +4,7 @@
 // تحديد الكميات الدقيقة لكل مرحلة إنتاجية
 // ============================================================
 import { useState, useRef } from "react";
-import { useLocation, useSearch } from "wouter";
+import { useLocation, useSearch, Link } from "wouter";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
@@ -28,6 +28,9 @@ import {
   DoorOpen,
   Frame,
   Settings,
+  Scissors,
+  Cpu,
+  Factory,
   Zap,
   Eye,
   Edit3,
@@ -68,6 +71,10 @@ import {
 
 // ─── أنواع البيانات ───────────────────────────────────────────
 export type DeptId =
+  | "laminating"
+  | "cutting"
+  | "auto_line"
+  | "frame_architrave"
   | "door_line"
   | "frame_line"
   | "accessories"
@@ -149,6 +156,34 @@ export const DEPARTMENTS: Record<
     bgColor: string;
   }
 > = {
+  laminating: {
+    labelAr: "التلبيس (الكبس)",
+    labelEn: "Laminating",
+    icon: <Layers className="w-4 h-4" />,
+    color: "oklch(0.50 0.16 260)",
+    bgColor: "oklch(0.95 0.03 260)",
+  },
+  cutting: {
+    labelAr: "القص",
+    labelEn: "Cutting",
+    icon: <Scissors className="w-4 h-4" />,
+    color: "oklch(0.50 0.16 200)",
+    bgColor: "oklch(0.95 0.03 200)",
+  },
+  auto_line: {
+    labelAr: "خط السي إن سي (Auto Line)",
+    labelEn: "Auto Line / CNC",
+    icon: <Cpu className="w-4 h-4" />,
+    color: "oklch(0.50 0.16 150)",
+    bgColor: "oklch(0.95 0.03 150)",
+  },
+  frame_architrave: {
+    labelAr: "الحلق والبرور",
+    labelEn: "Frame & Architrave",
+    icon: <Frame className="w-4 h-4" />,
+    color: "oklch(0.50 0.16 100)",
+    bgColor: "oklch(0.95 0.03 100)",
+  },
   door_line: {
     labelAr: "خط الأبواب",
     labelEn: "Door Line",
@@ -863,6 +898,15 @@ export default function AdminWorkOrders() {
               ))}
             </div>
 
+            <Link href="/admin/production/floor">
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5 h-9 border-blue-600 text-blue-700 hover:bg-blue-50"
+              >
+                <Factory className="w-4 h-4" /> لوحة أرضية المصنع
+              </Button>
+            </Link>
             <Button
               variant="outline"
               size="sm"

@@ -3,6 +3,7 @@
 // Packing + Delivery Docs + Delivery + Accounting Close
 // ============================================================
 import { useState } from "react";
+import { Link } from "wouter";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { trpc } from "@/lib/trpc";
 import { motion, AnimatePresence } from "framer-motion";
@@ -20,6 +21,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  FileCheck2,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -558,6 +561,37 @@ export default function AdminPackingDelivery() {
       title="التغليف والتسليم"
       subtitle="Packing · Delivery Docs · Delivery · Accounting Close"
     >
+      {/* Commercial Release Desk Link */}
+      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 mb-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3" dir="rtl">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+            <FileCheck2 className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-bold text-emerald-950 text-sm">مكتب إذن الصرف التجاري (Commercial Release Desk)</h3>
+            <p className="text-xs text-emerald-700 mt-0.5">
+              شرط أساسي قبل التسليم: التحقق من اكتمال الإنتاج، واجتياز الفحص النهائي للجودة، وسداد 100% من قيمة الطلب.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/admin/orders/commercial-release"
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold transition-colors shrink-0 shadow-sm"
+          >
+            مكتب إذن الصرف التجاري
+            <ChevronLeft className="w-4 h-4" />
+          </Link>
+          <Link
+            href="/admin/orders/delivery"
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold transition-colors shrink-0 shadow-sm"
+          >
+            مكتب تسليم الأبواب الفعلي
+            <ChevronLeft className="w-4 h-4" />
+          </Link>
+        </div>
+      </div>
+
       {/* KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
         {kpis.map((kpi, i) => (

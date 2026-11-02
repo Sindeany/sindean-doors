@@ -20,6 +20,16 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
+
+  // Guard against unhandled URIError on malformed requests
+  app.use((req, res, next) => {
+    try {
+      decodeURIComponent(req.path);
+      next();
+    } catch {
+      res.status(400).send("Bad Request: Malformed URI");
+    }
+  });
   const server = createServer(app);
 
   // CORS: restricted in production, open in dev
@@ -42,6 +52,7 @@ async function startServer() {
     },
     standardHeaders: true,
     legacyHeaders: false,
+    skip: () => process.env.NODE_ENV !== "production",
   });
 
   // Rate Limiting - Strict for auth endpoints
@@ -54,6 +65,7 @@ async function startServer() {
     },
     standardHeaders: true,
     legacyHeaders: false,
+    skip: () => process.env.NODE_ENV !== "production",
   });
 
   // Rate Limiting - Upload endpoint
@@ -131,6 +143,15 @@ async function startServer() {
   // Handle client-side routing - serve index.html for all routes
   app.get("*", (_req, res) => {
     res.sendFile(path.join(staticPath, "index.html"));
+  });
+
+  // Global error handler for malformed URIs, etc.
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err instanceof URIError) {
+      res.status(400).send("Bad Request");
+      return;
+    }
+    next(err);
   });
 
   const port =

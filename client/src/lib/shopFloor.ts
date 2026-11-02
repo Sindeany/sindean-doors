@@ -1,0 +1,362 @@
+/**
+ * Helper definitions and access guards for the Shop Floor (أرضية المصنع).
+ * Reflects the 5 official teams from customer requirements (DOMAIN_LEARNINGS.md).
+ */
+
+export const SHOP_FLOOR_PATH = "/admin/production/floor";
+
+export const FACTORY_TEAMS = [
+  {
+    id: "laminating",
+    nameAr: "التلبيس (الكبس)",
+    nameEn: "Laminating",
+    role: "laminating",
+    stageOrder: 1,
+    description: "كبس وتلبيس الفيلم والألوان على ألواح الأبواب الخام",
+    badgeColor: "bg-blue-50 text-blue-700 border-blue-200",
+    headerColor: "from-blue-600 to-blue-700",
+  },
+  {
+    id: "cutting",
+    nameAr: "القص",
+    nameEn: "Cutting",
+    role: "cutting",
+    stageOrder: 2,
+    description: "قص الدرف حسب مقاسات فتحات العميل وطباعة ملصق القص المؤقت",
+    badgeColor: "bg-amber-50 text-amber-700 border-amber-200",
+    headerColor: "from-amber-600 to-amber-700",
+  },
+  {
+    id: "auto_line",
+    nameAr: "خط السي إن سي (Auto Line)",
+    nameEn: "Auto Line / CNC",
+    role: "auto_line",
+    stageOrder: 3,
+    description: "تخريم مقاعد الأقفال وتركيب أشرطة الحواف (ABS)",
+    badgeColor: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    headerColor: "from-emerald-600 to-emerald-700",
+  },
+  {
+    id: "frame_architrave",
+    nameAr: "الحلق والبرور",
+    nameEn: "Frame & Architrave",
+    role: "frame_architrave",
+    stageOrder: 4,
+    description: "تصنيع وتجهيز الحلق والبرور (مسار متوازي مستقل)",
+    badgeColor: "bg-indigo-50 text-indigo-700 border-indigo-200",
+    headerColor: "from-indigo-600 to-indigo-700",
+  },
+  {
+    id: "packing",
+    nameAr: "التغليف والفحص النهائي",
+    nameEn: "Packing & QC",
+    role: "packing",
+    stageOrder: 5,
+    description: "الفحص الشامل لمدير الإنتاج والتغليف النهائي وطباعة ملصق التسليم",
+    badgeColor: "bg-purple-50 text-purple-700 border-purple-200",
+    headerColor: "from-purple-600 to-purple-700",
+  },
+] as const;
+
+export type FactoryTeamId = (typeof FACTORY_TEAMS)[number]["id"];
+
+export const PRODUCTION_STAFF_ROLES = [
+  "admin",
+  "production_manager",
+  "laminating",
+  "cutting",
+  "auto_line",
+  "frame_architrave",
+  "packing",
+] as const;
+
+export type ShopFloorAccess = "loading" | "needs_staff_identity" | "forbidden" | "allowed";
+
+export function canAccessShopFloor(roles: readonly string[] | null | undefined): boolean {
+  if (!roles) return false;
+  return roles.some((role) =>
+    (PRODUCTION_STAFF_ROLES as readonly string[]).includes(role)
+  );
+}
+
+export function shopFloorAccess(
+  me: { roles: readonly string[] } | null | undefined,
+  meStatus: "pending" | "success" | "error"
+): ShopFloorAccess {
+  if (meStatus === "pending") return "loading";
+  if (meStatus !== "success" || !me) return "needs_staff_identity";
+  if (!canAccessShopFloor(me.roles)) return "forbidden";
+  return "allowed";
+}
+
+/**
+ * Checks if the user is authorized to perform action on a specific department/team task.
+ */
+export function canActOnTeam(roles: readonly string[] | null | undefined, targetDeptId: string): boolean {
+  if (!roles) return false;
+  if (roles.includes("admin") || roles.includes("production_manager")) return true;
+  if (roles.includes(targetDeptId)) return true;
+  // Legacy mappings
+  if (
+    targetDeptId === "door_line" &&
+    (roles.includes("laminating") || roles.includes("cutting") || roles.includes("auto_line"))
+  ) {
+    return true;
+  }
+  if (targetDeptId === "frame_line" && roles.includes("frame_architrave")) {
+    return true;
+  }
+  if (targetDeptId === "accessories" && (roles.includes("auto_line") || roles.includes("frame_architrave"))) {
+    return true;
+  }
+  if (targetDeptId === "qc" && (roles.includes("packing") || roles.includes("production_manager"))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Maps legacy or modern department IDs to the official Factory Team ID.
+ */
+export function mapDeptToTeam(deptId: string): FactoryTeamId {
+  switch (deptId) {
+    case "laminating":
+      return "laminating";
+    case "cutting":
+      return "cutting";
+    case "auto_line":
+      return "auto_line";
+    case "frame_architrave":
+    case "frame_line":
+      return "frame_architrave";
+    case "packing":
+    case "qc":
+      return "packing";
+    case "door_line":
+      return "laminating";
+    case "accessories":
+      return "auto_line";
+    default:
+      return "laminating";
+  }
+}
+
+/**
+ * Evaluates advisory manufacturing readiness based on preceding stages:
+ * - Laminating: independent start for door leaf.
+ * - Cutting: waits for laminating.
+ * - Auto Line: waits for cutting.
+ * - Frame & Architrave: independent parallel path.
+ * - Packing: waits for auto_line + frame_architrave.
+ */
+export function computeDependencyReadiness(
+  teamOrDeptId: FactoryTeamId | string,
+  allDeptTasks: Array<{ deptId: string; status: string }>
+): { ready: boolean; reasonAr: string; variant: "ready" | "in_progress" | "waiting" | "independent" } {
+  const teamId = mapDeptToTeam(teamOrDeptId);
+  const statusOf = (id: string) => allDeptTasks.find((t) => t.deptId === id || mapDeptToTeam(t.deptId) === id)?.status;
+
+  if (teamId === "laminating") {
+    return { ready: true, reasonAr: "المرحلة الأولى للدرف — جاهز للبدء", variant: "ready" };
+  }
+
+  if (teamId === "frame_architrave") {
+    return { ready: true, reasonAr: "مسار مستقل للحلق والبرور — جاهز للبدء بالتوازي", variant: "independent" };
+  }
+
+  if (teamId === "cutting") {
+    const lamStatus = statusOf("laminating");
+    if (lamStatus === "completed") {
+      return { ready: true, reasonAr: "اكتملت مرحلة التلبيس — جاهز للقص الفوري", variant: "ready" };
+    }
+    if (lamStatus === "in_progress") {
+      return { ready: false, reasonAr: "قيد التلبيس حالياً بانتظار استلام الألواح", variant: "in_progress" };
+    }
+    return { ready: false, reasonAr: "بانتظار بدء واكتمال مرحلة التلبيس", variant: "waiting" };
+  }
+
+  if (teamId === "auto_line") {
+    const cutStatus = statusOf("cutting");
+    if (cutStatus === "completed") {
+      return { ready: true, reasonAr: "اكتمل القص — جاهز للسي إن سي والتخريم والشريط", variant: "ready" };
+    }
+    if (cutStatus === "in_progress") {
+      return { ready: false, reasonAr: "قيد القص حالياً في الورشة", variant: "in_progress" };
+    }
+    return { ready: false, reasonAr: "بانتظار اكتمال مرحلة القص", variant: "waiting" };
+  }
+
+  if (teamId === "packing") {
+    const autoStatus = statusOf("auto_line");
+    const frameStatus = statusOf("frame_architrave");
+    const autoDone = autoStatus === "completed";
+    const frameDone = frameStatus === "completed";
+
+    if (autoDone && frameDone) {
+      return { ready: true, reasonAr: "اكتمل مسارا الأبواب والحلق — جاهز للفحص النهائي والتغليف", variant: "ready" };
+    }
+    if (!autoDone && !frameDone) {
+      return { ready: false, reasonAr: "بانتظار اكتمال مساري الأبواب (CNC) والإطارات", variant: "waiting" };
+    }
+    if (!autoDone) {
+      return { ready: false, reasonAr: "بانتظار انتهاء الأبواب من خط السي إن سي", variant: "waiting" };
+    }
+    return { ready: false, reasonAr: "بانتظار انتهاء خط الحلق والبرور", variant: "waiting" };
+  }
+
+  return { ready: true, reasonAr: "جاهز", variant: "ready" };
+}
+
+export type AutoDistributeDoorItem = {
+  quantity: number;
+  doorColor: string;
+  frameColor: string;
+  edgeType?: string;
+  lockType?: string;
+  hingeType?: string;
+  frameType?: string;
+  specialReqs?: string;
+};
+
+export type AutoDistributeTask = {
+  deptId: string;
+  quantity: number;
+  unit: string;
+  specs: string;
+  assignedTo: string;
+  startDate: string;
+  dueDate: string;
+  status: "draft" | "issued" | "in_progress" | "completed" | "on_hold" | "cancelled";
+  completedQty?: number;
+  notes?: string;
+};
+
+/**
+ * Automatically creates department tasks for the 5 approved teams based on true operational flow.
+ */
+export function autoDistribute(
+  doors: AutoDistributeDoorItem[],
+  startDate: string,
+  dueDate: string
+): AutoDistributeTask[] {
+  const totalDoors = doors.reduce((s, d) => s + d.quantity, 0);
+  if (totalDoors === 0) return [];
+
+  const hasSpecial = doors.some(
+    (d) => d.specialReqs && d.specialReqs.trim() !== ""
+  );
+  const hasFilm = doors.some((d) => d.edgeType === "film");
+  const uniqueColors = new Set(doors.map((d) => d.doorColor)).size;
+
+  const start = new Date(startDate || new Date().toISOString().split("T")[0]);
+  const end = new Date(
+    dueDate || new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0]
+  );
+  const totalMs = end.getTime() - start.getTime();
+
+  function addDays(base: Date, days: number): string {
+    const d = new Date(base.getTime() + days * 86400000);
+    return d.toISOString().split("T")[0];
+  }
+
+  // توزيع الوقت بناءً على تسلسل العمليات الحقيقي للفرق الخمسة المعتمدة (DOMAIN_LEARNINGS.md):
+  // 1. التلبيس والكبس (Laminating): البداية المستقلة للدرفة (25% من الوقت)
+  // 2. القص (Cutting): قص فتحات العميل وإصدار ملصق القص (25% من الوقت)
+  // 3. خط السي إن سي (Auto Line): مقاعد الكوالين وشريط ABS (25% من الوقت)
+  // 4. الحلق والبرور (Frame & Architrave): مسار متوازٍ ومستقل تماماً (60% من الوقت)
+  // 5. التغليف والفحص النهائي (Packing): فحص مدير الإنتاج وملصق التسليم (25% من الوقت)
+  const totalDays = Math.max(4, Math.ceil(totalMs / 86400000));
+  const lamDays = Math.max(1, Math.round(totalDays * 0.25));
+  const cutDays = Math.max(1, Math.round(totalDays * 0.25));
+  const autoDays = Math.max(1, Math.round(totalDays * 0.25));
+  const frameDays = Math.max(1, Math.round(totalDays * 0.6));
+
+  const lamStart = addDays(start, 0);
+  const lamEnd = addDays(start, lamDays);
+
+  const cutStart = lamEnd;
+  const cutEnd = addDays(start, lamDays + cutDays);
+
+  const autoStart = cutEnd;
+  const autoEnd = addDays(start, lamDays + cutDays + autoDays);
+
+  const frameStart = addDays(start, 0);
+  const frameEnd = addDays(start, frameDays);
+
+  const packStart = addDays(
+    start,
+    Math.min(totalDays - 1, Math.max(lamDays + cutDays + autoDays, frameDays))
+  );
+  const packEnd = end.toISOString().split("T")[0];
+
+  const totalFrames = totalDoors;
+
+  const colorsList = Array.from(new Set(doors.map((d) => d.doorColor))).join("، ");
+  const frameColorsList = Array.from(new Set(doors.map((d) => d.frameColor))).join("، ");
+  const edgeTypes = Array.from(new Set(doors.map((d) => d.edgeType))).join(" + ");
+  const lockTypes = Array.from(new Set(doors.map((d) => d.lockType))).join("، ");
+  const hingeTypes = Array.from(new Set(doors.map((d) => d.hingeType))).join("، ");
+
+  const tasks: AutoDistributeTask[] = [
+    {
+      deptId: "laminating",
+      quantity: totalDoors,
+      unit: "باب",
+      specs: `ألوان: ${colorsList} · كبس وتلبيس الفيلم على الألواح الخام${hasFilm ? " (فيلم)" : ""}${hasSpecial ? " · متطلبات خاصة" : ""} · ${uniqueColors} لون مختلف`,
+      assignedTo: "فريق التلبيس (الكبس)",
+      startDate: lamStart,
+      dueDate: lamEnd,
+      status: "draft",
+      completedQty: 0,
+      notes: hasSpecial
+        ? "⚠️ بعض الأبواب تحتوي على متطلبات خاصة — راجع جدول الأبواب"
+        : undefined,
+    },
+    {
+      deptId: "cutting",
+      quantity: totalDoors,
+      unit: "باب",
+      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت (R23)",
+      assignedTo: "فريق القص",
+      startDate: cutStart,
+      dueDate: cutEnd,
+      status: "draft",
+      completedQty: 0,
+    },
+    {
+      deptId: "auto_line",
+      quantity: totalDoors,
+      unit: "باب",
+      specs: `تخريم مقاعد الكوالين والمفصلات · تركيب أشرطة الحواف ABS · كوالين: ${lockTypes} · مفصلات: ${hingeTypes}`,
+      assignedTo: "فريق خط السي إن سي (Auto Line)",
+      startDate: autoStart,
+      dueDate: autoEnd,
+      status: "draft",
+      completedQty: 0,
+    },
+    {
+      deptId: "frame_architrave",
+      quantity: totalFrames,
+      unit: "طقم",
+      specs: `ألوان الإطارات: ${frameColorsList} · أنواع الإطارات: ${Array.from(new Set(doors.map((d) => d.frameType))).join("، ")} · مسار مستقل متوازٍ`,
+      assignedTo: "فريق الحلق والبرور",
+      startDate: frameStart,
+      dueDate: frameEnd,
+      status: "draft",
+      completedQty: 0,
+    },
+    {
+      deptId: "packing",
+      quantity: totalDoors,
+      unit: "طقم",
+      specs: "تجميع الدرف والحلوق والبرور · فحص مدير الإنتاج النهائي · طباعة ملصق التسليم النهائي",
+      assignedTo: "فريق التغليف والفحص النهائي",
+      startDate: packStart,
+      dueDate: packEnd,
+      status: "draft",
+      completedQty: 0,
+    },
+  ];
+
+  return tasks;
+}

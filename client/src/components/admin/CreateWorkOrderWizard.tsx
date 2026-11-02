@@ -153,7 +153,7 @@ const SUPERVISORS = [
 ];
 
 // ─── حساب توزيع الأقسام تلقائياً ─────────────────────────────
-function autoDistribute(
+export function autoDistribute(
   doors: DoorItem[],
   startDate: string,
   dueDate: string
@@ -179,30 +179,37 @@ function autoDistribute(
     return d.toISOString().split("T")[0];
   }
 
-  // توزيع الوقت: خط الأبواب 40%، خط الإطارات 30%، إكسسوارات 20%، QC 15%، تغليف 10%
-  const totalDays = Math.max(1, Math.ceil(totalMs / 86400000));
-  const doorDays = Math.ceil(totalDays * 0.4);
-  const frameDays = Math.ceil(totalDays * 0.3);
-  const accDays = Math.ceil(totalDays * 0.2);
-  const qcDays = Math.ceil(totalDays * 0.15);
-  const packDays = Math.ceil(totalDays * 0.1);
+  // توزيع الوقت بناءً على تسلسل العمليات الحقيقي للفرق الخمسة المعتمدة (DOMAIN_LEARNINGS.md):
+  // 1. التلبيس والكبس (Laminating): البداية المستقلة للدرفة (25% من الوقت)
+  // 2. القص (Cutting): قص فتحات العميل وإصدار ملصق القص (25% من الوقت)
+  // 3. خط السي إن سي (Auto Line): مقاعد الكوالين وشريط ABS (25% من الوقت)
+  // 4. الحلق والبرور (Frame & Architrave): مسار متوازٍ ومستقل تماماً (60% من الوقت)
+  // 5. التغليف والفحص النهائي (Packing): فحص مدير الإنتاج وملصق التسليم (25% من الوقت)
+  const totalDays = Math.max(4, Math.ceil(totalMs / 86400000));
+  const lamDays = Math.max(1, Math.round(totalDays * 0.25));
+  const cutDays = Math.max(1, Math.round(totalDays * 0.25));
+  const autoDays = Math.max(1, Math.round(totalDays * 0.25));
+  const frameDays = Math.max(1, Math.round(totalDays * 0.6));
 
-  // تواريخ متتالية مع تداخل جزئي
-  const doorStart = addDays(start, 0);
-  const doorEnd = addDays(start, doorDays);
-  const frameStart = addDays(start, 1);
-  const frameEnd = addDays(start, 1 + frameDays);
-  const accStart = addDays(start, Math.floor(doorDays * 0.5));
-  const accEnd = addDays(start, Math.floor(doorDays * 0.5) + accDays);
-  const qcStart = addDays(start, doorDays);
-  const qcEnd = addDays(start, doorDays + qcDays);
-  const packStart = addDays(start, doorDays + qcDays - 1);
+  const lamStart = addDays(start, 0);
+  const lamEnd = addDays(start, lamDays);
+
+  const cutStart = lamEnd;
+  const cutEnd = addDays(start, lamDays + cutDays);
+
+  const autoStart = cutEnd;
+  const autoEnd = addDays(start, lamDays + cutDays + autoDays);
+
+  const frameStart = addDays(start, 0);
+  const frameEnd = addDays(start, frameDays);
+
+  const packStart = addDays(
+    start,
+    Math.min(totalDays - 1, Math.max(lamDays + cutDays + autoDays, frameDays))
+  );
   const packEnd = end.toISOString().split("T")[0];
 
-  // عدد الإطارات = مجموع الأبواب (كل باب له إطار)
   const totalFrames = totalDoors;
-  // الإكسسوارات = قفل + مفصلات لكل باب
-  const totalAccessories = totalDoors * 2;
 
   // مواصفات مُولَّدة تلقائياً
   const colorsList = Array.from(new Set(doors.map(d => d.doorColor))).join(
@@ -219,13 +226,13 @@ function autoDistribute(
 
   const tasks: DeptTask[] = [
     {
-      deptId: "door_line",
+      deptId: "laminating",
       quantity: totalDoors,
       unit: "باب",
-      specs: `ألوان: ${colorsList} · حافة: ${edgeTypes}${hasFilm ? " (فيلم)" : ""}${hasSpecial ? " · متطلبات خاصة" : ""} · ${uniqueColors} لون مختلف`,
-      assignedTo: "فريق خط الأبواب",
-      startDate: doorStart,
-      dueDate: doorEnd,
+      specs: `ألوان: ${colorsList} · كبس وتلبيس الفيلم على الألواح الخام${hasFilm ? " (فيلم)" : ""}${hasSpecial ? " · متطلبات خاصة" : ""} · ${uniqueColors} لون مختلف`,
+      assignedTo: "فريق التلبيس (الكبس)",
+      startDate: lamStart,
+      dueDate: lamEnd,
       status: "draft",
       completedQty: 0,
       notes: hasSpecial
@@ -233,44 +240,44 @@ function autoDistribute(
         : undefined,
     },
     {
-      deptId: "frame_line",
+      deptId: "cutting",
+      quantity: totalDoors,
+      unit: "باب",
+      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت (R23)",
+      assignedTo: "فريق القص",
+      startDate: cutStart,
+      dueDate: cutEnd,
+      status: "draft",
+      completedQty: 0,
+    },
+    {
+      deptId: "auto_line",
+      quantity: totalDoors,
+      unit: "باب",
+      specs: `تخريم مقاعد الكوالين والمفصلات · تركيب أشرطة الحواف ABS · كوالين: ${lockTypes} · مفصلات: ${hingeTypes}`,
+      assignedTo: "فريق خط السي إن سي (Auto Line)",
+      startDate: autoStart,
+      dueDate: autoEnd,
+      status: "draft",
+      completedQty: 0,
+    },
+    {
+      deptId: "frame_architrave",
       quantity: totalFrames,
-      unit: "إطار",
-      specs: `ألوان الإطارات: ${frameColorsList} · أنواع الإطارات: ${Array.from(new Set(doors.map(d => d.frameType))).join("، ")}`,
-      assignedTo: "فريق خط الإطارات",
+      unit: "طقم",
+      specs: `ألوان الإطارات: ${frameColorsList} · أنواع الإطارات: ${Array.from(new Set(doors.map(d => d.frameType))).join("، ")} · مسار مستقل متوازٍ`,
+      assignedTo: "فريق الحلق والبرور",
       startDate: frameStart,
       dueDate: frameEnd,
       status: "draft",
       completedQty: 0,
     },
     {
-      deptId: "accessories",
-      quantity: totalAccessories,
-      unit: "قطعة",
-      specs: `أقفال: ${lockTypes} · مفصلات: ${hingeTypes} · ${totalDoors} طقم كامل`,
-      assignedTo: "قسم الإكسسوارات",
-      startDate: accStart,
-      dueDate: accEnd,
-      status: "draft",
-      completedQty: 0,
-    },
-    {
-      deptId: "qc",
-      quantity: totalDoors,
-      unit: "باب",
-      specs: `فحص شامل: المقاسات، الألوان، الاتجاه، القفل، المفصلات، العيوب البصرية والوظيفية`,
-      assignedTo: "فريق ضبط الجودة",
-      startDate: qcStart,
-      dueDate: qcEnd,
-      status: "draft",
-      completedQty: 0,
-    },
-    {
       deptId: "packing",
       quantity: totalDoors,
-      unit: "باب",
-      specs: `تغليف فردي · وضع الكود ورقم الطلب والاتجاه على كل طرد`,
-      assignedTo: "قسم التغليف",
+      unit: "طقم",
+      specs: "تجميع الدرف والحلوق والبرور · فحص مدير الإنتاج النهائي · طباعة ملصق التسليم النهائي",
+      assignedTo: "فريق التغليف والفحص النهائي",
       startDate: packStart,
       dueDate: packEnd,
       status: "draft",

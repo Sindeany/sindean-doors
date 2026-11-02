@@ -1,14 +1,14 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { db, schema } from "./db.js";
-import { eq, desc, like, ne } from "drizzle-orm";
+import { eq, desc, like, ne, isNotNull } from "drizzle-orm";
 import {
   router,
   publicProcedure,
   adminProcedure,
   requireAnyStaffRole,
 } from "./trpc.js";
-import { isDeadlockError } from "./bom-rules.js";
+import { isDeadlockError, previewOrderBomReadiness } from "./bom-rules.js";
 import { runRepeatableTransaction } from "./repeatable-transaction.js";
 import {
   applyCommercialCommand,
@@ -54,6 +54,10 @@ import { bomRulesRouter } from "./bom-rules.router.js";
 import { advanceRouter } from "./advance-payment.router.js";
 import { reservationRouter } from "./reservation.router.js";
 import { materialReleaseRouter } from "./material-release.router.js";
+import { commercialReleaseRouter } from "./commercial-release.router.js";
+import { orderDoorsRouter } from "./order-doors.router.js";
+import { deliveryRouter } from "./delivery.router.js";
+import { reworkRouter } from "./rework.router.js";
 import { CanonicalSequenceExhaustedError } from "./canonical-order-number.js";
 import { insertCanonicalFactoryOrder } from "./factory-order-create.js";
 import { factoryConfigIssues } from "../shared/factory-config.js";
@@ -294,6 +298,112 @@ const ordersRouter = router({
   approve: commercialCommandProcedure(["admin"], "approve"),
   reject: commercialCommandProcedure(["admin"], "reject"),
   cancel: commercialCommandProcedure(["admin"], "cancel"),
+
+  // ── طابور ومراجعة الطلبات التجارية ───────────────────────────
+  commercialQueue: requireAnyStaffRole(["admin", "sales_coordinator", "sales_person"])
+    .input(
+      z
+        .object({
+          status: z
+            .enum(["all", "draft", "coordinator_review", "admin_review", "approved", "rejected", "cancelled"])
+            .optional()
+            .default("all"),
+          search: z.string().optional(),
+        })
+        .optional()
+    )
+    .query(async ({ input }) => {
+      const statusFilter = input?.status ?? "all";
+      const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+
+      const rows = await db
+        .select()
+        .from(schema.doorOrders)
+        .where(isNotNull(schema.doorOrders.commercialStatus))
+        .orderBy(desc(schema.doorOrders.createdAt), desc(schema.doorOrders.id));
+
+      return rows
+        .filter((row) => {
+          if (statusFilter !== "all" && row.commercialStatus !== statusFilter) return false;
+          if (searchQuery) {
+            const matches =
+              (row.canonicalNumber && row.canonicalNumber.toLowerCase().includes(searchQuery)) ||
+              (row.customerName && row.customerName.toLowerCase().includes(searchQuery)) ||
+              (row.customerPhone && row.customerPhone.toLowerCase().includes(searchQuery));
+            if (!matches) return false;
+          }
+          return true;
+        })
+        .map((row) => ({
+          id: row.id,
+          canonicalNumber: row.canonicalNumber,
+          customerName: row.customerName,
+          customerPhone: row.customerPhone,
+          customerEmail: row.customerEmail,
+          productId: row.productId,
+          productName: row.productName,
+          totalDoors: row.totalDoors,
+          basePrice: row.basePrice,
+          totalPrice: row.totalPrice,
+          commercialStatus: row.commercialStatus,
+          materialState: row.materialState,
+          acceptedTotalMinor: row.acceptedTotalMinor ? row.acceptedTotalMinor.toString() : null,
+          approvedBomRuleSetId: row.approvedBomRuleSetId,
+          dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
+          selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        }));
+    }),
+
+  commercialDetails: requireAnyStaffRole(["admin", "sales_coordinator", "sales_person"])
+    .input(z.object({ orderId: z.number().int().positive() }).strict())
+    .query(async ({ input }) => {
+      const [order] = await db
+        .select()
+        .from(schema.doorOrders)
+        .where(eq(schema.doorOrders.id, input.orderId))
+        .limit(1);
+
+      if (!order) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "الطلب غير موجود" });
+      }
+
+      let bomReadiness:
+        | { ready: true; bound: boolean; ruleSetId: number; version: number; lineageCode: string; lineCount: number }
+        | { ready: false; bound: boolean; message: string };
+      try {
+        bomReadiness = await db.transaction((tx) => previewOrderBomReadiness(tx, order.id));
+      } catch (error) {
+        bomReadiness = {
+          ready: false,
+          bound: false,
+          message: error instanceof Error ? error.message : "تعذر تقييم جاهزية قواعد المواد",
+        };
+      }
+
+      return {
+        id: order.id,
+        canonicalNumber: order.canonicalNumber,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        customerEmail: order.customerEmail,
+        productId: order.productId,
+        productName: order.productName,
+        totalDoors: order.totalDoors,
+        basePrice: order.basePrice,
+        totalPrice: order.totalPrice,
+        commercialStatus: order.commercialStatus,
+        materialState: order.materialState,
+        acceptedTotalMinor: order.acceptedTotalMinor ? order.acceptedTotalMinor.toString() : null,
+        approvedBomRuleSetId: order.approvedBomRuleSetId,
+        dimensions: typeof order.dimensions === "string" ? JSON.parse(order.dimensions || "{}") : order.dimensions,
+        selections: typeof order.selections === "string" ? JSON.parse(order.selections || "{}") : order.selections,
+        bomReadiness,
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+      };
+    }),
 
   // Get all orders (admin only)
   list: adminProcedure
@@ -807,6 +917,10 @@ export const appRouter = router({
   advance: advanceRouter,
   reservation: reservationRouter,
   materialRelease: materialReleaseRouter,
+  commercialRelease: commercialReleaseRouter,
+  orderDoors: orderDoorsRouter,
+  delivery: deliveryRouter,
+  rework: reworkRouter,
   orders: ordersRouter,
   suppliers: suppliersRouter,
   rfq: rfqRouter,

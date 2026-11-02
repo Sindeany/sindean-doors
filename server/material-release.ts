@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "../drizzle/schema.js";
 import { AdvancePaymentError, requiredAdvanceMinor } from "./advance-payment.js";
 import { BOM_SNAPSHOT_CREATED_EVENT } from "./bom-rules.js";
@@ -598,5 +598,440 @@ export async function materialReleaseStatus(orderId: number): Promise<{
     materialState: order.materialState,
     commercialStatus: order.commercialStatus,
     release: null,
+  };
+}
+
+export type MaterialReleaseQueueItem = {
+  id: number;
+  canonicalNumber: string;
+  customerName: string;
+  customerPhone: string;
+  productName: string;
+  totalDoors: number;
+  commercialStatus: string;
+  materialState: string;
+  canRelease: boolean;
+  createdAt: number;
+};
+
+export type MaterialReleaseDeskLine = {
+  snapshotLineId: number;
+  lineNumber: number;
+  inventoryItemId: number;
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  requiredQty: number;
+  reservedQty: number;
+  currentQty: number;
+  availableQty: number;
+  shortageQty: number;
+  isReserved: boolean;
+};
+
+export type MaterialReleaseDeskDetails = {
+  order: {
+    id: number;
+    canonicalNumber: string;
+    customerName: string;
+    customerPhone: string;
+    productName: string;
+    totalDoors: number;
+    commercialStatus: string;
+    materialState: string;
+    acceptedTotalMinor: string | null;
+    createdAt: number;
+  };
+  advance: {
+    policyId: number | null;
+    requiredAdvanceBps: number | null;
+    requiredAdvanceMinor: string | null;
+    paidMinor: string;
+    satisfied: boolean;
+    shortfallMinor: string | null;
+  };
+  snapshot: {
+    id: number;
+    ruleSetVersion: number;
+    lineageCode: string;
+    lines: MaterialReleaseDeskLine[];
+  } | null;
+  release: {
+    released: boolean;
+    materialReleaseId: number | null;
+    materialIssueId: number | null;
+    releasedAt: number | null;
+    releasedByName: string | null;
+    idempotencyKey: string | null;
+  };
+  canRelease: boolean;
+  canReserve: boolean;
+  blockingReason: string | null;
+};
+
+export async function readMaterialReleaseQueue(
+  reader: Pick<typeof db, "select">,
+  filter?: {
+    status?: "all" | "ready_for_release" | "pending_reservation" | "partially_reserved" | "released";
+    search?: string;
+  }
+): Promise<MaterialReleaseQueueItem[]> {
+  const allowedStates = ["pending_materials", "partially_reserved", "fully_reserved", "released"] as const;
+
+  const rows = await reader
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      customerName: schema.doorOrders.customerName,
+      customerPhone: schema.doorOrders.customerPhone,
+      productName: schema.doorOrders.productName,
+      totalDoors: schema.doorOrders.totalDoors,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+      createdAt: schema.doorOrders.createdAt,
+    })
+    .from(schema.doorOrders)
+    .where(
+      and(
+        eq(schema.doorOrders.commercialStatus, "approved"),
+        inArray(schema.doorOrders.materialState, allowedStates)
+      )
+    )
+    .orderBy(desc(schema.doorOrders.createdAt));
+
+  let items: MaterialReleaseQueueItem[] = rows
+    .filter((row): row is typeof row & { canonicalNumber: string; commercialStatus: string } =>
+      Boolean(row.canonicalNumber && row.commercialStatus)
+    )
+    .map((row) => ({
+      id: row.id,
+      canonicalNumber: row.canonicalNumber,
+      customerName: row.customerName ?? "",
+      customerPhone: row.customerPhone ?? "",
+      productName: row.productName ?? "",
+      totalDoors: row.totalDoors ?? 1,
+      commercialStatus: row.commercialStatus,
+      materialState: row.materialState,
+      canRelease: row.commercialStatus === "approved" && row.materialState === "fully_reserved",
+      createdAt: Number(row.createdAt),
+    }));
+
+  if (filter?.status && filter.status !== "all") {
+    if (filter.status === "ready_for_release") {
+      items = items.filter((item) => item.canRelease);
+    } else if (filter.status === "pending_reservation") {
+      items = items.filter((item) => item.materialState === "pending_materials");
+    } else if (filter.status === "partially_reserved") {
+      items = items.filter((item) => item.materialState === "partially_reserved");
+    } else if (filter.status === "released") {
+      items = items.filter((item) => item.materialState === "released");
+    }
+  }
+
+  if (filter?.search && filter.search.trim().length > 0) {
+    const q = filter.search.trim().toLowerCase();
+    items = items.filter(
+      (item) =>
+        item.canonicalNumber.toLowerCase().includes(q) ||
+        item.customerName.toLowerCase().includes(q) ||
+        item.customerPhone.includes(q)
+    );
+  }
+
+  return items;
+}
+
+export async function readMaterialReleaseDeskDetails(
+  reader: Pick<typeof db, "select">,
+  lookup: { orderId?: number; canonicalNumber?: string }
+): Promise<MaterialReleaseDeskDetails> {
+  let orderRow:
+    | {
+        id: number;
+        canonicalNumber: string | null;
+        customerName: string | null;
+        customerPhone: string | null;
+        productName: string | null;
+        totalDoors: number | null;
+        commercialStatus: string | null;
+        materialState: string;
+        acceptedTotalMinor: bigint | null;
+        reservationAdvancePolicyId: number | null;
+        createdAt: bigint | number;
+      }
+    | undefined;
+
+  if (lookup.orderId != null) {
+    const [row] = await reader
+      .select({
+        id: schema.doorOrders.id,
+        canonicalNumber: schema.doorOrders.canonicalNumber,
+        customerName: schema.doorOrders.customerName,
+        customerPhone: schema.doorOrders.customerPhone,
+        productName: schema.doorOrders.productName,
+        totalDoors: schema.doorOrders.totalDoors,
+        commercialStatus: schema.doorOrders.commercialStatus,
+        materialState: schema.doorOrders.materialState,
+        acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+        reservationAdvancePolicyId: schema.doorOrders.reservationAdvancePolicyId,
+        createdAt: schema.doorOrders.createdAt,
+      })
+      .from(schema.doorOrders)
+      .where(eq(schema.doorOrders.id, lookup.orderId))
+      .limit(1);
+    orderRow = row;
+  } else if (lookup.canonicalNumber != null && lookup.canonicalNumber.trim().length > 0) {
+    const [row] = await reader
+      .select({
+        id: schema.doorOrders.id,
+        canonicalNumber: schema.doorOrders.canonicalNumber,
+        customerName: schema.doorOrders.customerName,
+        customerPhone: schema.doorOrders.customerPhone,
+        productName: schema.doorOrders.productName,
+        totalDoors: schema.doorOrders.totalDoors,
+        commercialStatus: schema.doorOrders.commercialStatus,
+        materialState: schema.doorOrders.materialState,
+        acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+        reservationAdvancePolicyId: schema.doorOrders.reservationAdvancePolicyId,
+        createdAt: schema.doorOrders.createdAt,
+      })
+      .from(schema.doorOrders)
+      .where(eq(schema.doorOrders.canonicalNumber, lookup.canonicalNumber.trim()))
+      .limit(1);
+    orderRow = row;
+  } else {
+    throw new MaterialReleaseError("BAD_REQUEST", "يرجى تحديد رقم الطلب أو الرقم المرجعي");
+  }
+
+  if (!orderRow || !orderRow.canonicalNumber) {
+    throw new MaterialReleaseError("NOT_FOUND", "الطلب غير موجود");
+  }
+
+  const order = {
+    id: orderRow.id,
+    canonicalNumber: orderRow.canonicalNumber,
+    customerName: orderRow.customerName ?? "",
+    customerPhone: orderRow.customerPhone ?? "",
+    productName: orderRow.productName ?? "",
+    totalDoors: orderRow.totalDoors ?? 1,
+    commercialStatus: orderRow.commercialStatus ?? "draft",
+    materialState: orderRow.materialState,
+    acceptedTotalMinor: orderRow.acceptedTotalMinor == null ? null : orderRow.acceptedTotalMinor.toString(),
+    createdAt: Number(orderRow.createdAt),
+  };
+
+  const [releaseRow] = await reader
+    .select({
+      id: schema.materialReleases.id,
+      doorOrderId: schema.materialReleases.doorOrderId,
+      bomSnapshotId: schema.materialReleases.bomSnapshotId,
+      advancePolicyId: schema.materialReleases.advancePolicyId,
+      idempotencyKey: schema.materialReleases.idempotencyKey,
+      releasedByStaffUserId: schema.materialReleases.releasedByStaffUserId,
+      releasedAt: schema.materialReleases.releasedAt,
+    })
+    .from(schema.materialReleases)
+    .where(eq(schema.materialReleases.doorOrderId, order.id))
+    .limit(1);
+
+  let releasedByName: string | null = null;
+  let materialIssueId: number | null = null;
+  if (releaseRow) {
+    const [user] = await reader
+      .select({ name: schema.staffUsers.name })
+      .from(schema.staffUsers)
+      .where(eq(schema.staffUsers.id, releaseRow.releasedByStaffUserId))
+      .limit(1);
+    releasedByName = user?.name ?? `موظف #${releaseRow.releasedByStaffUserId}`;
+
+    const [issue] = await reader
+      .select({ id: schema.materialIssues.id })
+      .from(schema.materialIssues)
+      .where(eq(schema.materialIssues.materialReleaseId, releaseRow.id))
+      .limit(1);
+    materialIssueId = issue?.id ?? null;
+  }
+
+  let advanceSatisfied = false;
+  let requiredAdvanceBps: number | null = null;
+  let requiredAdvanceMinorVal: bigint | null = null;
+  let paidMinorVal = 0n;
+  let shortfallMinorVal: bigint | null = null;
+
+  const paymentRows = await reader
+    .select({ amountMinor: schema.orderPayments.amountMinor })
+    .from(schema.orderPayments)
+    .where(eq(schema.orderPayments.doorOrderId, order.id));
+  paidMinorVal = paymentRows.reduce((tot, r) => tot + BigInt(r.amountMinor), 0n);
+
+  if (orderRow.reservationAdvancePolicyId != null) {
+    const [policy] = await reader
+      .select({ requiredAdvanceBps: schema.advancePolicies.requiredAdvanceBps })
+      .from(schema.advancePolicies)
+      .where(eq(schema.advancePolicies.id, orderRow.reservationAdvancePolicyId))
+      .limit(1);
+    if (policy && policy.requiredAdvanceBps >= 0 && policy.requiredAdvanceBps <= 10000) {
+      requiredAdvanceBps = policy.requiredAdvanceBps;
+      if (orderRow.acceptedTotalMinor != null && orderRow.acceptedTotalMinor > 0n) {
+        try {
+          requiredAdvanceMinorVal = requiredAdvanceMinor(orderRow.acceptedTotalMinor, policy.requiredAdvanceBps);
+          advanceSatisfied = paidMinorVal >= requiredAdvanceMinorVal;
+          if (!advanceSatisfied && requiredAdvanceMinorVal != null) {
+            shortfallMinorVal = requiredAdvanceMinorVal - paidMinorVal;
+          }
+        } catch {
+          advanceSatisfied = false;
+        }
+      }
+    }
+  }
+
+  const [snapshotRow] = await reader
+    .select({
+      id: schema.bomSnapshots.id,
+      ruleSetVersion: schema.bomSnapshots.ruleSetVersion,
+      lineageCode: schema.bomSnapshots.lineageCode,
+    })
+    .from(schema.bomSnapshots)
+    .where(eq(schema.bomSnapshots.doorOrderId, order.id))
+    .limit(1);
+
+  let snapshotResult: MaterialReleaseDeskDetails["snapshot"] = null;
+
+  if (snapshotRow) {
+    const snapLines = await reader
+      .select({
+        id: schema.bomSnapshotLines.id,
+        lineNumber: schema.bomSnapshotLines.lineNumber,
+        inventoryItemId: schema.bomSnapshotLines.inventoryItemId,
+        requiredQty: schema.bomSnapshotLines.requiredQty,
+        unit: schema.bomSnapshotLines.unit,
+      })
+      .from(schema.bomSnapshotLines)
+      .where(eq(schema.bomSnapshotLines.snapshotId, snapshotRow.id))
+      .orderBy(asc(schema.bomSnapshotLines.lineNumber));
+
+    const resLines = await reader
+      .select({
+        bomSnapshotLineId: schema.reservationLines.bomSnapshotLineId,
+        inventoryItemId: schema.reservationLines.inventoryItemId,
+        reservedQty: schema.reservationLines.reservedQty,
+        status: schema.reservationLines.status,
+      })
+      .from(schema.reservationLines)
+      .where(eq(schema.reservationLines.doorOrderId, order.id));
+
+    const itemIds = [...new Set(snapLines.map((l) => l.inventoryItemId))];
+    const itemsMap = new Map<
+      number,
+      { id: number; code: string; name: string; currentQty: number; reservedQty: number }
+    >();
+    if (itemIds.length > 0) {
+      const dbItems = await reader
+        .select({
+          id: schema.inventoryItems.id,
+          code: schema.inventoryItems.code,
+          name: schema.inventoryItems.name,
+          currentQty: schema.inventoryItems.currentQty,
+          reservedQty: schema.inventoryItems.reservedQty,
+        })
+        .from(schema.inventoryItems)
+        .where(inArray(schema.inventoryItems.id, itemIds));
+      for (const item of dbItems) {
+        itemsMap.set(item.id, item);
+      }
+    }
+
+    const resMap = new Map<number, (typeof resLines)[0]>();
+    for (const r of resLines) {
+      resMap.set(r.bomSnapshotLineId, r);
+    }
+
+    const deskLines: MaterialReleaseDeskLine[] = snapLines.map((line) => {
+      const item = itemsMap.get(line.inventoryItemId);
+      const res = resMap.get(line.id);
+      const reservedQty = res?.reservedQty ?? 0;
+      const currentQty = item?.currentQty ?? 0;
+      const itemReservedTotal = item?.reservedQty ?? 0;
+      const availableQty = Math.max(0, currentQty - itemReservedTotal);
+      const shortageQty = Math.max(0, line.requiredQty - reservedQty);
+      const isReserved =
+        reservedQty >= line.requiredQty && (res?.status === "active" || res?.status === "consumed");
+
+      return {
+        snapshotLineId: line.id,
+        lineNumber: line.lineNumber,
+        inventoryItemId: line.inventoryItemId,
+        itemCode: item?.code ?? `INV-${line.inventoryItemId}`,
+        itemName: item?.name ?? `مادة #${line.inventoryItemId}`,
+        unit: line.unit,
+        requiredQty: line.requiredQty,
+        reservedQty,
+        currentQty,
+        availableQty,
+        shortageQty,
+        isReserved,
+      };
+    });
+
+    snapshotResult = {
+      id: snapshotRow.id,
+      ruleSetVersion: snapshotRow.ruleSetVersion,
+      lineageCode: snapshotRow.lineageCode,
+      lines: deskLines,
+    };
+  }
+
+  const isReleased = Boolean(releaseRow || order.materialState === "released");
+  const canRelease =
+    !isReleased &&
+    order.commercialStatus === "approved" &&
+    order.materialState === "fully_reserved" &&
+    advanceSatisfied;
+
+  const canReserve =
+    !isReleased &&
+    order.commercialStatus === "approved" &&
+    (order.materialState === "pending_materials" || order.materialState === "partially_reserved");
+
+  let blockingReason: string | null = null;
+  if (isReleased) {
+    blockingReason = "تم صرف المواد بالفعل للمصنع";
+  } else if (order.commercialStatus !== "approved") {
+    blockingReason = "الطلب غير معتمد تجارياً";
+  } else if (!snapshotResult || snapshotResult.lines.length === 0) {
+    blockingReason = "لا توجد لقطة مواد BOM للطلب";
+  } else if (order.materialState === "not_started") {
+    blockingReason = "لم تبدأ إجراءات المواد بعد";
+  } else if (order.materialState === "pending_materials") {
+    blockingReason = "بانتظار حجز المواد وتخصيصها في المخزون";
+  } else if (order.materialState === "partially_reserved") {
+    blockingReason = "يوجد نقص في بعض مواد المخزون، الحجز جزئي فقط";
+  } else if (!advanceSatisfied) {
+    blockingReason = "الدفعة المقدمة المطلوبة غير مسددة بالكامل بعد";
+  }
+
+  return {
+    order,
+    advance: {
+      policyId: orderRow.reservationAdvancePolicyId,
+      requiredAdvanceBps,
+      requiredAdvanceMinor: requiredAdvanceMinorVal == null ? null : requiredAdvanceMinorVal.toString(),
+      paidMinor: paidMinorVal.toString(),
+      satisfied: advanceSatisfied,
+      shortfallMinor: shortfallMinorVal == null ? null : shortfallMinorVal.toString(),
+    },
+    snapshot: snapshotResult,
+    release: {
+      released: isReleased,
+      materialReleaseId: releaseRow?.id ?? null,
+      materialIssueId,
+      releasedAt: releaseRow ? Number(releaseRow.releasedAt) : null,
+      releasedByName,
+      idempotencyKey: releaseRow?.idempotencyKey ?? null,
+    },
+    canRelease,
+    canReserve,
+    blockingReason,
   };
 }

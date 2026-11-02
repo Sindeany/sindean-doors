@@ -1,8 +1,9 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { db, schema } from "./db.js";
-import { eq, desc } from "drizzle-orm";
-import { router, adminProcedure } from "./trpc.js";
+import { eq, desc, ne } from "drizzle-orm";
+import { router, adminProcedure, requireAnyStaffRole } from "./trpc.js";
+import { ensureOrderDoors, OrderDoorDomainError } from "./order-doors.js";
 
 /**
  * Cancelled legacy orders are already hidden from the admin order list and from
@@ -55,6 +56,131 @@ function refusalError(refusal: WorkOrderLinkRefusal): TRPCError {
   return new TRPCError({ code: failure.code, message: failure.message });
 }
 
+export type TaskJson = {
+  deptId: string;
+  quantity?: number;
+  unit?: string;
+  specs?: string;
+  assignedTo?: string;
+  startDate?: string;
+  dueDate?: string;
+  status: "draft" | "issued" | "in_progress" | "completed" | "on_hold" | "cancelled";
+  completedQty?: number;
+  notes?: string;
+};
+
+export function mapDeptToTeam(deptId: string): string {
+  switch (deptId) {
+    case "laminating":
+      return "laminating";
+    case "cutting":
+      return "cutting";
+    case "auto_line":
+      return "auto_line";
+    case "frame_architrave":
+    case "frame_line":
+      return "frame_architrave";
+    case "packing":
+    case "qc":
+      return "packing";
+    case "door_line":
+      return "laminating";
+    case "accessories":
+      return "auto_line";
+    default:
+      return deptId;
+  }
+}
+
+export function mayPerformTeamAction(staffRoles: readonly string[], targetDeptId: string): boolean {
+  if (staffRoles.includes("admin") || staffRoles.includes("production_manager")) {
+    return true;
+  }
+  if (staffRoles.includes(targetDeptId)) {
+    return true;
+  }
+  const mapped = mapDeptToTeam(targetDeptId);
+  if (staffRoles.includes(mapped)) {
+    return true;
+  }
+  if (
+    targetDeptId === "door_line" &&
+    (staffRoles.includes("laminating") || staffRoles.includes("cutting") || staffRoles.includes("auto_line"))
+  ) {
+    return true;
+  }
+  if (targetDeptId === "accessories" && (staffRoles.includes("auto_line") || staffRoles.includes("frame_architrave"))) {
+    return true;
+  }
+  if (targetDeptId === "qc" && (staffRoles.includes("packing") || staffRoles.includes("production_manager"))) {
+    return true;
+  }
+  return false;
+}
+
+export function evaluatePredecessors(
+  targetDeptId: string,
+  tasks: Array<{ deptId: string; status: string }>
+): { ok: boolean; reason?: string } {
+  const mappedTeam = mapDeptToTeam(targetDeptId);
+
+  const getStatus = (teamId: string) =>
+    tasks.find((t) => t.deptId === teamId || mapDeptToTeam(t.deptId) === teamId)?.status;
+
+  if (mappedTeam === "cutting") {
+    const lamStatus = getStatus("laminating");
+    if (lamStatus && lamStatus !== "completed") {
+      return {
+        ok: false,
+        reason: "لا يمكن بدء أو إتمام مرحلة القص قبل اكتمال مرحلة التلبيس",
+      };
+    }
+  }
+
+  if (mappedTeam === "auto_line") {
+    const cutStatus = getStatus("cutting");
+    if (cutStatus && cutStatus !== "completed") {
+      return {
+        ok: false,
+        reason: "لا يمكن بدء أو إتمام خط السي إن سي قبل اكتمال مرحلة القص",
+      };
+    }
+  }
+
+  if (mappedTeam === "frame_architrave") {
+    return { ok: true };
+  }
+
+  if (mappedTeam === "packing") {
+    const autoStatus = getStatus("auto_line");
+    const frameStatus = getStatus("frame_architrave");
+
+    const autoMissingOrDone = !autoStatus || autoStatus === "completed";
+    const frameMissingOrDone = !frameStatus || frameStatus === "completed";
+
+    if (!autoMissingOrDone && !frameMissingOrDone) {
+      return {
+        ok: false,
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مساري السي إن سي والحلق والبرور",
+      };
+    }
+    if (!autoMissingOrDone) {
+      return {
+        ok: false,
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار السي إن سي (Auto Line)",
+      };
+    }
+    if (!frameMissingOrDone) {
+      return {
+        ok: false,
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار الحلق والبرور",
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 export const DEMO_WORK_ORDER_SEED_DISABLED =
   "بذر أوامر التشغيل متوقف. لا يوجد طلب تجريبي يمكن التحقق منه دون استخدام طلبات العملاء";
 
@@ -100,7 +226,7 @@ export const workOrdersRouter = router({
         progressPercent: z.number().int().min(0).max(100).default(0),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       // Same door_orders row lock as commercial cancel/reject and legacy status updates.
       // The locked read is the only eligibility decision, and the insert shares that transaction.
       const now = Date.now();
@@ -109,7 +235,9 @@ export const workOrdersRouter = router({
           const [order] = await tx
             .select({
               id: schema.doorOrders.id,
+              canonicalNumber: schema.doorOrders.canonicalNumber,
               status: schema.doorOrders.status,
+              totalDoors: schema.doorOrders.totalDoors,
               commercialStatus: schema.doorOrders.commercialStatus,
             })
             .from(schema.doorOrders)
@@ -118,6 +246,18 @@ export const workOrdersRouter = router({
             .limit(1);
           const refusal = workOrderLinkRefusal(order ?? null);
           if (refusal) throw refusalError(refusal);
+          const [existingRelease] = await tx
+            .select({ id: schema.commercialReleases.id })
+            .from(schema.commercialReleases)
+            .where(eq(schema.commercialReleases.doorOrderId, input.orderId))
+            .for("update")
+            .limit(1);
+          if (existingRelease) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "لا يمكن إنشاء أمر تشغيل جديد لطلب صدر له إذن صرف تجاري",
+            });
+          }
           await tx.insert(schema.workOrders).values({
             orderId: input.orderId,
             woNumber: input.woNumber,
@@ -140,9 +280,29 @@ export const workOrdersRouter = router({
             createdAt: now,
             updatedAt: now,
           });
+
+          if (Array.isArray(input.doors) && input.doors.length > 0) {
+            await ensureOrderDoors(tx, input.orderId, input.doors, {
+              actorStaffUserId: (ctx as { staff?: { userId?: number } })?.staff?.userId,
+              canonicalNumber: order?.canonicalNumber || undefined,
+              now,
+              lockedOrder: order
+                ? {
+                    id: order.id,
+                    canonicalNumber: order.canonicalNumber,
+                    commercialStatus: order.commercialStatus,
+                    status: order.status,
+                    totalDoors: input.totalDoors,
+                  }
+                : undefined,
+            });
+          }
         });
       } catch (error) {
         if (error instanceof TRPCError) throw error;
+        if (error instanceof OrderDoorDomainError) {
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
         if (isUnlinkedOrderInsertError(error)) throw refusalError("missing");
         throw error;
       }
@@ -184,6 +344,306 @@ export const workOrdersRouter = router({
     }),
 
   // ── إلغاء أمر التشغيل مع تسجيل السبب والقائم بالإلغاء ووقتها ────
+  // ── طابور أرضية المصنع (الفرق الخمسة) ─────────────────────────
+  floorQueue: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing",
+  ])
+    .input(
+      z
+        .object({
+          teamId: z
+            .enum([
+              "all",
+              "laminating",
+              "cutting",
+              "auto_line",
+              "frame_architrave",
+              "packing",
+            ])
+            .optional()
+            .default("all"),
+          status: z.enum(["all", "issued", "in_progress", "completed"]).optional().default("all"),
+          search: z.string().optional(),
+        })
+        .optional()
+    )
+    .query(async ({ input, ctx }) => {
+      const rows = await db.query.workOrders.findMany({
+        where: ne(schema.workOrders.status, "cancelled"),
+        orderBy: [desc(schema.workOrders.createdAt)],
+      });
+
+      const userRoles = ctx.staff.roles;
+      const requestedTeam = input?.teamId ?? "all";
+      const statusFilter = input?.status ?? "all";
+      const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+
+      const ordersResult = [];
+
+      for (const wo of rows) {
+        if (searchQuery) {
+          const matches =
+            wo.woNumber.toLowerCase().includes(searchQuery) ||
+            wo.poNumber.toLowerCase().includes(searchQuery) ||
+            wo.distributorName.toLowerCase().includes(searchQuery);
+          if (!matches) continue;
+        }
+
+        const tasksRaw = Array.isArray(wo.deptTasks) ? (wo.deptTasks as TaskJson[]) : [];
+        if (tasksRaw.length === 0) continue;
+
+        const allDeptTasks = tasksRaw.map((t) => ({ deptId: t.deptId, status: t.status }));
+        const matchedTasks = [];
+
+        for (const t of tasksRaw) {
+          const mappedTeam = mapDeptToTeam(t.deptId);
+          if (requestedTeam !== "all" && mappedTeam !== requestedTeam && t.deptId !== requestedTeam) {
+            continue;
+          }
+          if (statusFilter !== "all" && t.status !== statusFilter) {
+            continue;
+          }
+
+          const canAct = mayPerformTeamAction(userRoles, t.deptId);
+          matchedTasks.push({
+            deptId: t.deptId,
+            teamId: mappedTeam,
+            status: t.status,
+            quantity: t.quantity ?? wo.totalDoors,
+            completedQty: t.completedQty ?? 0,
+            unit: t.unit ?? "باب",
+            specs: t.specs ?? "",
+            assignedTo: t.assignedTo ?? "",
+            startDate: t.startDate ?? wo.startDate,
+            dueDate: t.dueDate ?? wo.dueDate,
+            notes: t.notes ?? "",
+            canAct,
+          });
+        }
+
+        if (matchedTasks.length > 0) {
+          ordersResult.push({
+            id: wo.id,
+            orderId: wo.orderId,
+            woNumber: wo.woNumber,
+            poNumber: wo.poNumber,
+            distributorName: wo.distributorName,
+            distributorPhone: wo.distributorPhone,
+            priority: wo.priority,
+            status: wo.status,
+            totalDoors: wo.totalDoors,
+            progressPercent: wo.progressPercent,
+            startDate: wo.startDate,
+            dueDate: wo.dueDate,
+            doors: Array.isArray(wo.doors) ? wo.doors : [],
+            allDeptTasks,
+            tasks: matchedTasks,
+            createdAt: Number(wo.createdAt),
+          });
+        }
+      }
+
+      return { orders: ordersResult };
+    }),
+
+  // ── بدء مهمة فريق في أرضية المصنع ───────────────────────────
+  startTask: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing",
+  ])
+    .input(
+      z
+        .object({
+          workOrderId: z.number().int().positive(),
+          deptId: z.string().min(1),
+        })
+        .strict()
+    )
+    .mutation(async ({ input, ctx }) => {
+      if (!mayPerformTeamAction(ctx.staff.roles, input.deptId)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "ليست لديك صلاحية بدء مهام هذا الفريق",
+        });
+      }
+
+      return await db.transaction(async (tx) => {
+        const [wo] = await tx
+          .select()
+          .from(schema.workOrders)
+          .where(eq(schema.workOrders.id, input.workOrderId))
+          .for("update")
+          .limit(1);
+
+        if (!wo) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
+        }
+        if (wo.status === "cancelled") {
+          throw new TRPCError({ code: "CONFLICT", message: "أمر التشغيل ملغى" });
+        }
+
+        const tasks = Array.isArray(wo.deptTasks) ? ([...wo.deptTasks] as TaskJson[]) : [];
+        const taskIndex = tasks.findIndex((t) => t.deptId === input.deptId);
+        if (taskIndex === -1) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "المهمة غير موجودة في أمر التشغيل" });
+        }
+
+        const targetTask = { ...tasks[taskIndex] };
+
+        // التحقق من حالات المهام المسموحة
+        if (targetTask.status === "completed") {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "المهمة مكتملة بالفعل ولا يمكن بدء العمل عليها مجدداً",
+          });
+        }
+        if (targetTask.status === "cancelled") {
+          throw new TRPCError({ code: "CONFLICT", message: "المهمة ملغاة" });
+        }
+
+        // فرض تسلسل الإنتاج الفيزيائي على الخادم
+        const predecessor = evaluatePredecessors(targetTask.deptId, tasks);
+        if (!predecessor.ok) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: predecessor.reason,
+          });
+        }
+
+        targetTask.status = "in_progress";
+        tasks[taskIndex] = targetTask;
+
+        const completedCount = tasks.filter((t) => t.status === "completed").length;
+        const inProgressCount = tasks.filter((t) => t.status === "in_progress").length;
+        const progressPercent = Math.min(
+          100,
+          Math.round(((completedCount + inProgressCount * 0.3) / tasks.length) * 100)
+        );
+
+        const nextWoStatus = wo.status === "issued" || wo.status === "draft" ? "in_progress" : wo.status;
+
+        await tx
+          .update(schema.workOrders)
+          .set({
+            deptTasks: tasks,
+            progressPercent,
+            status: nextWoStatus,
+            updatedAt: Date.now(),
+          })
+          .where(eq(schema.workOrders.id, input.workOrderId));
+
+        return { success: true, status: "in_progress", progressPercent };
+      });
+    }),
+
+  // ── إتمام مهمة فريق في أرضية المصنع ─────────────────────────
+  completeTask: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing",
+  ])
+    .input(
+      z
+        .object({
+          workOrderId: z.number().int().positive(),
+          deptId: z.string().min(1),
+          completedQty: z.number().int().min(0).optional(),
+          notes: z.string().optional(),
+        })
+        .strict()
+    )
+    .mutation(async ({ input, ctx }) => {
+      if (!mayPerformTeamAction(ctx.staff.roles, input.deptId)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "ليست لديك صلاحية إتمام مهام هذا الفريق",
+        });
+      }
+
+      return await db.transaction(async (tx) => {
+        const [wo] = await tx
+          .select()
+          .from(schema.workOrders)
+          .where(eq(schema.workOrders.id, input.workOrderId))
+          .for("update")
+          .limit(1);
+
+        if (!wo) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
+        }
+        if (wo.status === "cancelled") {
+          throw new TRPCError({ code: "CONFLICT", message: "أمر التشغيل ملغى" });
+        }
+
+        const tasks = Array.isArray(wo.deptTasks) ? ([...wo.deptTasks] as TaskJson[]) : [];
+        const taskIndex = tasks.findIndex((t) => t.deptId === input.deptId);
+        if (taskIndex === -1) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "المهمة غير موجودة في أمر التشغيل" });
+        }
+
+        const targetTask = { ...tasks[taskIndex] };
+
+        // التحقق من حالات المهام المسموحة
+        if (targetTask.status === "completed") {
+          throw new TRPCError({ code: "CONFLICT", message: "المهمة مكتملة بالفعل" });
+        }
+        if (targetTask.status === "cancelled") {
+          throw new TRPCError({ code: "CONFLICT", message: "المهمة ملغاة" });
+        }
+
+        // فرض تسلسل الإنتاج الفيزيائي على الخادم
+        const predecessor = evaluatePredecessors(targetTask.deptId, tasks);
+        if (!predecessor.ok) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: predecessor.reason,
+          });
+        }
+
+        targetTask.status = "completed";
+        targetTask.completedQty = input.completedQty ?? targetTask.quantity ?? wo.totalDoors;
+        if (input.notes && input.notes.trim()) {
+          targetTask.notes = targetTask.notes
+            ? `${targetTask.notes} | ${input.notes.trim()}`
+            : input.notes.trim();
+        }
+        tasks[taskIndex] = targetTask;
+
+        const completedCount = tasks.filter((t) => t.status === "completed").length;
+        const allCompleted = completedCount === tasks.length;
+        const progressPercent = allCompleted ? 100 : Math.round((completedCount / tasks.length) * 100);
+        const nextWoStatus = allCompleted ? "completed" : "in_progress";
+
+        await tx
+          .update(schema.workOrders)
+          .set({
+            deptTasks: tasks,
+            progressPercent,
+            status: nextWoStatus,
+            updatedAt: Date.now(),
+          })
+          .where(eq(schema.workOrders.id, input.workOrderId));
+
+        return { success: true, status: "completed", progressPercent, allCompleted };
+      });
+    }),
+
+
   cancel: adminProcedure
     .input(
       z.object({
