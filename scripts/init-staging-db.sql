@@ -1,6 +1,13 @@
 -- ==============================================================================
--- SINDEAN Doors ERP — Staging Database & Users Provisioning Script
--- Run this script once on the MySQL 8 container/server using the root account
+-- SINDEAN Doors ERP — Staging Database & Users Provisioning Script (Manual DBA)
+--
+-- For Docker Compose: Automated provisioning is handled by scripts/init-staging-db.sh.
+-- For Standalone Coolify MySQL: Run this script once as root via MySQL CLI or phpMyAdmin.
+--
+-- SECURITY INSTRUCTIONS:
+-- 1. Replace 'CHANGE_MIGRATOR_PASSWORD' and 'CHANGE_APP_PASSWORD' with strong random passwords.
+-- 2. If a password contains a single quote ('), escape it as (\').
+-- 3. Never commit real passwords to version control.
 -- ==============================================================================
 
 -- 1. Create Staging Database with full UTF-8 Support

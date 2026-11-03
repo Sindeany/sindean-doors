@@ -139,7 +139,7 @@ sequenceDiagram
 | `APP_URL` | `https://<your-staging-domain>` | لا | حماية Origin وCSRF (يُضبط وفق نطاق Coolify الفعلي) |
 | `ALLOWED_ORIGIN` | `https://<your-staging-domain>` | لا | تقييد CORS بالنطاق المصرح (أو تركه فارغاً لنفس النطاق) |
 | `DATABASE_URL` | `mysql://sindian_app:****@db:3306/sindian_doors_staging` | **نعم** | اتصال التطبيق اليومي المحدود (صلاحيات DML فقط) |
-| `MIGRATION_DATABASE_URL` | `mysql://sindian_migrator:****@db:3306/sindian_doors_staging` | **نعم** | اتصال سكريبت الترحيلات (صلاحيات DDL وTriggers) |
+| `MIGRATION_DATABASE_URL` | `mysql://sindian_migrator:****@db:3306/sindian_doors_staging` | **نعم** | اتصال سكريبت الترحيلات (مستبعد من حاوية الويب ومحصور بأمر migration فقط) |
 | `ADMIN_PASSWORD_HASH` | تجزئة Bcrypt (`$2a$12$...`) | **نعم** | كلمة مرور الإدارة المركزية |
 | `RUN_MIGRATIONS` | `false` | لا | منع الترحيل التلقائي عند الإقلاع |
 | `RUN_BOOTSTRAP_SEED` | `false` | لا | منع التهيئة التجريبية التلقائية |

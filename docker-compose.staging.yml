@@ -19,9 +19,8 @@ services:
       - APP_URL=${APP_URL:-http://localhost:3000}
       - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-http://localhost:3000}
       # Runtime user (sindian_app) with restricted DML privileges (SELECT, INSERT, UPDATE, DELETE only)
+      # Notice: MIGRATION_DATABASE_URL is deliberately excluded from daily runtime to protect DDL/Trigger secrets
       - DATABASE_URL=mysql://${APP_DB_USER:-sindian_app}:${APP_DB_PASSWORD:-sindian_app_pass_2026}@db:3306/${DB_NAME:-sindian_doors_staging}
-      # Migration connection string (used by 'node scripts/migrate.mjs' during deployment)
-      - MIGRATION_DATABASE_URL=mysql://${MIGRATION_DB_USER:-sindian_migrator}:${MIGRATION_DB_PASSWORD:-sindian_migrator_pass_2026}@db:3306/${DB_NAME:-sindian_doors_staging}
       # Admin authentication via Bcrypt hash (mandatory for production/staging)
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
       - ADMIN_INTERNAL_KEY=${ADMIN_INTERNAL_KEY:-}
@@ -35,6 +34,22 @@ services:
         condition: service_healthy
     networks:
       - sindian-staging-net
+
+  # One-off migration runner service (executed explicitly during deployment / upgrades)
+  migration:
+    image: sindian-doors:staging
+    restart: "no"
+    command: ["migrate"]
+    environment:
+      - NODE_ENV=production
+      # Migration user with DDL & Trigger DEFINER privileges
+      - MIGRATION_DATABASE_URL=mysql://${MIGRATION_DB_USER:-sindian_migrator}:${MIGRATION_DB_PASSWORD:-sindian_migrator_pass_2026}@db:3306/${DB_NAME:-sindian_doors_staging}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - sindian-staging-net
+    profiles: ["tools"]
 
   db:
     image: mysql:8.0
