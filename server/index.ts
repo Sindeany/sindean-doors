@@ -32,15 +32,20 @@ async function startServer() {
   });
   const server = createServer(app);
 
-  // CORS: restricted in production, open in dev
+  // CORS: strict in production/staging and when NODE_ENV is unset; open only in explicit development
   const allowedOrigin = process.env.ALLOWED_ORIGIN;
+  const isExplicitDev = process.env.NODE_ENV === "development";
   app.use(
     cors({
-      origin:
-        process.env.NODE_ENV === "production" ? allowedOrigin || false : true,
+      origin: allowedOrigin ? allowedOrigin : (isExplicitDev ? true : false),
       credentials: true,
     })
   );
+
+  // Rate Limiting: Active by default across production, staging, dev, and undefined NODE_ENV.
+  // Bypassed ONLY in explicit automated local testing with both NODE_ENV === "test" AND E2E_TEST === "true".
+  const shouldSkipRateLimit = () =>
+    process.env.NODE_ENV === "test" && process.env.E2E_TEST === "true";
 
   // Rate Limiting - General API
   const generalLimiter = rateLimit({
@@ -52,7 +57,7 @@ async function startServer() {
     },
     standardHeaders: true,
     legacyHeaders: false,
-    skip: () => process.env.NODE_ENV !== "production",
+    skip: shouldSkipRateLimit,
   });
 
   // Rate Limiting - Strict for auth endpoints
@@ -65,7 +70,7 @@ async function startServer() {
     },
     standardHeaders: true,
     legacyHeaders: false,
-    skip: () => process.env.NODE_ENV !== "production",
+    skip: shouldSkipRateLimit,
   });
 
   // Rate Limiting - Upload endpoint

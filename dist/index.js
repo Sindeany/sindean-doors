@@ -82,8 +82,8 @@ var env = validate();
 // server/index.ts
 import express from "express";
 import { createServer } from "http";
-import path from "path";
-import fs from "fs";
+import path2 from "path";
+import fs2 from "fs";
 import { fileURLToPath } from "url";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import cors from "cors";
@@ -91,8 +91,8 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 
 // server/routers.ts
-import { TRPCError as TRPCError14 } from "@trpc/server";
-import { z as z27 } from "zod/v4";
+import { TRPCError as TRPCError28 } from "@trpc/server";
+import { z as z37 } from "zod/v4";
 
 // server/db.ts
 import { drizzle } from "drizzle-orm/mysql2";
@@ -103,12 +103,22 @@ var schema_exports = {};
 __export(schema_exports, {
   accounts: () => accounts,
   adminSessions: () => adminSessions,
+  advancePolicies: () => advancePolicies,
+  auditEvents: () => auditEvents,
   bom: () => bom,
   bomHistory: () => bomHistory,
   bomItems: () => bomItems,
+  bomLineages: () => bomLineages,
+  bomRuleSets: () => bomRuleSets,
+  bomRules: () => bomRules,
+  bomSnapshotLines: () => bomSnapshotLines,
+  bomSnapshots: () => bomSnapshots,
+  commercialReleases: () => commercialReleases,
   complaintMessages: () => complaintMessages,
   complaints: () => complaints,
   decisionLog: () => decisionLog,
+  deliveries: () => deliveries,
+  deliveryDoors: () => deliveryDoors,
   distributorOrders: () => distributorOrders,
   distributorPaymentMethodEnum: () => distributorPaymentMethodEnum,
   distributorPaymentStatusEnum: () => distributorPaymentStatusEnum,
@@ -120,6 +130,12 @@ __export(schema_exports, {
   inventoryTransactions: () => inventoryTransactions,
   journalEntries: () => journalEntries,
   journalLines: () => journalLines,
+  materialIssueLines: () => materialIssueLines,
+  materialIssues: () => materialIssues,
+  materialReleases: () => materialReleases,
+  orderDoors: () => orderDoors,
+  orderNumberCounters: () => orderNumberCounters,
+  orderPayments: () => orderPayments,
   packingOrders: () => packingOrders,
   postOrderReviews: () => postOrderReviews,
   productOptions: () => productOptions,
@@ -128,9 +144,14 @@ __export(schema_exports, {
   purchaseInvoices: () => purchaseInvoices,
   purchaseOrders: () => purchaseOrders,
   qcInspections: () => qcInspections,
+  reservationLines: () => reservationLines,
+  reworkTickets: () => reworkTickets,
   rfqComments: () => rfqComments,
   rfqInvitations: () => rfqInvitations,
   rfqs: () => rfqs,
+  staffSessions: () => staffSessions,
+  staffUserRoles: () => staffUserRoles,
+  staffUsers: () => staffUsers,
   summaryRecipients: () => summaryRecipients,
   summarySchedule: () => summarySchedule,
   summarySendHistory: () => summarySendHistory,
@@ -156,8 +177,12 @@ import {
   boolean,
   tinyint,
   timestamp,
-  index
+  index,
+  unique,
+  foreignKey,
+  check
 } from "drizzle-orm/mysql-core";
+import { sql } from "drizzle-orm";
 var doorOrders = mysqlTable("door_orders", {
   id: int("id").autoincrement().primaryKey(),
   customerName: varchar("customer_name", { length: 255 }).notNull(),
@@ -194,9 +219,62 @@ var doorOrders = mysqlTable("door_orders", {
     "paid"
   ]).notNull().default("unpaid"),
   notes: text("notes"),
+  /**
+   * Future server-generated public order number. NULL on every existing row.
+   * Unique only when set; MySQL allows many NULLs.
+   */
+  canonicalNumber: varchar("canonical_number", { length: 32 }).unique(),
+  /**
+   * New commercial machine. NULL means the row is not on that machine.
+   * Legacy `status` is not mapped into this column.
+   */
+  commercialStatus: mysqlEnum("commercial_status", [
+    "draft",
+    "coordinator_review",
+    "admin_review",
+    "approved",
+    "rejected",
+    "cancelled"
+  ]),
+  /** Dormant material-flow state. Existing rows default to not_started. */
+  materialState: mysqlEnum("material_state", [
+    "not_started",
+    "pending_materials",
+    "partially_reserved",
+    "fully_reserved",
+    "released"
+  ]).notNull().default("not_started"),
+  /**
+   * Accepted commercial total in minor units (SAR halalas). Set once by a
+   * sales coordinator. Null until that command. Not derived from total_price.
+   * mode bigint keeps every stored halala exact in JavaScript.
+   */
+  acceptedTotalMinor: bigint("accepted_total_minor", { mode: "bigint" }),
+  /** Approval-time priority clock. Same epoch millis as created_at. */
+  priorityAt: bigint("priority_at", { mode: "number" }),
+  /**
+   * Advance policy frozen when Reservation first commits material.
+   * Null until then. Immutable afterwards. Deleting that policy is restricted.
+   */
+  reservationAdvancePolicyId: int("reservation_advance_policy_id").references(
+    () => advancePolicies.id,
+    { onDelete: "restrict" }
+  ),
+  /**
+   * Published BOM rule set chosen at commercial approval.
+   * Null on drafts and on approvals made before this binding existed.
+   * Snapshot generation uses this row and does not follow a later publication.
+   */
+  approvedBomRuleSetId: int("approved_bom_rule_set_id").references(() => bomRuleSets.id, {
+    onDelete: "restrict"
+  }),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull()
-});
+}, (table) => ({
+  approvedBomRuleSetIdx: index("door_orders_approved_bom_rule_set_idx").on(
+    table.approvedBomRuleSetId
+  )
+}));
 var suppliers = mysqlTable("suppliers", {
   id: int("id").primaryKey().autoincrement(),
   // بيانات الشركة
@@ -601,6 +679,118 @@ var adminSessions = mysqlTable("admin_sessions", {
   expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
   createdAt: bigint("created_at", { mode: "number" }).notNull()
 });
+var staffUsers = mysqlTable("staff_users", {
+  id: int("id").primaryKey().autoincrement(),
+  name: varchar("name", { length: 255 }).notNull(),
+  loginName: varchar("login_name", { length: 100 }).notNull().unique(),
+  passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+});
+var staffUserRoles = mysqlTable(
+  "staff_user_roles",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    userId: int("user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    role: mysqlEnum("role", [
+      "admin",
+      "sales_coordinator",
+      "sales_person",
+      "stock_manager",
+      "production_manager",
+      "laminating",
+      "cutting",
+      "auto_line",
+      "frame_architrave",
+      "packing"
+    ]).notNull()
+  },
+  (table) => ({
+    userIdIdx: index("user_id_idx").on(table.userId),
+    userIdRoleUnique: unique("staff_user_roles_user_id_role_unique").on(
+      table.userId,
+      table.role
+    )
+  })
+);
+var staffSessions = mysqlTable(
+  "staff_sessions",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    userId: int("user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    revokedAt: bigint("revoked_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    userIdIdx: index("user_id_idx").on(table.userId),
+    expiresAtIdx: index("expires_at_idx").on(table.expiresAt)
+  })
+);
+var auditEvents = mysqlTable(
+  "audit_events",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    eventType: varchar("event_type", { length: 100 }).notNull(),
+    entityType: varchar("entity_type", { length: 64 }).notNull(),
+    entityId: int("entity_id").notNull(),
+    canonicalNumber: varchar("canonical_number", { length: 32 }),
+    /** NULL means the event was produced by the system, not a staff session. */
+    actorStaffUserId: int("actor_staff_user_id").references(() => staffUsers.id, {
+      onDelete: "restrict"
+    }),
+    occurredAt: bigint("occurred_at", { mode: "number" }).notNull(),
+    beforeJson: json("before_json"),
+    afterJson: json("after_json")
+  },
+  (table) => ({
+    entityIdx: index("entity_type_entity_id_idx").on(table.entityType, table.entityId),
+    canonicalNumberIdx: index("canonical_number_idx").on(table.canonicalNumber),
+    actorStaffUserIdIdx: index("actor_staff_user_id_idx").on(table.actorStaffUserId),
+    occurredAtIdx: index("occurred_at_idx").on(table.occurredAt)
+  })
+);
+var orderNumberCounters = mysqlTable("order_number_counters", {
+  year: int("year").primaryKey(),
+  lastValue: int("last_value").notNull(),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+});
+var advancePolicies = mysqlTable(
+  "advance_policies",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    requiredAdvanceBps: int("required_advance_bps").notNull(),
+    publishedByStaffUserId: int("published_by_staff_user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    publishedAt: bigint("published_at", { mode: "number" }).notNull(),
+    supersededAt: bigint("superseded_at", { mode: "number" }),
+    /** 1 while this version is current. NULL after it is superseded. Never 0. */
+    isCurrent: tinyint("is_current")
+  },
+  (table) => ({
+    oneCurrentUnique: unique("advance_policies_one_current_uq").on(table.isCurrent),
+    publishedByIdx: index("advance_policies_published_by_idx").on(table.publishedByStaffUserId)
+  })
+);
+var orderPayments = mysqlTable(
+  "order_payments",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull().references(() => doorOrders.id, { onDelete: "restrict" }),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    reference: varchar("reference", { length: 128 }),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }),
+    recordedByStaffUserId: int("recorded_by_staff_user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    receivedAt: bigint("received_at", { mode: "number" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    doorOrderIdx: index("order_payments_door_order_idx").on(table.doorOrderId),
+    recordedByIdx: index("order_payments_recorded_by_idx").on(table.recordedByStaffUserId),
+    idempotencyKeyUq: unique("order_payments_idempotency_key_uq").on(table.idempotencyKey)
+  })
+);
 var inventoryItems = mysqlTable("inventory_items", {
   id: int("id").primaryKey().autoincrement(),
   code: varchar("code", { length: 100 }).notNull().unique(),
@@ -619,6 +809,8 @@ var inventoryItems = mysqlTable("inventory_items", {
   ]).notNull(),
   unit: varchar("unit", { length: 50 }).notNull(),
   currentQty: int("current_qty").notNull().default(0),
+  /** Cached sum of active reservation_lines. Not consumption. */
+  reservedQty: int("reserved_qty").notNull().default(0),
   minQty: int("min_qty").notNull().default(0),
   maxQty: int("max_qty").notNull().default(0),
   reorderQty: int("reorder_qty").notNull().default(0),
@@ -634,26 +826,36 @@ var inventoryItems = mysqlTable("inventory_items", {
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull()
 });
-var inventoryTransactions = mysqlTable("inventory_transactions", {
-  id: int("id").primaryKey().autoincrement(),
-  itemId: int("item_id").notNull(),
-  type: mysqlEnum("type", [
-    "receive",
-    "consume",
-    "adjust",
-    "return",
-    "transfer"
-  ]).notNull(),
-  quantity: int("quantity").notNull(),
-  balanceBefore: int("balance_before").notNull(),
-  balanceAfter: int("balance_after").notNull(),
-  reference: varchar("reference", { length: 255 }).notNull().default(""),
-  note: text("note"),
-  performedBy: varchar("performed_by", { length: 255 }).notNull().default(""),
-  date: varchar("date", { length: 10 }).notNull(),
-  // YYYY-MM-DD
-  createdAt: bigint("created_at", { mode: "number" }).notNull()
-});
+var inventoryTransactions = mysqlTable(
+  "inventory_transactions",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    itemId: int("item_id").notNull(),
+    type: mysqlEnum("type", [
+      "receive",
+      "consume",
+      "adjust",
+      "return",
+      "transfer"
+    ]).notNull(),
+    quantity: int("quantity").notNull(),
+    balanceBefore: int("balance_before").notNull(),
+    balanceAfter: int("balance_after").notNull(),
+    reference: varchar("reference", { length: 255 }).notNull().default(""),
+    note: text("note"),
+    performedBy: varchar("performed_by", { length: 255 }).notNull().default(""),
+    /** Authenticated staff actor. NULL for historical rows created before attribution. */
+    staffUserId: int("staff_user_id").references(() => staffUsers.id, {
+      onDelete: "restrict"
+    }),
+    date: varchar("date", { length: 10 }).notNull(),
+    // YYYY-MM-DD
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    staffUserIdIdx: index("staff_user_id_idx").on(table.staffUserId)
+  })
+);
 var distributors = mysqlTable("distributors", {
   id: int("id").primaryKey().autoincrement(),
   name: varchar("name", { length: 255 }).notNull(),
@@ -794,7 +996,7 @@ var packingOrders = mysqlTable("packing_orders", {
 });
 var workOrders = mysqlTable("work_orders", {
   id: int("id").primaryKey().autoincrement(),
-  orderId: int("order_id").notNull().references(() => doorOrders.id, { onDelete: "cascade" }),
+  orderId: int("order_id").notNull().references(() => doorOrders.id, { onDelete: "restrict" }),
   woNumber: varchar("wo_number", { length: 50 }).notNull().unique(),
   poNumber: varchar("po_number", { length: 50 }).notNull(),
   distributorName: varchar("distributor_name", { length: 255 }).notNull(),
@@ -1093,18 +1295,488 @@ var bomHistory = mysqlTable("bom_history", {
   changeReason: text("change_reason"),
   changedAt: bigint("changed_at", { mode: "number" }).notNull()
 });
+var bomLineages = mysqlTable(
+  "bom_lineages",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    lineageCode: varchar("lineage_code", { length: 64 }).notNull(),
+    scopeKind: mysqlEnum("scope_kind", ["factory", "product"]).notNull(),
+    /** Null only for factory scope. Product scope stores the exact product id. */
+    productId: varchar("product_id", { length: 100 }),
+    /**
+     * Non-null ownership key. Factory scope is "factory".
+     * Product scope is "product:" plus product_id. Unique, so one lineage owns a scope.
+     */
+    scopeKey: varchar("scope_key", { length: 128 }).notNull(),
+    createdByStaffUserId: int("created_by_staff_user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    lineageCodeUnique: unique("bom_lineages_code_uq").on(table.lineageCode),
+    scopeKeyUnique: unique("bom_lineages_scope_key_uq").on(table.scopeKey)
+  })
+);
+var bomRuleSets = mysqlTable(
+  "bom_rule_sets",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    lineageId: int("lineage_id").notNull().references(() => bomLineages.id, { onDelete: "restrict" }),
+    name: varchar("name", { length: 255 }).notNull(),
+    version: int("version").notNull(),
+    status: mysqlEnum("rule_set_status", ["draft", "published"]).notNull().default("draft"),
+    createdByStaffUserId: int("created_by_staff_user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    publishedByStaffUserId: int("published_by_staff_user_id").references(() => staffUsers.id, {
+      onDelete: "restrict"
+    }),
+    publishedAt: bigint("published_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    lineageVersionUnique: unique("bom_rule_sets_lineage_version_uq").on(
+      table.lineageId,
+      table.version
+    ),
+    lineageStatusIdx: index("bom_rule_sets_lineage_status_idx").on(
+      table.lineageId,
+      table.status
+    )
+  })
+);
+var bomRules = mysqlTable(
+  "bom_rules",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    ruleSetId: int("rule_set_id").notNull().references(() => bomRuleSets.id, { onDelete: "restrict" }),
+    inventoryItemId: int("inventory_item_id").notNull().references(() => inventoryItems.id, { onDelete: "restrict" }),
+    sortOrder: int("sort_order").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    kind: mysqlEnum("rule_kind", [
+      "fixed_per_order",
+      "fixed_per_door",
+      "linear_dimension",
+      "area_dimensions",
+      "when_selection"
+    ]).notNull(),
+    /** Positive integer coefficient. Waste is applied separately. */
+    quantity: int("quantity").notNull(),
+    dimensionKey: varchar("dimension_key", { length: 64 }),
+    secondaryDimensionKey: varchar("secondary_dimension_key", { length: 64 }),
+    selectionKey: varchar("selection_key", { length: 64 }),
+    selectionValue: varchar("selection_value", { length: 255 }),
+    appliesPer: mysqlEnum("bom_rule_applies_per", ["order", "door"]),
+    wasteNumerator: int("waste_numerator").notNull().default(0),
+    wasteDenominator: int("waste_denominator").notNull().default(1),
+    /** Counting unit copied from inventory_items.unit when the rule was saved. */
+    expectedUnit: varchar("expected_unit", { length: 50 }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    ruleSetSortUnique: unique("bom_rules_set_sort_uq").on(table.ruleSetId, table.sortOrder),
+    inventoryItemIdx: index("bom_rules_inventory_item_idx").on(table.inventoryItemId)
+  })
+);
+var bomSnapshots = mysqlTable(
+  "bom_snapshots",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull().references(() => doorOrders.id, { onDelete: "restrict" }),
+    canonicalNumber: varchar("canonical_number", { length: 32 }).notNull(),
+    ruleSetId: int("rule_set_id").notNull().references(() => bomRuleSets.id, { onDelete: "restrict" }),
+    lineageCode: varchar("lineage_code", { length: 64 }).notNull(),
+    ruleSetVersion: int("rule_set_version").notNull(),
+    createdByStaffUserId: int("created_by_staff_user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    doorOrderUnique: unique("bom_snapshots_door_order_uq").on(table.doorOrderId),
+    canonicalNumberIdx: index("bom_snapshots_canonical_number_idx").on(table.canonicalNumber),
+    ruleSetIdx: index("bom_snapshots_rule_set_idx").on(table.ruleSetId)
+  })
+);
+var bomSnapshotLines = mysqlTable(
+  "bom_snapshot_lines",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    snapshotId: int("snapshot_id").notNull().references(() => bomSnapshots.id, { onDelete: "restrict" }),
+    lineNumber: int("line_number").notNull(),
+    ruleId: int("rule_id").notNull().references(() => bomRules.id, { onDelete: "restrict" }),
+    inventoryItemId: int("inventory_item_id").notNull().references(() => inventoryItems.id, { onDelete: "restrict" }),
+    requiredQty: int("required_qty").notNull(),
+    /** Counting unit copied from inventory_items.unit at snapshot time. */
+    unit: varchar("unit", { length: 50 }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    snapshotLineUnique: unique("bom_snapshot_lines_snapshot_line_uq").on(
+      table.snapshotId,
+      table.lineNumber
+    ),
+    inventoryItemIdx: index("bom_snapshot_lines_inventory_item_idx").on(table.inventoryItemId)
+  })
+);
+var reservationLines = mysqlTable(
+  "reservation_lines",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull().references(() => doorOrders.id, { onDelete: "restrict" }),
+    bomSnapshotLineId: int("bom_snapshot_line_id").notNull().references(() => bomSnapshotLines.id, { onDelete: "restrict" }),
+    inventoryItemId: int("inventory_item_id").notNull().references(() => inventoryItems.id, { onDelete: "restrict" }),
+    reservedQty: int("reserved_qty").notNull(),
+    status: mysqlEnum("reservation_line_status", ["active", "cancelled", "consumed"]).notNull().default("active"),
+    createdByStaffUserId: int("created_by_staff_user_id").notNull().references(() => staffUsers.id, { onDelete: "restrict" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    snapshotLineUnique: unique("reservation_lines_snapshot_line_uq").on(table.bomSnapshotLineId),
+    itemStatusIdx: index("reservation_lines_item_status_idx").on(table.inventoryItemId, table.status),
+    orderIdx: index("reservation_lines_order_idx").on(table.doorOrderId)
+  })
+);
+var materialReleases = mysqlTable(
+  "material_releases",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull(),
+    bomSnapshotId: int("bom_snapshot_id").notNull(),
+    advancePolicyId: int("advance_policy_id").notNull(),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
+    releasedByStaffUserId: int("released_by_staff_user_id").notNull(),
+    releasedAt: bigint("released_at", { mode: "number" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    doorOrderUnique: unique("material_releases_door_order_uq").on(table.doorOrderId),
+    idempotencyUnique: unique("material_releases_idempotency_uq").on(table.idempotencyKey),
+    doorOrderFk: foreignKey({
+      name: "mr_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id]
+    }).onDelete("restrict"),
+    snapshotFk: foreignKey({
+      name: "mr_snapshot_fk",
+      columns: [table.bomSnapshotId],
+      foreignColumns: [bomSnapshots.id]
+    }).onDelete("restrict"),
+    policyFk: foreignKey({
+      name: "mr_advance_policy_fk",
+      columns: [table.advancePolicyId],
+      foreignColumns: [advancePolicies.id]
+    }).onDelete("restrict"),
+    releasedByFk: foreignKey({
+      name: "mr_released_by_fk",
+      columns: [table.releasedByStaffUserId],
+      foreignColumns: [staffUsers.id]
+    }).onDelete("restrict")
+  })
+);
+var materialIssues = mysqlTable(
+  "material_issues",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    materialReleaseId: int("material_release_id").notNull(),
+    issuedByStaffUserId: int("issued_by_staff_user_id").notNull(),
+    issuedAt: bigint("issued_at", { mode: "number" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    releaseUnique: unique("material_issues_release_uq").on(table.materialReleaseId),
+    releaseFk: foreignKey({
+      name: "mi_release_fk",
+      columns: [table.materialReleaseId],
+      foreignColumns: [materialReleases.id]
+    }).onDelete("restrict"),
+    issuedByFk: foreignKey({
+      name: "mi_issued_by_fk",
+      columns: [table.issuedByStaffUserId],
+      foreignColumns: [staffUsers.id]
+    }).onDelete("restrict")
+  })
+);
+var materialIssueLines = mysqlTable(
+  "material_issue_lines",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    materialIssueId: int("material_issue_id").notNull(),
+    reservationLineId: int("reservation_line_id").notNull(),
+    bomSnapshotLineId: int("bom_snapshot_line_id").notNull(),
+    inventoryItemId: int("inventory_item_id").notNull(),
+    issuedQty: int("issued_qty").notNull(),
+    unit: varchar("unit", { length: 50 }).notNull(),
+    inventoryTransactionId: int("inventory_transaction_id").notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    reservationUnique: unique("material_issue_lines_reservation_uq").on(table.reservationLineId),
+    transactionUnique: unique("material_issue_lines_transaction_uq").on(table.inventoryTransactionId),
+    issueIdx: index("material_issue_lines_issue_idx").on(table.materialIssueId),
+    issueFk: foreignKey({
+      name: "mil_issue_fk",
+      columns: [table.materialIssueId],
+      foreignColumns: [materialIssues.id]
+    }).onDelete("restrict"),
+    reservationFk: foreignKey({
+      name: "mil_reservation_fk",
+      columns: [table.reservationLineId],
+      foreignColumns: [reservationLines.id]
+    }).onDelete("restrict"),
+    snapshotLineFk: foreignKey({
+      name: "mil_snapshot_line_fk",
+      columns: [table.bomSnapshotLineId],
+      foreignColumns: [bomSnapshotLines.id]
+    }).onDelete("restrict"),
+    itemFk: foreignKey({
+      name: "mil_item_fk",
+      columns: [table.inventoryItemId],
+      foreignColumns: [inventoryItems.id]
+    }).onDelete("restrict"),
+    transactionFk: foreignKey({
+      name: "mil_transaction_fk",
+      columns: [table.inventoryTransactionId],
+      foreignColumns: [inventoryTransactions.id]
+    }).onDelete("restrict")
+  })
+);
+var commercialReleases = mysqlTable(
+  "commercial_releases",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull(),
+    releasedByStaffUserId: int("released_by_staff_user_id").notNull(),
+    releasedAt: bigint("released_at", { mode: "number" }).notNull(),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
+    notes: text("notes"),
+    acceptedTotalMinor: bigint("accepted_total_minor", { mode: "bigint" }).notNull(),
+    paidTotalMinor: bigint("paid_total_minor", { mode: "bigint" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    doorOrderUnique: unique("commercial_releases_door_order_uq").on(table.doorOrderId),
+    idempotencyUnique: unique("commercial_releases_idempotency_uq").on(table.idempotencyKey),
+    doorOrderFk: foreignKey({
+      name: "cr_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id]
+    }).onDelete("restrict"),
+    releasedByFk: foreignKey({
+      name: "cr_released_by_fk",
+      columns: [table.releasedByStaffUserId],
+      foreignColumns: [staffUsers.id]
+    }).onDelete("restrict"),
+    paidCk: check(
+      "commercial_releases_paid_ck",
+      sql`${table.acceptedTotalMinor} > 0 AND ${table.paidTotalMinor} >= ${table.acceptedTotalMinor}`
+    )
+  })
+);
+var orderDoors = mysqlTable(
+  "order_doors",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    orderId: int("order_id").notNull(),
+    doorNumber: int("door_number").notNull(),
+    doorCode: varchar("door_code", { length: 64 }).notNull(),
+    model: varchar("model", { length: 100 }).notNull(),
+    width: int("width").notNull(),
+    height: int("height").notNull(),
+    direction: mysqlEnum("direction", ["right", "left", "universal", "none"]).notNull().default("none"),
+    doorColor: varchar("door_color", { length: 100 }),
+    frameColor: varchar("frame_color", { length: 100 }),
+    frameType: varchar("frame_type", { length: 100 }),
+    edgeType: varchar("edge_type", { length: 50 }),
+    lockType: varchar("lock_type", { length: 100 }),
+    hingeType: varchar("hinge_type", { length: 100 }),
+    location: varchar("location", { length: 255 }),
+    specialReqs: text("special_reqs"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    orderDoorNumberUq: unique("order_doors_order_door_number_uq").on(table.orderId, table.doorNumber),
+    doorCodeUq: unique("order_doors_door_code_uq").on(table.doorCode),
+    orderIdIdx: index("order_doors_order_id_idx").on(table.orderId),
+    orderFk: foreignKey({
+      name: "od_order_fk",
+      columns: [table.orderId],
+      foreignColumns: [doorOrders.id]
+    }).onDelete("restrict")
+  })
+);
+var deliveries = mysqlTable(
+  "deliveries",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    doorOrderId: int("door_order_id").notNull(),
+    commercialReleaseId: int("commercial_release_id").notNull(),
+    deliveryNumber: varchar("delivery_number", { length: 64 }).notNull(),
+    deliveryType: mysqlEnum("delivery_type", ["partial", "final"]).notNull().default("partial"),
+    status: mysqlEnum("status", ["completed", "cancelled"]).notNull().default("completed"),
+    deliveredDoorsCount: int("delivered_doors_count").notNull(),
+    recipientName: varchar("recipient_name", { length: 255 }).notNull(),
+    recipientPhone: varchar("recipient_phone", { length: 50 }).notNull(),
+    recipientType: varchar("recipient_type", { length: 50 }).notNull().default("customer"),
+    proofOfDeliveryType: varchar("proof_of_delivery_type", { length: 50 }).notNull().default("signature"),
+    proofOfDeliveryRef: varchar("proof_of_delivery_ref", { length: 255 }),
+    deliveredByStaffUserId: int("delivered_by_staff_user_id").notNull(),
+    deliveredAt: bigint("delivered_at", { mode: "number" }).notNull(),
+    notes: text("notes"),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    deliveryNumberUq: unique("deliveries_delivery_number_uq").on(table.deliveryNumber),
+    idempotencyUq: unique("deliveries_idempotency_uq").on(table.idempotencyKey),
+    doorOrderIdIdx: index("deliveries_door_order_id_idx").on(table.doorOrderId),
+    commercialReleaseIdIdx: index("deliveries_commercial_release_id_idx").on(table.commercialReleaseId),
+    doorOrderFk: foreignKey({
+      name: "del_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id]
+    }).onDelete("restrict"),
+    commercialReleaseFk: foreignKey({
+      name: "del_commercial_release_fk",
+      columns: [table.commercialReleaseId],
+      foreignColumns: [commercialReleases.id]
+    }).onDelete("restrict"),
+    deliveredByFk: foreignKey({
+      name: "del_delivered_by_fk",
+      columns: [table.deliveredByStaffUserId],
+      foreignColumns: [staffUsers.id]
+    }).onDelete("restrict")
+  })
+);
+var deliveryDoors = mysqlTable(
+  "delivery_doors",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    deliveryId: int("delivery_id").notNull(),
+    doorOrderId: int("door_order_id").notNull(),
+    orderDoorId: int("order_door_id").notNull(),
+    doorNumber: int("door_number").notNull(),
+    doorCode: varchar("door_code", { length: 64 }).notNull(),
+    deliveredAt: bigint("delivered_at", { mode: "number" }).notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    orderDoorIdUq: unique("delivery_doors_order_door_id_uq").on(table.orderDoorId),
+    deliveryIdIdx: index("delivery_doors_delivery_id_idx").on(table.deliveryId),
+    doorOrderIdIdx: index("delivery_doors_door_order_id_idx").on(table.doorOrderId),
+    deliveryFk: foreignKey({
+      name: "dd_delivery_fk",
+      columns: [table.deliveryId],
+      foreignColumns: [deliveries.id]
+    }).onDelete("restrict"),
+    doorOrderFk: foreignKey({
+      name: "dd_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id]
+    }).onDelete("restrict"),
+    orderDoorFk: foreignKey({
+      name: "dd_order_door_fk",
+      columns: [table.orderDoorId],
+      foreignColumns: [orderDoors.id]
+    }).onDelete("restrict")
+  })
+);
+var reworkTickets = mysqlTable(
+  "rework_tickets",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    ticketNumber: varchar("ticket_number", { length: 64 }).notNull(),
+    orderId: int("order_id").notNull(),
+    workOrderId: int("work_order_id").notNull(),
+    qcInspectionId: int("qc_inspection_id").notNull(),
+    orderDoorId: int("order_door_id"),
+    responsibleTeam: mysqlEnum("responsible_team", [
+      "laminating",
+      "cutting",
+      "auto_line",
+      "frame_architrave",
+      "packing"
+    ]).notNull(),
+    defectType: varchar("defect_type", { length: 100 }).notNull(),
+    defectDescription: text("defect_description").notNull(),
+    status: mysqlEnum("status", [
+      "assigned",
+      "in_progress",
+      "completed",
+      "verified",
+      "cancelled"
+    ]).notNull().default("assigned"),
+    assignedByStaffUserId: int("assigned_by_staff_user_id").notNull(),
+    assignedAt: bigint("assigned_at", { mode: "number" }).notNull(),
+    startedAt: bigint("started_at", { mode: "number" }),
+    completedAt: bigint("completed_at", { mode: "number" }),
+    resolutionNotes: text("resolution_notes"),
+    verifiedAt: bigint("verified_at", { mode: "number" }),
+    verifiedByStaffUserId: int("verified_by_staff_user_id"),
+    verificationQcInspectionId: int("verification_qc_inspection_id"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull()
+  },
+  (table) => ({
+    ticketNumberUq: unique("rework_tickets_ticket_number_uq").on(table.ticketNumber),
+    orderIdIdx: index("rework_tickets_order_id_idx").on(table.orderId),
+    workOrderIdIdx: index("rework_tickets_work_order_id_idx").on(table.workOrderId),
+    qcInspectionIdIdx: index("rework_tickets_qc_inspection_id_idx").on(table.qcInspectionId),
+    orderDoorIdIdx: index("rework_tickets_order_door_id_idx").on(table.orderDoorId),
+    responsibleTeamIdx: index("rework_tickets_responsible_team_idx").on(table.responsibleTeam),
+    statusIdx: index("rework_tickets_status_idx").on(table.status),
+    orderFk: foreignKey({
+      name: "rwk_order_fk",
+      columns: [table.orderId],
+      foreignColumns: [doorOrders.id]
+    }).onDelete("restrict"),
+    workOrderFk: foreignKey({
+      name: "rwk_work_order_fk",
+      columns: [table.workOrderId],
+      foreignColumns: [workOrders.id]
+    }).onDelete("restrict"),
+    qcInspectionFk: foreignKey({
+      name: "rwk_qc_inspection_fk",
+      columns: [table.qcInspectionId],
+      foreignColumns: [qcInspections.id]
+    }).onDelete("restrict"),
+    orderDoorFk: foreignKey({
+      name: "rwk_order_door_fk",
+      columns: [table.orderDoorId],
+      foreignColumns: [orderDoors.id]
+    }).onDelete("restrict"),
+    assignedByFk: foreignKey({
+      name: "rwk_assigned_by_fk",
+      columns: [table.assignedByStaffUserId],
+      foreignColumns: [staffUsers.id]
+    }).onDelete("restrict"),
+    verifiedByFk: foreignKey({
+      name: "rwk_verified_by_fk",
+      columns: [table.verifiedByStaffUserId],
+      foreignColumns: [staffUsers.id]
+    }).onDelete("restrict"),
+    verificationQcFk: foreignKey({
+      name: "rwk_verification_qc_fk",
+      columns: [table.verificationQcInspectionId],
+      foreignColumns: [qcInspections.id]
+    }).onDelete("restrict")
+  })
+);
 
 // server/db.ts
 var useSsl = process.env.DB_SSL === "true";
 var pool = mysql.createPool({
   uri: process.env.DATABASE_URL,
   charset: "utf8mb4",
+  // Safe BIGINT values stay JS numbers, so COUNT(*) arithmetic keeps working.
+  // Values above Number.MAX_SAFE_INTEGER stay decimal strings.
+  // Money columns use Drizzle mode "bigint" and map both forms with BigInt.
+  supportBigNumbers: true,
   ...useSsl ? { ssl: { rejectUnauthorized: true } } : {}
 });
 var db = drizzle(pool, { schema: schema_exports, mode: "default" });
 
 // server/routers.ts
-import { eq as eq27, desc as desc23, like as like4, ne as ne2, and as and15, gt as gt6 } from "drizzle-orm";
+import { eq as eq42, desc as desc29, like as like4, ne as ne5, isNotNull as isNotNull3 } from "drizzle-orm";
 
 // server/trpc.ts
 import { initTRPC, TRPCError } from "@trpc/server";
@@ -1138,11 +1810,210 @@ async function deleteAdminSession(token) {
   await db.delete(schema_exports.adminSessions).where(eq(schema_exports.adminSessions.token, token));
 }
 
+// server/staff-sessions.ts
+import { createHash, randomBytes } from "crypto";
+import bcrypt from "bcryptjs";
+import { and, eq as eq2, isNull } from "drizzle-orm";
+import { drizzle as drizzle2 } from "drizzle-orm/mysql2";
+var STAFF_BOOTSTRAP_LOCK = "sindean_staff_bootstrap";
+var STAFF_BOOTSTRAP_LOCK_TIMEOUT_SECONDS = 10;
+var BCRYPT_COST = 12;
+var STAFF_SESSION_TTL_MS = 8 * 60 * 60 * 1e3;
+var DUMMY_PASSWORD_HASH = "$2b$12$47G4CsjZI..pqS7V61Swme0WsbsMMNuk0NozFGC1KHgb1h1hvanDW";
+var STAFF_ROLES = [
+  "admin",
+  "sales_coordinator",
+  "sales_person",
+  "stock_manager",
+  "production_manager",
+  "laminating",
+  "cutting",
+  "auto_line",
+  "frame_architrave",
+  "packing"
+];
+var InvalidLoginNameError = class extends Error {
+  constructor() {
+    super("Invalid staff login name");
+    this.name = "InvalidLoginNameError";
+  }
+};
+var StaffBootstrapClosedError = class extends Error {
+  constructor() {
+    super("Staff bootstrap is closed");
+    this.name = "StaffBootstrapClosedError";
+  }
+};
+var StaffBootstrapLockError = class extends Error {
+  constructor() {
+    super("Staff bootstrap lock was not acquired");
+    this.name = "StaffBootstrapLockError";
+  }
+};
+function isStaffRole(value) {
+  return STAFF_ROLES.includes(value);
+}
+function normalizeLoginName(value) {
+  return value.normalize("NFKC").trim().toLowerCase();
+}
+function requireLoginName(value) {
+  const loginName = normalizeLoginName(value);
+  if (loginName.length < 1 || loginName.length > 100) {
+    throw new InvalidLoginNameError();
+  }
+  return loginName;
+}
+function hashStaffSessionToken(rawToken) {
+  return createHash("sha256").update(rawToken).digest("hex");
+}
+function generateStaffSessionToken() {
+  return randomBytes(32).toString("base64url");
+}
+function staffSessionTokenFromRequest(req) {
+  const token = req.cookies?.staffSession;
+  return typeof token === "string" && token.length > 0 ? token : void 0;
+}
+function insertIdOf(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) ? insertId : 0;
+}
+async function listStaffRoles(userId) {
+  const rows = await db.select().from(schema_exports.staffUserRoles).where(eq2(schema_exports.staffUserRoles.userId, userId));
+  const found = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (isStaffRole(row.role)) found.add(row.role);
+  }
+  return STAFF_ROLES.filter((role) => found.has(role));
+}
+async function createFirstStaffAdmin(input) {
+  const loginName = requireLoginName(input.loginName);
+  const name = input.name.trim();
+  const conn = await pool.getConnection();
+  let locked = false;
+  try {
+    const [rows] = await conn.query(
+      "SELECT GET_LOCK(?, ?) AS locked",
+      [STAFF_BOOTSTRAP_LOCK, STAFF_BOOTSTRAP_LOCK_TIMEOUT_SECONDS]
+    );
+    locked = Number(rows[0]?.locked) === 1;
+    if (!locked) throw new StaffBootstrapLockError();
+    const txDb = drizzle2(conn, { schema: schema_exports, mode: "default" });
+    return await txDb.transaction(async (tx) => {
+      const existing = await tx.select().from(schema_exports.staffUsers).limit(1);
+      if (existing.length > 0) throw new StaffBootstrapClosedError();
+      const passwordHash = await bcrypt.hash(input.password, BCRYPT_COST);
+      const now = Date.now();
+      const inserted = await tx.insert(schema_exports.staffUsers).values({
+        name,
+        loginName,
+        passwordHash,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now
+      });
+      const userId = insertIdOf(inserted);
+      if (userId <= 0) throw new Error("staff user id was not created");
+      await tx.insert(schema_exports.staffUserRoles).values({
+        userId,
+        role: "admin"
+      });
+      return { userId, name, loginName, roles: ["admin"] };
+    });
+  } finally {
+    if (!locked) {
+      conn.release();
+    } else {
+      try {
+        const [rows] = await conn.query(
+          "SELECT RELEASE_LOCK(?) AS released",
+          [STAFF_BOOTSTRAP_LOCK]
+        );
+        const released = rows[0]?.released;
+        if (released === 1) conn.release();
+        else conn.destroy();
+      } catch {
+        conn.destroy();
+      }
+    }
+  }
+}
+async function authenticateStaffPassword(loginNameInput, password) {
+  let loginName;
+  try {
+    loginName = requireLoginName(loginNameInput);
+  } catch (error) {
+    if (error instanceof InvalidLoginNameError) return null;
+    throw error;
+  }
+  const [user] = await db.select().from(schema_exports.staffUsers).where(eq2(schema_exports.staffUsers.loginName, loginName)).limit(1);
+  const passwordOk = await bcrypt.compare(
+    password,
+    user?.passwordHash ?? DUMMY_PASSWORD_HASH
+  );
+  if (!user || !passwordOk || user.isActive !== true) return null;
+  const roles = await listStaffRoles(user.id);
+  return { userId: user.id, name: user.name, loginName: user.loginName, roles };
+}
+async function createStaffSession(userId) {
+  const rawToken = generateStaffSessionToken();
+  const tokenHash = hashStaffSessionToken(rawToken);
+  const now = Date.now();
+  const expiresAt = now + STAFF_SESSION_TTL_MS;
+  const inserted = await db.insert(schema_exports.staffSessions).values({
+    userId,
+    tokenHash,
+    expiresAt,
+    revokedAt: null,
+    createdAt: now
+  });
+  const sessionId = insertIdOf(inserted);
+  if (sessionId <= 0) throw new Error("staff session id was not created");
+  return { rawToken, sessionId, expiresAt };
+}
+async function validateStaffSession(rawToken) {
+  if (!rawToken) return null;
+  const tokenHash = hashStaffSessionToken(rawToken);
+  const [session] = await db.select().from(schema_exports.staffSessions).where(eq2(schema_exports.staffSessions.tokenHash, tokenHash)).limit(1);
+  if (!session) return null;
+  const now = Date.now();
+  if (session.revokedAt != null) return null;
+  if (session.expiresAt <= now) {
+    await db.delete(schema_exports.staffSessions).where(eq2(schema_exports.staffSessions.id, session.id)).catch(() => void 0);
+    return null;
+  }
+  const [user] = await db.select().from(schema_exports.staffUsers).where(eq2(schema_exports.staffUsers.id, session.userId)).limit(1);
+  if (!user || user.isActive !== true) return null;
+  const roles = await listStaffRoles(user.id);
+  return {
+    userId: user.id,
+    sessionId: session.id,
+    name: user.name,
+    loginName: user.loginName,
+    roles,
+    expiresAt: session.expiresAt
+  };
+}
+async function revokeStaffSession(rawToken) {
+  if (!rawToken) return;
+  const tokenHash = hashStaffSessionToken(rawToken);
+  await db.update(schema_exports.staffSessions).set({ revokedAt: Date.now() }).where(
+    and(
+      eq2(schema_exports.staffSessions.tokenHash, tokenHash),
+      isNull(schema_exports.staffSessions.revokedAt)
+    )
+  );
+}
+
 // server/trpc.ts
-import { eq as eq2, and, gt } from "drizzle-orm";
+import { eq as eq3, and as and2, gt } from "drizzle-orm";
 var t = initTRPC.context().create({ transformer: superjson });
 var router = t.router;
 var publicProcedure = t.procedure;
+var originCheckedProcedure = t.procedure.use(async ({ ctx, next }) => {
+  validateRequestOrigin(ctx.req);
+  return next({ ctx });
+});
 function validateRequestOrigin(req) {
   if (!req) return;
   const origin = req.headers["origin"];
@@ -1174,7 +2045,33 @@ function validateRequestOrigin(req) {
     }
   }
 }
-var adminProcedure = t.procedure.use(async ({ ctx, next }) => {
+var staffProcedure = originCheckedProcedure.use(async ({ ctx, next }) => {
+  const staff = await validateStaffSession(ctx.staffToken);
+  if (!staff) {
+    throw new TRPCError({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
+  }
+  return next({ ctx: { ...ctx, staff } });
+});
+function requireAnyStaffRole(roles) {
+  if (roles.length === 0) {
+    throw new Error("requireAnyStaffRole needs at least one role");
+  }
+  const allowed = new Set(roles);
+  return staffProcedure.use(async ({ ctx, next }) => {
+    const staff = ctx.staff;
+    if (!staff) {
+      throw new TRPCError({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
+    }
+    if (!staff.roles.some((role) => allowed.has(role))) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "\u0644\u064A\u0633\u062A \u0644\u062F\u064A\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0647\u0630\u0627 \u0627\u0644\u0625\u062C\u0631\u0627\u0621" });
+    }
+    return next({ ctx: { ...ctx, staff } });
+  });
+}
+function requireStaffRole(role) {
+  return requireAnyStaffRole([role]);
+}
+var requireAdminSession = t.middleware(async ({ ctx, next }) => {
   if (!ctx.adminToken || !await validateAdminSession(ctx.adminToken)) {
     throw new TRPCError({
       code: "UNAUTHORIZED",
@@ -1183,6 +2080,8 @@ var adminProcedure = t.procedure.use(async ({ ctx, next }) => {
   }
   return next({ ctx });
 });
+var adminProcedure = t.procedure.use(requireAdminSession);
+var adminOriginProcedure = originCheckedProcedure.use(requireAdminSession);
 var userProcedure = t.procedure.use(async ({ ctx, next }) => {
   validateRequestOrigin(ctx.req);
   const token = ctx.userToken;
@@ -1190,8 +2089,8 @@ var userProcedure = t.procedure.use(async ({ ctx, next }) => {
     throw new TRPCError({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
   const now = Date.now();
   const session = await db.query.userSessions.findFirst({
-    where: and(
-      eq2(schema_exports.userSessions.token, token),
+    where: and2(
+      eq3(schema_exports.userSessions.token, token),
       gt(schema_exports.userSessions.expiresAt, now)
     )
   });
@@ -1201,7 +2100,7 @@ var userProcedure = t.procedure.use(async ({ ctx, next }) => {
       message: "\u0627\u0646\u062A\u0647\u062A \u0627\u0644\u062C\u0644\u0633\u0629\u060C \u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B"
     });
   const user = await db.query.users.findFirst({
-    where: eq2(schema_exports.users.id, session.userId)
+    where: eq3(schema_exports.users.id, session.userId)
   });
   if (!user) throw new TRPCError({ code: "UNAUTHORIZED" });
   return next({ ctx: { ...ctx, user } });
@@ -1213,8 +2112,8 @@ var supplierProcedure = t.procedure.use(async ({ ctx, next }) => {
     throw new TRPCError({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
   const now = Date.now();
   const session = await db.query.supplierSessions.findFirst({
-    where: and(
-      eq2(schema_exports.supplierSessions.token, token),
+    where: and2(
+      eq3(schema_exports.supplierSessions.token, token),
       gt(schema_exports.supplierSessions.expiresAt, now)
     )
   });
@@ -1224,7 +2123,7 @@ var supplierProcedure = t.procedure.use(async ({ ctx, next }) => {
       message: "\u0627\u0646\u062A\u0647\u062A \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u062C\u0644\u0633\u0629"
     });
   const supplier = await db.query.suppliers.findFirst({
-    where: eq2(schema_exports.suppliers.id, session.supplierId)
+    where: eq3(schema_exports.suppliers.id, session.supplierId)
   });
   if (!supplier) throw new TRPCError({ code: "UNAUTHORIZED" });
   return next({ ctx: { ...ctx, supplier } });
@@ -1236,8 +2135,8 @@ var distributorProcedure = t.procedure.use(async ({ ctx, next }) => {
     throw new TRPCError({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
   const now = Date.now();
   const session = await db.query.distributorSessions.findFirst({
-    where: and(
-      eq2(schema_exports.distributorSessions.token, token),
+    where: and2(
+      eq3(schema_exports.distributorSessions.token, token),
       gt(schema_exports.distributorSessions.expiresAt, now)
     )
   });
@@ -1247,18 +2146,2915 @@ var distributorProcedure = t.procedure.use(async ({ ctx, next }) => {
       message: "\u0627\u0646\u062A\u0647\u062A \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u062C\u0644\u0633\u0629"
     });
   const distributor = await db.query.distributors.findFirst({
-    where: eq2(schema_exports.distributors.id, session.distributorId)
+    where: eq3(schema_exports.distributors.id, session.distributorId)
   });
   if (!distributor) throw new TRPCError({ code: "UNAUTHORIZED" });
   return next({ ctx: { ...ctx, distributor } });
 });
 
+// server/bom-rules.ts
+import { and as and3, asc, desc, eq as eq4 } from "drizzle-orm";
+
+// shared/factory-config.ts
+var MAX_ORDER_DIMENSION = 1e9;
+var SAFE_CONFIG_KEY = /^(?!__)[A-Za-z][A-Za-z0-9_]{0,63}$/;
+var RESERVED_CONFIG_KEYS = /* @__PURE__ */ new Set(["prototype", "constructor"]);
+function isSafeConfigKey(key) {
+  return SAFE_CONFIG_KEY.test(key) && !RESERVED_CONFIG_KEYS.has(key);
+}
+function isStoredPhysicalDimension(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= MAX_ORDER_DIMENSION;
+}
+function keyMessage(field) {
+  return `\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u062A\u0643\u0648\u064A\u0646 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D: ${field}. \u0627\u0633\u062A\u062E\u062F\u0645 \u0645\u0639\u0631\u0641 \u0627\u0644\u0643\u062A\u0627\u0644\u0648\u062C \u0643\u0645\u0627 \u0647\u0648: \u062D\u0631\u0641 \u0625\u0646\u062C\u0644\u064A\u0632\u064A \u062B\u0645 \u0623\u062D\u0631\u0641 \u0623\u0648 \u0623\u0631\u0642\u0627\u0645 \u0623\u0648 _ \u0641\u0642\u0637\u060C \u0628\u062F\u0648\u0646 \u0645\u0633\u0627\u0641\u0627\u062A \u0623\u0648 \u0631\u0645\u0648\u0632\u060C \u0648\u0628\u062F\u0648\u0646 __proto__ \u0623\u0648 prototype \u0623\u0648 constructor.`;
+}
+function dimensionMessage(field) {
+  return `\u0627\u0644\u0628\u0639\u062F ${field} \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B \u0645\u0646\u062A\u0647\u064A\u0627\u064B \u062D\u062A\u0649 ${MAX_ORDER_DIMENSION} \u0628\u0644\u0627 \u062A\u0642\u0631\u064A\u0628 \u0623\u0648 \u0642\u0635.`;
+}
+function factoryConfigIssues(input) {
+  const issues = [];
+  for (const [key, value] of Object.entries(input.selections)) {
+    if (!isSafeConfigKey(key)) {
+      issues.push({ field: `selections.${key}`, message: keyMessage(`selections.${key}`) });
+    }
+    if (typeof value !== "string") {
+      issues.push({
+        field: `selections.${key}`,
+        message: `\u0642\u064A\u0645\u0629 \u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631 selections.${key} \u064A\u062C\u0628 \u0623\u0646 \u062A\u0628\u0642\u0649 \u0646\u0635\u0627\u064B \u0643\u0645\u0627 \u0623\u064F\u062F\u062E\u0644\u062A.`
+      });
+    }
+  }
+  for (const [groupId, group] of Object.entries(input.subSelections)) {
+    if (!isSafeConfigKey(groupId)) {
+      issues.push({
+        field: `subSelections.${groupId}`,
+        message: keyMessage(`subSelections.${groupId}`)
+      });
+    }
+    if (!group || typeof group !== "object" || Array.isArray(group)) continue;
+    for (const subId of Object.keys(group)) {
+      if (!isSafeConfigKey(subId)) {
+        issues.push({
+          field: `subSelections.${groupId}.${subId}`,
+          message: keyMessage(`subSelections.${groupId}.${subId}`)
+        });
+      }
+    }
+  }
+  if (input.dimensions != null) {
+    for (const [key, value] of Object.entries(input.dimensions)) {
+      if (!isSafeConfigKey(key)) {
+        issues.push({ field: `dimensions.${key}`, message: keyMessage(`dimensions.${key}`) });
+      }
+      if (!isStoredPhysicalDimension(value)) {
+        issues.push({ field: `dimensions.${key}`, message: dimensionMessage(`dimensions.${key}`) });
+      }
+    }
+  }
+  return issues;
+}
+
+// server/bom-rules.ts
+var MAX_BOM_QUANTITY = 1e9;
+var BOM_RULE_SET_PUBLISHED_EVENT = "bom.rule_set.published";
+var BOM_SNAPSHOT_CREATED_EVENT = "order.bom_snapshot.created";
+var FACTORY_SCOPE_KEY = "factory";
+function bomLineageScope(productId2) {
+  if (!productId2) {
+    return { scopeKind: "factory", productId: null, scopeKey: FACTORY_SCOPE_KEY };
+  }
+  return { scopeKind: "product", productId: productId2, scopeKey: `product:${productId2}` };
+}
+function isDuplicateKeyError(error) {
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    const errno = typeof record.errno === "number" ? record.errno : null;
+    const code = typeof record.code === "string" ? record.code : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (errno === 1062 || code === "ER_DUP_ENTRY" || message.includes("Duplicate entry")) return true;
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return false;
+}
+function databaseMessage(error) {
+  const parts = [];
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    if (typeof record.message === "string") parts.push(record.message);
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return parts.join("\n");
+}
+function isDeadlockError(error) {
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    const errno = typeof record.errno === "number" ? record.errno : null;
+    const code = typeof record.code === "string" ? record.code : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (errno === 1213 || code === "ER_LOCK_DEADLOCK" || message.includes("Deadlock found")) {
+      return true;
+    }
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return false;
+}
+function conflictFromDatabaseError(error) {
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    const errno = typeof record.errno === "number" ? record.errno : null;
+    const code = typeof record.code === "string" ? record.code : "";
+    const sqlState = typeof record.sqlState === "string" ? record.sqlState : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (errno === 1062 || code === "ER_DUP_ENTRY" || message.includes("Duplicate entry")) {
+      return new BomDomainError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0646\u0637\u0627\u0642 \u0623\u0648 \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F");
+    }
+    if (errno === 1205 || errno === 1213 || errno === 1451 || errno === 1452 || errno === 1644 || errno === 3819 || sqlState === "45000" || code === "ER_LOCK_WAIT_TIMEOUT" || code === "ER_LOCK_DEADLOCK" || code === "ER_SIGNAL_EXCEPTION" || code === "ER_NO_REFERENCED_ROW_2" || code === "ER_ROW_IS_REFERENCED_2" || code === "ER_CHECK_CONSTRAINT_VIOLATED" || message.includes("Deadlock found") || message.includes("Lock wait timeout")) {
+      return new BomDomainError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062A\u062D\u062F\u064A\u062B \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F");
+    }
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return null;
+}
+var BomDomainError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "BomDomainError";
+    this.code = code;
+  }
+};
+function insertIdOf2(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) && insertId > 0 ? insertId : 0;
+}
+function requireActor(actorStaffUserId) {
+  if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
+    throw new BomDomainError("CONFLICT", "\u0647\u0648\u064A\u0629 \u0627\u0644\u0645\u0648\u0638\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+}
+function requirePositiveQuantity(value, message) {
+  if (typeof value !== "number" || !Number.isInteger(value) || !Number.isSafeInteger(value)) {
+    throw new BomDomainError("CONFLICT", message);
+  }
+  if (value <= 0 || value > MAX_BOM_QUANTITY) {
+    throw new BomDomainError("CONFLICT", message);
+  }
+  return value;
+}
+function multiplyExact(left, right) {
+  if (!Number.isSafeInteger(left) || !Number.isSafeInteger(right)) {
+    throw new BomDomainError("CONFLICT", "\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u062E\u0627\u0631\u062C \u0627\u0644\u062D\u062F \u0627\u0644\u0622\u0645\u0646");
+  }
+  const product = left * right;
+  if (!Number.isSafeInteger(product) || product > MAX_BOM_QUANTITY) {
+    throw new BomDomainError("CONFLICT", "\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u062E\u0627\u0631\u062C \u0627\u0644\u062D\u062F \u0627\u0644\u0622\u0645\u0646");
+  }
+  return product;
+}
+function assertConfigKey(key, label) {
+  if (!key || !isSafeConfigKey(key)) {
+    throw new BomDomainError("CONFLICT", label);
+  }
+  return key;
+}
+function assertDraftRule(rule) {
+  requirePositiveQuantity(rule.quantity, "\u0645\u0639\u0627\u0645\u0644 \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B");
+  if (!Number.isInteger(rule.wasteNumerator) || rule.wasteNumerator < 0 || rule.wasteNumerator > MAX_BOM_QUANTITY || !Number.isInteger(rule.wasteDenominator) || rule.wasteDenominator <= 0 || rule.wasteDenominator > 1e6) {
+    throw new BomDomainError("CONFLICT", "\u0647\u062F\u0631 \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  if (!Number.isInteger(rule.inventoryItemId) || rule.inventoryItemId <= 0) {
+    throw new BomDomainError("CONFLICT", "\u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062E\u0627\u0645 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  }
+  if (rule.kind === "fixed_per_order" || rule.kind === "fixed_per_door") {
+    return;
+  }
+  if (rule.kind === "linear_dimension") {
+    assertConfigKey(rule.dimensionKey, "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0628\u0639\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+    return;
+  }
+  if (rule.kind === "area_dimensions") {
+    assertConfigKey(rule.dimensionKey, "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0628\u0639\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+    assertConfigKey(rule.secondaryDimensionKey, "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0628\u0639\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+    return;
+  }
+  if (rule.kind === "when_selection") {
+    assertConfigKey(rule.selectionKey, "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+    if (!rule.selectionValue || rule.selectionValue.length > 255) {
+      throw new BomDomainError("CONFLICT", "\u0642\u064A\u0645\u0629 \u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    }
+    if (rule.appliesPer !== "order" && rule.appliesPer !== "door") {
+      throw new BomDomainError("CONFLICT", "\u0646\u0637\u0627\u0642 \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+    }
+    return;
+  }
+  throw new BomDomainError("CONFLICT", "\u0646\u0648\u0639 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645");
+}
+function applyWaste(base, numerator, denominator) {
+  const safeBase = requirePositiveQuantity(base, "\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B");
+  if (numerator === 0) return safeBase;
+  const scaled = multiplyExact(safeBase, numerator);
+  if (scaled % denominator !== 0) {
+    throw new BomDomainError("CONFLICT", "\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B");
+  }
+  const total = safeBase + scaled / denominator;
+  return requirePositiveQuantity(total, "\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B");
+}
+function readSelections(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0643\u0648\u064A\u0646 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const selections = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!isSafeConfigKey(key) || typeof entry !== "string") {
+      throw new BomDomainError("CONFLICT", "\u062A\u0643\u0648\u064A\u0646 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+    }
+    selections[key] = entry;
+  }
+  return selections;
+}
+function readDimensions(value) {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0643\u0648\u064A\u0646 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  return value;
+}
+function readOrderConfiguration(order) {
+  if (typeof order.productId !== "string" || order.productId.trim() === "") {
+    throw new BomDomainError("CONFLICT", "\u062A\u0643\u0648\u064A\u0646 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  if (order.totalDoors == null || !Number.isInteger(order.totalDoors) || order.totalDoors <= 0 || order.totalDoors > MAX_BOM_QUANTITY) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0643\u0648\u064A\u0646 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  return {
+    productId: order.productId,
+    totalDoors: order.totalDoors,
+    selections: readSelections(order.selections),
+    dimensions: readDimensions(order.dimensions)
+  };
+}
+function readCountingDimension(dimensions, key) {
+  const safeKey = assertConfigKey(key, "\u062A\u0643\u0648\u064A\u0646 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  if (!Object.prototype.hasOwnProperty.call(dimensions, safeKey)) {
+    throw new BomDomainError("CONFLICT", `\u0627\u0644\u0628\u0639\u062F \u0627\u0644\u0645\u0637\u0644\u0648\u0628 ${safeKey} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0627\u0644\u0637\u0644\u0628`);
+  }
+  const value = dimensions[safeKey];
+  if (typeof value === "number" && Number.isFinite(value) && !Number.isInteger(value)) {
+    throw new BomDomainError(
+      "CONFLICT",
+      `\u0627\u0644\u0628\u0639\u062F ${safeKey} \u0642\u064A\u0645\u062A\u0647 ${value} \u0648\u0644\u064A\u0633 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B. \u0644\u0627 \u064A\u062A\u0645 \u0627\u0644\u062A\u0642\u0631\u064A\u0628 \u0623\u0648 \u0627\u0644\u062A\u062D\u0648\u064A\u0644`
+    );
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new BomDomainError("CONFLICT", `\u0627\u0644\u0628\u0639\u062F ${safeKey} \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0644\u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u0648\u0627\u062F`);
+  }
+  return requirePositiveQuantity(value, `\u0627\u0644\u0628\u0639\u062F ${safeKey} \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B \u0636\u0645\u0646 \u062D\u062F \u0627\u0644\u0643\u0645\u064A\u0629`);
+}
+function baseQuantity(rule, config) {
+  if (rule.kind === "fixed_per_order") return rule.quantity;
+  if (rule.kind === "fixed_per_door") return multiplyExact(rule.quantity, config.totalDoors);
+  if (rule.kind === "linear_dimension") {
+    const dimension = readCountingDimension(config.dimensions, rule.dimensionKey ?? "");
+    return multiplyExact(dimension, rule.quantity);
+  }
+  if (rule.kind === "area_dimensions") {
+    const width = readCountingDimension(config.dimensions, rule.dimensionKey ?? "");
+    const height = readCountingDimension(config.dimensions, rule.secondaryDimensionKey ?? "");
+    return multiplyExact(multiplyExact(width, height), rule.quantity);
+  }
+  if (rule.kind === "when_selection") {
+    const key = rule.selectionKey ?? "";
+    if (!Object.prototype.hasOwnProperty.call(config.selections, key)) return null;
+    if (config.selections[key] !== rule.selectionValue) return null;
+    if (rule.appliesPer === "door") return multiplyExact(rule.quantity, config.totalDoors);
+    return rule.quantity;
+  }
+  throw new BomDomainError("CONFLICT", "\u0646\u0648\u0639 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645");
+}
+function explainRuleFailure(rule, error) {
+  if (!(error instanceof BomDomainError)) throw error;
+  const subject = rule.kind === "linear_dimension" ? `\u0627\u0644\u0628\u0639\u062F ${rule.dimensionKey}` : rule.kind === "area_dimensions" ? `\u0627\u0644\u0628\u0639\u062F\u064A\u0646 ${rule.dimensionKey} \u0648 ${rule.secondaryDimensionKey}` : rule.kind === "when_selection" ? `\u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631 ${rule.selectionKey}` : "\u0627\u0644\u0643\u0645\u064A\u0629";
+  throw new BomDomainError(
+    "CONFLICT",
+    `\u0627\u0644\u0642\u0627\u0639\u062F\u0629 ${rule.id} \u0645\u0646 \u0646\u0648\u0639 ${rule.kind} \u0639\u0644\u0649 ${subject} \u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0642\u064A\u064A\u0645\u0647\u0627: ${error.message}`
+  );
+}
+function evaluateBomRules(rules, config, unitsByItemId) {
+  const ordered = [...rules].sort((left, right) => left.sortOrder - right.sortOrder);
+  const lines = [];
+  for (const rule of ordered) {
+    assertDraftRule(rule);
+    if (!rule.enabled) continue;
+    let base;
+    try {
+      base = baseQuantity(rule, config);
+    } catch (error) {
+      throw explainRuleFailure(rule, error);
+    }
+    if (base == null) continue;
+    let requiredQty;
+    try {
+      requiredQty = applyWaste(base, rule.wasteNumerator, rule.wasteDenominator);
+    } catch (error) {
+      throw explainRuleFailure(rule, error);
+    }
+    const currentUnit = unitsByItemId.get(rule.inventoryItemId);
+    if (currentUnit == null) {
+      throw new BomDomainError("CONFLICT", "\u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062E\u0627\u0645 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+    }
+    if (currentUnit.trim() === "" || rule.expectedUnit.trim() === "") {
+      throw new BomDomainError("CONFLICT", "\u0648\u062D\u062F\u0629 \u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u0627\u062F\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    }
+    if (currentUnit !== rule.expectedUnit) {
+      throw new BomDomainError("CONFLICT", "\u0648\u062D\u062F\u0629 \u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u0627\u062F\u0629 \u062A\u063A\u064A\u0631\u062A \u0648\u062A\u062D\u062A\u0627\u062C \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u062C\u062F\u064A\u062F\u0629");
+    }
+    lines.push({
+      ruleId: rule.id,
+      inventoryItemId: rule.inventoryItemId,
+      requiredQty,
+      unit: rule.expectedUnit
+    });
+  }
+  if (lines.length === 0) {
+    throw new BomDomainError("CONFLICT", "\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0644\u0645 \u062A\u0646\u062A\u062C \u0623\u064A \u0645\u062A\u0637\u0644\u0628\u0627\u062A");
+  }
+  return lines;
+}
+async function lockRuleSet(tx, ruleSetId) {
+  const [row] = await tx.select({
+    id: bomRuleSets.id,
+    lineageId: bomRuleSets.lineageId,
+    name: bomRuleSets.name,
+    version: bomRuleSets.version,
+    status: bomRuleSets.status
+  }).from(bomRuleSets).where(eq4(bomRuleSets.id, ruleSetId)).for("update").limit(1);
+  if (!row) throw new BomDomainError("NOT_FOUND", "\u0645\u062C\u0645\u0648\u0639\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  return row;
+}
+async function lockLineage(tx, lineageId) {
+  const [row] = await tx.select({
+    id: bomLineages.id,
+    lineageCode: bomLineages.lineageCode,
+    scopeKind: bomLineages.scopeKind,
+    productId: bomLineages.productId,
+    scopeKey: bomLineages.scopeKey
+  }).from(bomLineages).where(eq4(bomLineages.id, lineageId)).for("update").limit(1);
+  if (!row) throw new BomDomainError("NOT_FOUND", "\u0633\u0644\u0627\u0644\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  return row;
+}
+function assertDraft(status) {
+  if (status !== "draft") {
+    throw new BomDomainError("CONFLICT", "\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u062B\u0627\u0628\u062A\u0629 \u0648\u0644\u0627 \u062A\u064F\u0639\u062F\u064E\u0651\u0644");
+  }
+}
+async function loadItemUnits(tx, itemIds, locking = true) {
+  const units = /* @__PURE__ */ new Map();
+  for (const itemId of [...new Set(itemIds)].sort((left, right) => left - right)) {
+    const query = tx.select({ id: inventoryItems.id, unit: inventoryItems.unit }).from(inventoryItems).where(eq4(inventoryItems.id, itemId));
+    const [row] = locking ? await query.for("update").limit(1) : await query.limit(1);
+    if (!row || row.unit.trim() === "") {
+      throw new BomDomainError("CONFLICT", "\u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062E\u0627\u0645 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+    }
+    units.set(row.id, row.unit);
+  }
+  return units;
+}
+async function throwIfDuplicate(error, message) {
+  const conflict2 = conflictFromDatabaseError(error);
+  if (conflict2) throw new BomDomainError("CONFLICT", message);
+  throw error;
+}
+async function loadRules(tx, ruleSetId, locking = true) {
+  const query = tx.select({
+    id: bomRules.id,
+    inventoryItemId: bomRules.inventoryItemId,
+    sortOrder: bomRules.sortOrder,
+    enabled: bomRules.enabled,
+    kind: bomRules.kind,
+    quantity: bomRules.quantity,
+    dimensionKey: bomRules.dimensionKey,
+    secondaryDimensionKey: bomRules.secondaryDimensionKey,
+    selectionKey: bomRules.selectionKey,
+    selectionValue: bomRules.selectionValue,
+    appliesPer: bomRules.appliesPer,
+    wasteNumerator: bomRules.wasteNumerator,
+    wasteDenominator: bomRules.wasteDenominator,
+    expectedUnit: bomRules.expectedUnit
+  }).from(bomRules).where(eq4(bomRules.ruleSetId, ruleSetId)).orderBy(asc(bomRules.sortOrder));
+  const rows = locking ? await query.for("update") : await query;
+  return rows.map((row) => ({
+    id: row.id,
+    inventoryItemId: row.inventoryItemId,
+    sortOrder: row.sortOrder,
+    enabled: row.enabled,
+    kind: row.kind,
+    quantity: row.quantity,
+    dimensionKey: row.dimensionKey,
+    secondaryDimensionKey: row.secondaryDimensionKey,
+    selectionKey: row.selectionKey,
+    selectionValue: row.selectionValue,
+    appliesPer: row.appliesPer,
+    wasteNumerator: row.wasteNumerator,
+    wasteDenominator: row.wasteDenominator,
+    expectedUnit: row.expectedUnit
+  }));
+}
+async function createDraftBomRuleSet(tx, input, actorStaffUserId, now = Date.now()) {
+  requireActor(actorStaffUserId);
+  const lineageCode2 = input.lineageCode.trim();
+  const name = input.name.trim();
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(lineageCode2) || name.length === 0 || name.length > 255) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0639\u0631\u064A\u0641 \u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const productId2 = input.productId?.trim() || null;
+  if (productId2 && productId2.length > 100) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0639\u0631\u064A\u0641 \u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const scope = bomLineageScope(productId2);
+  let lineageId = 0;
+  try {
+    const lineageInsert = await tx.insert(bomLineages).values({
+      lineageCode: lineageCode2,
+      scopeKind: scope.scopeKind,
+      productId: scope.productId,
+      scopeKey: scope.scopeKey,
+      createdByStaffUserId: actorStaffUserId,
+      createdAt: now
+    });
+    lineageId = insertIdOf2(lineageInsert);
+  } catch (error) {
+    await rejectDuplicateLineage(tx, error, lineageCode2, scope.scopeKey);
+  }
+  if (lineageId <= 0) throw new BomDomainError("CONFLICT", "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0633\u0644\u0627\u0644\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F");
+  let ruleSetId = 0;
+  try {
+    const inserted = await tx.insert(bomRuleSets).values({
+      lineageId,
+      name,
+      version: 1,
+      status: "draft",
+      createdByStaffUserId: actorStaffUserId,
+      publishedByStaffUserId: null,
+      publishedAt: null,
+      createdAt: now,
+      updatedAt: now
+    });
+    ruleSetId = insertIdOf2(inserted);
+  } catch (error) {
+    await throwIfDuplicate(error, "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0646\u0637\u0627\u0642 \u0623\u0648 \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F");
+  }
+  if (ruleSetId <= 0) throw new BomDomainError("CONFLICT", "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F");
+  return { ruleSetId, version: 1, lineageId, scopeKey: scope.scopeKey };
+}
+var LINEAGE_CODE_CONFLICT = "\u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0645\u0648\u062C\u0648\u062F\u0629 \u0648\u062A\u062D\u062A\u0627\u062C \u0646\u0633\u062E\u0629 \u062C\u062F\u064A\u062F\u0629";
+var LINEAGE_SCOPE_CONFLICT = "\u0646\u0637\u0627\u0642 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0645\u0645\u0644\u0648\u0643 \u0644\u0633\u0644\u0627\u0644\u0629 \u0623\u062E\u0631\u0649";
+async function rejectDuplicateLineage(tx, error, lineageCode2, scopeKey) {
+  if (!isDuplicateKeyError(error)) throw error;
+  const message = databaseMessage(error);
+  if (message.includes("bom_lineages_code_uq")) {
+    await tx.select({ id: bomLineages.id }).from(bomLineages).where(eq4(bomLineages.lineageCode, lineageCode2)).for("update").limit(1);
+    throw new BomDomainError("CONFLICT", LINEAGE_CODE_CONFLICT);
+  }
+  if (message.includes("bom_lineages_scope_key_uq")) {
+    await tx.select({ id: bomLineages.id }).from(bomLineages).where(eq4(bomLineages.scopeKey, scopeKey)).for("update").limit(1);
+    throw new BomDomainError("CONFLICT", LINEAGE_SCOPE_CONFLICT);
+  }
+  throw new BomDomainError("CONFLICT", LINEAGE_SCOPE_CONFLICT);
+}
+async function readRuleSetIdentity(tx, ruleSetId) {
+  const [row] = await tx.select({
+    id: bomRuleSets.id,
+    lineageId: bomRuleSets.lineageId
+  }).from(bomRuleSets).where(eq4(bomRuleSets.id, ruleSetId)).limit(1);
+  if (!row) throw new BomDomainError("NOT_FOUND", "\u0645\u062C\u0645\u0648\u0639\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  return row;
+}
+async function lockRuleSetInLineage(tx, ruleSetId) {
+  const identity = await readRuleSetIdentity(tx, ruleSetId);
+  const lineage = await lockLineage(tx, identity.lineageId);
+  const row = await lockRuleSet(tx, ruleSetId);
+  if (row.lineageId !== lineage.id) {
+    throw new BomDomainError("CONFLICT", "\u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0644\u0627 \u062A\u062A\u0628\u0639 \u0633\u0644\u0627\u0644\u062A\u0647\u0627");
+  }
+  return { row, lineage };
+}
+async function lockRuleSetsForLineage(tx, lineageId) {
+  const rows = await tx.select({
+    id: bomRuleSets.id,
+    lineageId: bomRuleSets.lineageId,
+    name: bomRuleSets.name,
+    version: bomRuleSets.version,
+    status: bomRuleSets.status
+  }).from(bomRuleSets).where(eq4(bomRuleSets.lineageId, lineageId)).orderBy(asc(bomRuleSets.id)).for("update");
+  return [...rows].sort((left, right) => left.id - right.id);
+}
+var BOUND_RULE_SCOPE_MISMATCH = "\u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629 \u0644\u0627 \u062A\u0637\u0627\u0628\u0642 \u0645\u0646\u062A\u062C \u0627\u0644\u0637\u0644\u0628";
+function assertBoundLineageScope(lineage, productId2) {
+  if (lineage.scopeKey === FACTORY_SCOPE_KEY) {
+    if (lineage.scopeKind === "factory" && lineage.productId == null) return;
+    throw new BomDomainError("CONFLICT", BOUND_RULE_SCOPE_MISMATCH);
+  }
+  const expected = bomLineageScope(productId2);
+  if (lineage.scopeKey === expected.scopeKey && lineage.scopeKind === "product" && lineage.productId === productId2) {
+    return;
+  }
+  throw new BomDomainError("CONFLICT", BOUND_RULE_SCOPE_MISMATCH);
+}
+async function updateDraftBomRuleSet(tx, ruleSetId, input, actorStaffUserId, now = Date.now()) {
+  requireActor(actorStaffUserId);
+  const { row } = await lockRuleSetInLineage(tx, ruleSetId);
+  assertDraft(row.status);
+  const name = input.name.trim();
+  if (name.length === 0 || name.length > 255) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0639\u0631\u064A\u0641 \u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  await tx.update(bomRuleSets).set({ name, updatedAt: now }).where(eq4(bomRuleSets.id, row.id));
+  return { ruleSetId: row.id };
+}
+async function setDraftBomRules(tx, ruleSetId, rules, actorStaffUserId, now = Date.now()) {
+  requireActor(actorStaffUserId);
+  const { row } = await lockRuleSetInLineage(tx, ruleSetId);
+  assertDraft(row.status);
+  if (rules.length === 0 || rules.length > 200) {
+    throw new BomDomainError("CONFLICT", "\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+  rules.forEach(assertDraftRule);
+  const units = await loadItemUnits(
+    tx,
+    rules.map((rule) => rule.inventoryItemId)
+  );
+  await tx.delete(bomRules).where(eq4(bomRules.ruleSetId, row.id));
+  for (let index2 = 0; index2 < rules.length; index2 += 1) {
+    const rule = rules[index2];
+    const expectedUnit = units.get(rule.inventoryItemId);
+    if (!expectedUnit) {
+      throw new BomDomainError("CONFLICT", "\u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062E\u0627\u0645 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+    }
+    await tx.insert(bomRules).values({
+      ruleSetId: row.id,
+      inventoryItemId: rule.inventoryItemId,
+      sortOrder: index2 + 1,
+      enabled: rule.enabled,
+      kind: rule.kind,
+      quantity: rule.quantity,
+      dimensionKey: rule.dimensionKey,
+      secondaryDimensionKey: rule.secondaryDimensionKey,
+      selectionKey: rule.selectionKey,
+      selectionValue: rule.selectionValue,
+      appliesPer: rule.appliesPer,
+      wasteNumerator: rule.wasteNumerator,
+      wasteDenominator: rule.wasteDenominator,
+      expectedUnit,
+      createdAt: now
+    });
+  }
+  await tx.update(bomRuleSets).set({ updatedAt: now }).where(eq4(bomRuleSets.id, row.id));
+  return { ruleCount: rules.length };
+}
+async function publishBomRuleSet(tx, ruleSetId, actorStaffUserId, now = Date.now()) {
+  requireActor(actorStaffUserId);
+  const { row, lineage } = await lockRuleSetInLineage(tx, ruleSetId);
+  assertDraft(row.status);
+  const rules = await loadRules(tx, row.id);
+  if (!rules.some((rule) => rule.enabled)) {
+    throw new BomDomainError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0646\u0634\u0631 \u0645\u062C\u0645\u0648\u0639\u0629 \u0642\u0648\u0627\u0639\u062F \u0641\u0627\u0631\u063A\u0629");
+  }
+  rules.forEach(assertDraftRule);
+  const units = await loadItemUnits(
+    tx,
+    rules.map((rule) => rule.inventoryItemId)
+  );
+  for (const rule of rules) {
+    if (units.get(rule.inventoryItemId) !== rule.expectedUnit) {
+      throw new BomDomainError("CONFLICT", "\u0648\u062D\u062F\u0629 \u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u0627\u062F\u0629 \u062A\u063A\u064A\u0631\u062A \u0648\u062A\u062D\u062A\u0627\u062C \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u062C\u062F\u064A\u062F\u0629");
+    }
+  }
+  await tx.update(bomRuleSets).set({
+    status: "published",
+    publishedByStaffUserId: actorStaffUserId,
+    publishedAt: now,
+    updatedAt: now
+  }).where(eq4(bomRuleSets.id, row.id));
+  await tx.insert(auditEvents).values({
+    eventType: BOM_RULE_SET_PUBLISHED_EVENT,
+    entityType: "bom_rule_set",
+    entityId: row.id,
+    canonicalNumber: null,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: {
+      status: "draft",
+      lineageCode: lineage.lineageCode,
+      scopeKey: lineage.scopeKey,
+      version: row.version
+    },
+    afterJson: {
+      status: "published",
+      lineageCode: lineage.lineageCode,
+      scopeKey: lineage.scopeKey,
+      version: row.version,
+      ruleCount: rules.length
+    }
+  });
+  return { ruleSetId: row.id, version: row.version, lineageCode: lineage.lineageCode };
+}
+async function createNextBomRuleVersion(tx, sourceRuleSetId, actorStaffUserId, now = Date.now()) {
+  requireActor(actorStaffUserId);
+  const identity = await readRuleSetIdentity(tx, sourceRuleSetId);
+  const lineage = await lockLineage(tx, identity.lineageId);
+  const family = await lockRuleSetsForLineage(tx, lineage.id);
+  const source = family.find((entry) => entry.id === sourceRuleSetId);
+  if (!source || source.status !== "published") {
+    throw new BomDomainError("CONFLICT", "\u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062A\u064F\u0646\u0634\u0623 \u0645\u0646 \u0646\u0633\u062E\u0629 \u0645\u0646\u0634\u0648\u0631\u0629");
+  }
+  if (family.some((entry) => entry.status === "draft")) {
+    throw new BomDomainError("CONFLICT", "\u062A\u0648\u062C\u062F \u0645\u0633\u0648\u062F\u0629 \u0645\u0641\u062A\u0648\u062D\u0629 \u0644\u0647\u0630\u0647 \u0627\u0644\u0642\u0648\u0627\u0639\u062F");
+  }
+  const nextVersion = Math.max(...family.map((entry) => entry.version)) + 1;
+  let ruleSetId = 0;
+  try {
+    const inserted = await tx.insert(bomRuleSets).values({
+      lineageId: source.lineageId,
+      name: source.name,
+      version: nextVersion,
+      status: "draft",
+      createdByStaffUserId: actorStaffUserId,
+      publishedByStaffUserId: null,
+      publishedAt: null,
+      createdAt: now,
+      updatedAt: now
+    });
+    ruleSetId = insertIdOf2(inserted);
+  } catch (error) {
+    await throwIfDuplicate(error, "\u062A\u0648\u062C\u062F \u0645\u0633\u0648\u062F\u0629 \u0645\u0641\u062A\u0648\u062D\u0629 \u0644\u0647\u0630\u0647 \u0627\u0644\u0642\u0648\u0627\u0639\u062F");
+  }
+  if (ruleSetId <= 0) throw new BomDomainError("CONFLICT", "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0646\u0633\u062E\u0629 \u0627\u0644\u0642\u0648\u0627\u0639\u062F");
+  const rules = await loadRules(tx, source.id);
+  for (const rule of rules) {
+    await tx.insert(bomRules).values({
+      ruleSetId,
+      inventoryItemId: rule.inventoryItemId,
+      sortOrder: rule.sortOrder,
+      enabled: rule.enabled,
+      kind: rule.kind,
+      quantity: rule.quantity,
+      dimensionKey: rule.dimensionKey,
+      secondaryDimensionKey: rule.secondaryDimensionKey,
+      selectionKey: rule.selectionKey,
+      selectionValue: rule.selectionValue,
+      appliesPer: rule.appliesPer,
+      wasteNumerator: rule.wasteNumerator,
+      wasteDenominator: rule.wasteDenominator,
+      expectedUnit: rule.expectedUnit,
+      createdAt: now
+    });
+  }
+  return { ruleSetId, version: nextVersion };
+}
+async function lineageByScope(tx, scopeKey, locking) {
+  const query = tx.select({
+    id: bomLineages.id,
+    lineageCode: bomLineages.lineageCode,
+    scopeKind: bomLineages.scopeKind,
+    productId: bomLineages.productId,
+    scopeKey: bomLineages.scopeKey
+  }).from(bomLineages).where(eq4(bomLineages.scopeKey, scopeKey));
+  const [lineage] = locking ? await query.for("update").limit(1) : await query.limit(1);
+  return lineage ?? null;
+}
+async function latestPublishedForScope(tx, scopeKey, locking) {
+  const lineage = await lineageByScope(tx, scopeKey, locking);
+  if (!lineage) return null;
+  const ranked = tx.select({
+    id: bomRuleSets.id,
+    version: bomRuleSets.version,
+    status: bomRuleSets.status
+  }).from(bomRuleSets).where(
+    and3(eq4(bomRuleSets.lineageId, lineage.id), eq4(bomRuleSets.status, "published"))
+  ).orderBy(desc(bomRuleSets.version));
+  const [version] = locking ? await ranked.for("update").limit(1) : await ranked.limit(1);
+  if (!version || version.status !== "published") return null;
+  return {
+    id: version.id,
+    version: version.version,
+    lineageCode: lineage.lineageCode,
+    scopeKey: lineage.scopeKey
+  };
+}
+async function selectApplicablePublished(tx, productId2, locking) {
+  const specific = await latestPublishedForScope(
+    tx,
+    bomLineageScope(productId2).scopeKey,
+    locking
+  );
+  if (specific) return specific;
+  const factory = await latestPublishedForScope(tx, FACTORY_SCOPE_KEY, locking);
+  if (!factory) {
+    throw new BomDomainError("CONFLICT", "\u0644\u0627 \u062A\u0648\u062C\u062F \u0646\u0633\u062E\u0629 \u0645\u0646\u0634\u0648\u0631\u0629 \u0645\u0646 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F");
+  }
+  return factory;
+}
+var UNBOUND_APPROVED_BOM = "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u0645\u0639\u062A\u0645\u062F \u0628\u0644\u0627 \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0645\u0648\u0627\u062F \u0645\u0631\u0628\u0648\u0637\u0629. \u0644\u0627 \u062A\u064F\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B.";
+var PRE_APPROVAL_STATUSES = /* @__PURE__ */ new Set(["draft", "coordinator_review", "admin_review"]);
+var SNAPSHOT_AUDIT_MISMATCH = "\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0645\u0648\u062C\u0648\u062F\u0629 \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642";
+async function evaluateLockedRuleSet(tx, ruleSetId, config, locking = true) {
+  let lockedSet;
+  let lineage;
+  if (locking) {
+    try {
+      const identity = await readRuleSetIdentity(tx, ruleSetId);
+      lineage = await lockLineage(tx, identity.lineageId);
+      lockedSet = await lockRuleSet(tx, ruleSetId);
+    } catch (error) {
+      if (error instanceof BomDomainError && error.code === "NOT_FOUND") {
+        throw new BomDomainError("CONFLICT", "\u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+      }
+      throw error;
+    }
+  } else {
+    const [row] = await tx.select({
+      id: bomRuleSets.id,
+      lineageId: bomRuleSets.lineageId,
+      name: bomRuleSets.name,
+      version: bomRuleSets.version,
+      status: bomRuleSets.status
+    }).from(bomRuleSets).where(eq4(bomRuleSets.id, ruleSetId)).limit(1);
+    if (!row) throw new BomDomainError("CONFLICT", "\u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    const [found] = await tx.select({
+      id: bomLineages.id,
+      lineageCode: bomLineages.lineageCode,
+      scopeKind: bomLineages.scopeKind,
+      productId: bomLineages.productId,
+      scopeKey: bomLineages.scopeKey
+    }).from(bomLineages).where(eq4(bomLineages.id, row.lineageId)).limit(1);
+    if (!found) throw new BomDomainError("CONFLICT", "\u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    lockedSet = row;
+    lineage = found;
+  }
+  if (lockedSet.lineageId !== lineage.id || lockedSet.status !== "published") {
+    throw new BomDomainError("CONFLICT", "\u0644\u0627 \u062A\u0648\u062C\u062F \u0646\u0633\u062E\u0629 \u0645\u0646\u0634\u0648\u0631\u0629 \u0645\u0646 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F");
+  }
+  assertBoundLineageScope(lineage, config.productId);
+  const rules = await loadRules(tx, lockedSet.id, locking);
+  const units = await loadItemUnits(
+    tx,
+    rules.filter((rule) => rule.enabled).map((rule) => rule.inventoryItemId),
+    locking
+  );
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    if (units.get(rule.inventoryItemId) !== rule.expectedUnit) {
+      throw new BomDomainError("CONFLICT", "\u0648\u062D\u062F\u0629 \u062D\u0633\u0627\u0628 \u0627\u0644\u0645\u0627\u062F\u0629 \u062A\u063A\u064A\u0631\u062A \u0648\u062A\u062D\u062A\u0627\u062C \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u062C\u062F\u064A\u062F\u0629");
+    }
+  }
+  return {
+    ruleSetId: lockedSet.id,
+    version: lockedSet.version,
+    lineageCode: lineage.lineageCode,
+    scopeKey: lineage.scopeKey,
+    lines: evaluateBomRules(rules, config, units)
+  };
+}
+async function readValidSnapshot(tx, orderId7) {
+  const [existing] = await tx.select({
+    id: bomSnapshots.id,
+    canonicalNumber: bomSnapshots.canonicalNumber,
+    ruleSetId: bomSnapshots.ruleSetId,
+    lineageCode: bomSnapshots.lineageCode,
+    ruleSetVersion: bomSnapshots.ruleSetVersion
+  }).from(bomSnapshots).where(eq4(bomSnapshots.doorOrderId, orderId7)).limit(1);
+  if (!existing) return { snapshot: null, valid: false };
+  const [prior] = await tx.select({ afterJson: auditEvents.afterJson }).from(auditEvents).where(
+    and3(
+      eq4(auditEvents.entityType, "door_order"),
+      eq4(auditEvents.entityId, orderId7),
+      eq4(auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+    )
+  ).limit(1);
+  return {
+    snapshot: existing,
+    valid: snapshotIdFromAudit(prior?.afterJson) === existing.id
+  };
+}
+async function previewOrderBomReadiness(tx, orderId7) {
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new BomDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    productId: doorOrders.productId,
+    totalDoors: doorOrders.totalDoors,
+    selections: doorOrders.selections,
+    dimensions: doorOrders.dimensions,
+    approvedBomRuleSetId: doorOrders.approvedBomRuleSetId
+  }).from(doorOrders).where(eq4(doorOrders.id, orderId7)).limit(1);
+  if (!order) throw new BomDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  if (!order.canonicalNumber || order.commercialStatus == null) {
+    return { ready: false, bound: false, message: "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629" };
+  }
+  const bound = order.approvedBomRuleSetId != null;
+  try {
+    if (order.commercialStatus === "approved") {
+      if (order.approvedBomRuleSetId != null) {
+        const readiness2 = await evaluateLockedRuleSet(
+          tx,
+          order.approvedBomRuleSetId,
+          readOrderConfiguration(order),
+          false
+        );
+        return {
+          ready: true,
+          bound: true,
+          ruleSetId: readiness2.ruleSetId,
+          version: readiness2.version,
+          lineageCode: readiness2.lineageCode,
+          lineCount: readiness2.lines.length
+        };
+      }
+      const found = await readValidSnapshot(tx, order.id);
+      if (found.snapshot && found.valid) {
+        const lines = await loadSnapshotLines(tx, found.snapshot.id);
+        return {
+          ready: true,
+          bound: false,
+          ruleSetId: found.snapshot.ruleSetId,
+          version: found.snapshot.ruleSetVersion,
+          lineageCode: found.snapshot.lineageCode,
+          lineCount: lines.length
+        };
+      }
+      if (found.snapshot) {
+        return { ready: false, bound: false, message: SNAPSHOT_AUDIT_MISMATCH };
+      }
+      return { ready: false, bound: false, message: UNBOUND_APPROVED_BOM };
+    }
+    if (!PRE_APPROVAL_STATUSES.has(order.commercialStatus)) {
+      return { ready: false, bound, message: "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0628\u0627\u0646\u062A\u0638\u0627\u0631 \u0627\u0639\u062A\u0645\u0627\u062F \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F" };
+    }
+    const readiness = await evaluateOrderBomReadiness(tx, order, false);
+    return {
+      ready: true,
+      bound: false,
+      ruleSetId: readiness.ruleSetId,
+      version: readiness.version,
+      lineageCode: readiness.lineageCode,
+      lineCount: readiness.lines.length
+    };
+  } catch (error) {
+    if (error instanceof BomDomainError) {
+      return { ready: false, bound, message: error.message };
+    }
+    throw error;
+  }
+}
+async function evaluateOrderBomReadiness(tx, order, locking = true) {
+  const config = readOrderConfiguration(order);
+  const choice = await selectApplicablePublished(tx, config.productId, locking);
+  return evaluateLockedRuleSet(tx, choice.id, config, locking);
+}
+function snapshotIdFromAudit(afterJson) {
+  if (!afterJson || typeof afterJson !== "object" || Array.isArray(afterJson)) return null;
+  const snapshotId = Number(afterJson.snapshotId);
+  return Number.isInteger(snapshotId) && snapshotId > 0 ? snapshotId : null;
+}
+async function loadSnapshotLines(tx, snapshotId) {
+  const rows = await tx.select({
+    id: bomSnapshotLines.id,
+    lineNumber: bomSnapshotLines.lineNumber,
+    ruleId: bomSnapshotLines.ruleId,
+    inventoryItemId: bomSnapshotLines.inventoryItemId,
+    requiredQty: bomSnapshotLines.requiredQty,
+    unit: bomSnapshotLines.unit
+  }).from(bomSnapshotLines).where(eq4(bomSnapshotLines.snapshotId, snapshotId)).orderBy(asc(bomSnapshotLines.lineNumber));
+  return rows;
+}
+async function createOrderBomSnapshot(tx, orderId7, actorStaffUserId, now = Date.now()) {
+  requireActor(actorStaffUserId);
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new BomDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    productId: doorOrders.productId,
+    totalDoors: doorOrders.totalDoors,
+    selections: doorOrders.selections,
+    dimensions: doorOrders.dimensions,
+    approvedBomRuleSetId: doorOrders.approvedBomRuleSetId
+  }).from(doorOrders).where(eq4(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) throw new BomDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  const [existing] = await tx.select({
+    id: bomSnapshots.id,
+    canonicalNumber: bomSnapshots.canonicalNumber,
+    ruleSetId: bomSnapshots.ruleSetId,
+    lineageCode: bomSnapshots.lineageCode,
+    ruleSetVersion: bomSnapshots.ruleSetVersion
+  }).from(bomSnapshots).where(eq4(bomSnapshots.doorOrderId, order.id)).for("update").limit(1);
+  if (existing) {
+    const [prior] = await tx.select({
+      id: auditEvents.id,
+      afterJson: auditEvents.afterJson
+    }).from(auditEvents).where(
+      and3(
+        eq4(auditEvents.entityType, "door_order"),
+        eq4(auditEvents.entityId, order.id),
+        eq4(auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+      )
+    ).for("update").limit(1);
+    if (!prior || snapshotIdFromAudit(prior.afterJson) !== existing.id) {
+      throw new BomDomainError("CONFLICT", "\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0645\u0648\u062C\u0648\u062F\u0629 \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642");
+    }
+    return {
+      created: false,
+      snapshotId: existing.id,
+      orderId: order.id,
+      canonicalNumber: existing.canonicalNumber,
+      ruleSetId: existing.ruleSetId,
+      lineageCode: existing.lineageCode,
+      ruleSetVersion: existing.ruleSetVersion,
+      lines: await loadSnapshotLines(tx, existing.id)
+    };
+  }
+  if (order.commercialStatus == null) {
+    throw new BomDomainError("CONFLICT", "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629");
+  }
+  if (order.commercialStatus !== "approved") {
+    throw new BomDomainError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0646\u0634\u0627\u0621 \u0644\u0642\u0637\u0629 \u0645\u0648\u0627\u062F \u0625\u0644\u0627 \u0644\u0637\u0644\u0628 \u0645\u0639\u062A\u0645\u062F");
+  }
+  if (!order.canonicalNumber) {
+    throw new BomDomainError("CONFLICT", "\u0627\u0644\u0637\u0644\u0628 \u0628\u0644\u0627 \u0631\u0642\u0645 \u0645\u0631\u062C\u0639\u064A");
+  }
+  if (order.materialState !== "pending_materials") {
+    throw new BomDomainError("CONFLICT", "\u062D\u0627\u0644\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0644\u0627 \u062A\u0633\u0645\u062D \u0628\u0625\u0646\u0634\u0627\u0621 \u0644\u0642\u0637\u0629");
+  }
+  if (order.approvedBomRuleSetId == null) {
+    throw new BomDomainError("CONFLICT", UNBOUND_APPROVED_BOM);
+  }
+  const config = readOrderConfiguration(order);
+  const readiness = await evaluateLockedRuleSet(tx, order.approvedBomRuleSetId, config);
+  const lockedSet = {
+    id: readiness.ruleSetId,
+    version: readiness.version
+  };
+  const lineage = { lineageCode: readiness.lineageCode, scopeKey: readiness.scopeKey };
+  const computed = readiness.lines;
+  let snapshotId = 0;
+  try {
+    const inserted = await tx.insert(bomSnapshots).values({
+      doorOrderId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      ruleSetId: lockedSet.id,
+      lineageCode: lineage.lineageCode,
+      ruleSetVersion: lockedSet.version,
+      createdByStaffUserId: actorStaffUserId,
+      createdAt: now
+    });
+    snapshotId = insertIdOf2(inserted);
+  } catch (error) {
+    if (!conflictFromDatabaseError(error)) throw error;
+    const [won] = await tx.select({
+      id: bomSnapshots.id,
+      canonicalNumber: bomSnapshots.canonicalNumber,
+      ruleSetId: bomSnapshots.ruleSetId,
+      lineageCode: bomSnapshots.lineageCode,
+      ruleSetVersion: bomSnapshots.ruleSetVersion
+    }).from(bomSnapshots).where(eq4(bomSnapshots.doorOrderId, order.id)).for("update").limit(1);
+    const [prior] = won ? await tx.select({ afterJson: auditEvents.afterJson }).from(auditEvents).where(
+      and3(
+        eq4(auditEvents.entityType, "door_order"),
+        eq4(auditEvents.entityId, order.id),
+        eq4(auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+      )
+    ).limit(1) : [];
+    if (won && snapshotIdFromAudit(prior?.afterJson) === won.id) {
+      return {
+        created: false,
+        snapshotId: won.id,
+        orderId: order.id,
+        canonicalNumber: won.canonicalNumber,
+        ruleSetId: won.ruleSetId,
+        lineageCode: won.lineageCode,
+        ruleSetVersion: won.ruleSetVersion,
+        lines: await loadSnapshotLines(tx, won.id)
+      };
+    }
+    throw new BomDomainError("CONFLICT", "\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0645\u0648\u062C\u0648\u062F\u0629 \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642");
+  }
+  if (snapshotId <= 0) throw new BomDomainError("CONFLICT", "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F");
+  const lines = [];
+  for (let index2 = 0; index2 < computed.length; index2 += 1) {
+    const line = computed[index2];
+    const lineInsert = await tx.insert(bomSnapshotLines).values({
+      snapshotId,
+      lineNumber: index2 + 1,
+      ruleId: line.ruleId,
+      inventoryItemId: line.inventoryItemId,
+      requiredQty: line.requiredQty,
+      unit: line.unit,
+      createdAt: now
+    });
+    const lineId = insertIdOf2(lineInsert);
+    if (lineId <= 0) throw new BomDomainError("CONFLICT", "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0628\u0646\u0648\u062F \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F");
+    lines.push({
+      id: lineId,
+      lineNumber: index2 + 1,
+      ruleId: line.ruleId,
+      inventoryItemId: line.inventoryItemId,
+      requiredQty: line.requiredQty,
+      unit: line.unit
+    });
+  }
+  await tx.insert(auditEvents).values({
+    eventType: BOM_SNAPSHOT_CREATED_EVENT,
+    entityType: "door_order",
+    entityId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: {
+      snapshotId: null,
+      commercialStatus: order.commercialStatus,
+      materialState: order.materialState
+    },
+    afterJson: {
+      snapshotId,
+      ruleSetId: lockedSet.id,
+      lineageCode: lineage.lineageCode,
+      scopeKey: lineage.scopeKey,
+      ruleSetVersion: lockedSet.version,
+      lineCount: lines.length,
+      commercialStatus: order.commercialStatus,
+      materialState: order.materialState
+    }
+  });
+  return {
+    created: true,
+    snapshotId,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    ruleSetId: lockedSet.id,
+    lineageCode: lineage.lineageCode,
+    ruleSetVersion: lockedSet.version,
+    lines
+  };
+}
+
+// server/repeatable-transaction.ts
+var REPEATABLE_READ_TRANSACTION = {
+  isolationLevel: "repeatable read"
+};
+async function runRepeatableTransaction(work, retryDeadlock) {
+  try {
+    return await db.transaction(work, REPEATABLE_READ_TRANSACTION);
+  } catch (error) {
+    if (!retryDeadlock(error)) throw error;
+  }
+  return await db.transaction(work, REPEATABLE_READ_TRANSACTION);
+}
+
+// server/commercial-order-lifecycle.ts
+import { and as and6, eq as eq7 } from "drizzle-orm";
+
+// server/reservation.ts
+import { and as and5, asc as asc2, eq as eq6, inArray, or, sql as sql2 } from "drizzle-orm";
+import { drizzle as drizzle4 } from "drizzle-orm/mysql2";
+
+// server/advance-payment.ts
+import { and as and4, desc as desc2, eq as eq5 } from "drizzle-orm";
+import { drizzle as drizzle3 } from "drizzle-orm/mysql2";
+var ADVANCE_POLICY_LOCK = "sindian_advance_policy_publish";
+var ADVANCE_POLICY_LOCK_TIMEOUT_SECONDS = 15;
+var ADVANCE_POLICY_PUBLISHED_EVENT = "advance.policy.published";
+var ACCEPTED_TOTAL_SET_EVENT = "order.accepted_total.set";
+var PAYMENT_RECORDED_EVENT = "order.payment.recorded";
+var CONFIRMED_PAYMENT_REQUIRES_APPROVAL = "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u062F\u0641\u0639\u0629 \u0645\u0624\u0643\u062F\u0629 \u0642\u0628\u0644 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0644\u0644\u0637\u0644\u0628 \u0648\u0631\u0628\u0637 \u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F.";
+var CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL = "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u062F\u0641\u0639\u0629 \u0645\u0624\u0643\u062F\u0629 \u0642\u0628\u0644 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u0642\u0628\u0648\u0644 \u062A\u0639\u0627\u0642\u062F\u064A \u0645\u0648\u062C\u0628.";
+var CONFIRMED_PAYMENT_EXCEEDS_BALANCE = "\u0645\u0628\u0644\u063A \u0627\u0644\u062F\u0641\u0639\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u0631\u0635\u064A\u062F \u0627\u0644\u0645\u062A\u0628\u0642\u064A \u0645\u0646 \u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u062A\u0639\u0627\u0642\u062F\u064A.";
+var CONFIRMED_PAYMENT_SUM_UNVERIFIED = "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0645\u062C\u0645\u0648\u0639 \u0627\u0644\u062F\u0641\u0639\u0627\u062A \u0627\u0644\u0645\u0624\u0643\u062F\u0629.";
+var ACCEPTED_TOTAL_BELOW_PAYMENTS = "\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u0623\u0642\u0644 \u0645\u0646 \u0645\u062C\u0645\u0648\u0639 \u0627\u0644\u062F\u0641\u0639\u0627\u062A \u0627\u0644\u0645\u0624\u0643\u062F\u0629.";
+var IDEMPOTENCY_KEY_INVALID = "\u0645\u0641\u062A\u0627\u062D \u0639\u062F\u0645 \u0627\u0644\u062A\u0643\u0631\u0627\u0631 \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0628\u0635\u064A\u063A\u0629 UUID \u0635\u0627\u0644\u062D\u0629";
+var IDEMPOTENCY_PAYLOAD_MISMATCH = "\u0645\u0641\u062A\u0627\u062D \u0639\u062F\u0645 \u0627\u0644\u062A\u0643\u0631\u0627\u0631 \u0645\u0633\u062A\u062E\u062F\u0645 \u0645\u0633\u0628\u0642\u0627\u064B \u0628\u0628\u064A\u0627\u0646\u0627\u062A \u0645\u062E\u062A\u0644\u0641\u0629";
+var IDEMPOTENCY_WINNER_UNVERIFIED = "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062F \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0637\u0627\u0628\u0642\u0629 \u0644\u0645\u0641\u062A\u0627\u062D \u0639\u062F\u0645 \u0627\u0644\u062A\u0643\u0631\u0627\u0631\u061B \u064A\u0644\u0632\u0645 \u062A\u0633\u0648\u064A\u0629 \u064A\u062F\u0648\u064A\u0629";
+var IDEMPOTENCY_UNIQUE_INDEX = "order_payments_idempotency_key_uq";
+var CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function assertCanonicalUuid(value) {
+  if (typeof value !== "string" || !CANONICAL_UUID_PATTERN.test(value)) {
+    throw new AdvancePaymentError("BAD_REQUEST", IDEMPOTENCY_KEY_INVALID);
+  }
+  return value;
+}
+var MAX_SIGNED_BIGINT = 9223372036854775807n;
+var BPS_DIVISOR = 10000n;
+var ACCEPTED_TOTAL_MATERIAL_STATES = /* @__PURE__ */ new Set(["not_started", "pending_materials"]);
+var CLOSED_COMMERCIAL_STATUSES = /* @__PURE__ */ new Set(["rejected", "cancelled"]);
+var AdvancePaymentError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "AdvancePaymentError";
+    this.code = code;
+  }
+};
+function insertIdOf3(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) && insertId > 0 ? insertId : 0;
+}
+function databaseErrorParts(error) {
+  const found = [];
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    found.push({
+      errno: typeof record.errno === "number" ? record.errno : null,
+      code: typeof record.code === "string" ? record.code : "",
+      message: typeof record.message === "string" ? record.message : ""
+    });
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return found;
+}
+function conflictFromAdvanceDatabaseError(error) {
+  for (const part of databaseErrorParts(error)) {
+    if (part.errno === 1062 || part.errno === 1205 || part.errno === 1213 || part.code === "ER_DUP_ENTRY" || part.code === "ER_LOCK_WAIT_TIMEOUT" || part.code === "ER_LOCK_DEADLOCK" || part.message.includes("Duplicate entry") || part.message.includes("Lock wait timeout") || part.message.includes("Deadlock found")) {
+      return new AdvancePaymentError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629");
+    }
+  }
+  return null;
+}
+function rethrowAdvance(error) {
+  if (error instanceof AdvancePaymentError) throw error;
+  const conflict2 = conflictFromAdvanceDatabaseError(error);
+  if (conflict2) {
+    if (process.env.PAYMENT_REHEARSAL_DIAGNOSTICS === "1") conflict2.cause = error;
+    throw conflict2;
+  }
+  throw error;
+}
+function requireActor2(actorStaffUserId) {
+  if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
+    throw new AdvancePaymentError("CONFLICT", "\u0647\u0648\u064A\u0629 \u0627\u0644\u0645\u0648\u0638\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+}
+function minorToString(value) {
+  return value.toString(10);
+}
+function parseExactMinor(value) {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) return null;
+    return BigInt(value);
+  }
+  if (typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value)) return BigInt(value);
+  return null;
+}
+function coercePositiveMinor(value) {
+  if (typeof value === "number" && !Number.isInteger(value)) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0627\u0644\u0645\u0628\u0644\u063A \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0628\u0627\u0644\u0647\u0644\u0644\u0629");
+  }
+  const parsed = parseExactMinor(value);
+  if (parsed == null || parsed <= 0n || parsed > MAX_SIGNED_BIGINT) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0627\u0644\u0645\u0628\u0644\u063A \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0645\u0648\u062C\u0628\u0627\u064B \u0628\u0627\u0644\u0647\u0644\u0644\u0629");
+  }
+  return parsed;
+}
+function assertAdvanceBps(value) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 1e4) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0646\u0633\u0628\u0629 \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0628\u064A\u0646 0 \u0648 10000 \u0646\u0642\u0637\u0629 \u0623\u0633\u0627\u0633");
+  }
+  return value;
+}
+function requiredAdvanceMinor(acceptedTotalMinor, requiredAdvanceBps) {
+  if (typeof acceptedTotalMinor !== "bigint") {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const bps = assertAdvanceBps(requiredAdvanceBps);
+  if (acceptedTotalMinor < 0n || acceptedTotalMinor > MAX_SIGNED_BIGINT) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u062E\u0627\u0631\u062C \u0627\u0644\u0646\u0637\u0627\u0642 \u0627\u0644\u0645\u0633\u0645\u0648\u062D");
+  }
+  const required = (acceptedTotalMinor * BigInt(bps) + BPS_DIVISOR - 1n) / BPS_DIVISOR;
+  if (required > MAX_SIGNED_BIGINT) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u062A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u0646\u0637\u0627\u0642 \u0627\u0644\u0645\u0633\u0645\u0648\u062D");
+  }
+  return required;
+}
+function remainingAdvanceMinor(required, paid) {
+  if (paid >= required) return 0n;
+  return required - paid;
+}
+function normalizeReference(reference) {
+  if (reference == null) return null;
+  if (typeof reference !== "string") {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0645\u0631\u062C\u0639 \u0627\u0644\u062F\u0641\u0639\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const trimmed = reference.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 128) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0645\u0631\u062C\u0639 \u0627\u0644\u062F\u0641\u0639\u0629 \u0623\u0637\u0648\u0644 \u0645\u0646 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D");
+  }
+  return trimmed;
+}
+function closedEligibility(reason, partial = {}) {
+  return {
+    eligible: false,
+    reason,
+    acceptedTotalMinor: partial.acceptedTotalMinor ?? null,
+    currentAdvancePolicyId: partial.currentAdvancePolicyId ?? null,
+    requiredAdvanceBps: partial.requiredAdvanceBps ?? null,
+    requiredAdvanceMinor: null,
+    totalPaidMinor: partial.totalPaidMinor ?? null,
+    remainingAdvanceMinor: null,
+    advanceSatisfied: false,
+    fullyPaid: partial.fullyPaid ?? false
+  };
+}
+async function lockOrder(tx, orderId7) {
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor
+  }).from(doorOrders).where(eq5(doorOrders.id, orderId7)).for("update").limit(1);
+  return order ?? null;
+}
+async function lockPaymentOrder(tx, orderId7) {
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+    approvedBomRuleSetId: doorOrders.approvedBomRuleSetId
+  }).from(doorOrders).where(eq5(doorOrders.id, orderId7)).for("update").limit(1);
+  return order ?? null;
+}
+function assertLifecycleOrder(order, blockedCommercial) {
+  if (!order.canonicalNumber || order.commercialStatus == null) {
+    throw new AdvancePaymentError("CONFLICT", "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629");
+  }
+  if (blockedCommercial && CLOSED_COMMERCIAL_STATUSES.has(order.commercialStatus)) {
+    throw new AdvancePaymentError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0646\u0641\u064A\u0630 \u0647\u0630\u0627 \u0627\u0644\u0625\u062C\u0631\u0627\u0621 \u0639\u0644\u0649 \u0637\u0644\u0628 \u0645\u0631\u0641\u0648\u0636 \u0623\u0648 \u0645\u0644\u063A\u0649");
+  }
+}
+async function assertConfirmedPaymentAllowed(tx, order) {
+  assertLifecycleOrder(order, true);
+  const ruleSetId = order.approvedBomRuleSetId;
+  if (order.commercialStatus !== "approved" || ruleSetId == null || !Number.isInteger(ruleSetId) || ruleSetId <= 0) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
+  }
+  const [ruleSet] = await tx.select({ id: bomRuleSets.id }).from(bomRuleSets).where(eq5(bomRuleSets.id, ruleSetId)).limit(1);
+  if (!ruleSet || ruleSet.id !== ruleSetId) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
+  }
+}
+async function acceptedTotalAuditMatches(tx, orderId7, acceptedTotalMinor) {
+  const [prior] = await tx.select({
+    id: auditEvents.id,
+    afterJson: auditEvents.afterJson
+  }).from(auditEvents).where(
+    and4(
+      eq5(auditEvents.entityType, "door_order"),
+      eq5(auditEvents.entityId, orderId7),
+      eq5(auditEvents.eventType, ACCEPTED_TOTAL_SET_EVENT)
+    )
+  ).for("update").limit(1);
+  if (!prior) return false;
+  const after = prior.afterJson;
+  return after?.acceptedTotalMinor === minorToString(acceptedTotalMinor);
+}
+async function publishAdvancePolicyInTx(tx, actorStaffUserId, requiredAdvanceBps, now) {
+  const [current] = await tx.select({
+    id: advancePolicies.id,
+    requiredAdvanceBps: advancePolicies.requiredAdvanceBps
+  }).from(advancePolicies).where(eq5(advancePolicies.isCurrent, 1)).for("update").limit(1);
+  if (current) {
+    await tx.update(advancePolicies).set({ isCurrent: null, supersededAt: now }).where(eq5(advancePolicies.id, current.id));
+  }
+  const inserted = await tx.insert(advancePolicies).values({
+    requiredAdvanceBps,
+    publishedByStaffUserId: actorStaffUserId,
+    publishedAt: now,
+    supersededAt: null,
+    isCurrent: 1
+  });
+  const policyId = insertIdOf3(inserted);
+  if (policyId <= 0) throw new Error("advance policy id was not created");
+  await tx.insert(auditEvents).values({
+    eventType: ADVANCE_POLICY_PUBLISHED_EVENT,
+    entityType: "advance_policy",
+    entityId: policyId,
+    canonicalNumber: null,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: current ? { policyId: current.id } : null,
+    afterJson: {
+      policyId,
+      requiredAdvanceBps,
+      previousPolicyId: current?.id ?? null
+    }
+  });
+  return { policyId, requiredAdvanceBps, previousPolicyId: current?.id ?? null };
+}
+async function publishAdvancePolicy(actorStaffUserId, requiredAdvanceBpsInput, now = Date.now()) {
+  requireActor2(actorStaffUserId);
+  const requiredAdvanceBps = assertAdvanceBps(requiredAdvanceBpsInput);
+  const conn = await pool.getConnection();
+  let locked = false;
+  try {
+    const [rows] = await conn.query("SELECT GET_LOCK(?, ?) AS locked", [
+      ADVANCE_POLICY_LOCK,
+      ADVANCE_POLICY_LOCK_TIMEOUT_SECONDS
+    ]);
+    locked = Number(rows[0]?.locked) === 1;
+    if (!locked) {
+      throw new AdvancePaymentError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0646\u0634\u0631 \u0633\u064A\u0627\u0633\u0629 \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629");
+    }
+    const txDb = drizzle3(conn, { schema: schema_exports, mode: "default" });
+    try {
+      return await txDb.transaction(
+        (tx) => publishAdvancePolicyInTx(tx, actorStaffUserId, requiredAdvanceBps, now)
+      );
+    } catch (error) {
+      throw rethrowAdvance(error);
+    }
+  } finally {
+    if (!locked) {
+      conn.release();
+    } else {
+      try {
+        const [rows] = await conn.query("SELECT RELEASE_LOCK(?) AS released", [ADVANCE_POLICY_LOCK]);
+        const released = rows[0]?.released;
+        if (Number(released) === 1) conn.release();
+        else conn.destroy();
+      } catch {
+        conn.destroy();
+      }
+    }
+  }
+}
+async function setOrderAcceptedTotal(actorStaffUserId, orderId7, acceptedTotalMinorInput, now = Date.now()) {
+  requireActor2(actorStaffUserId);
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const acceptedTotalMinor = coercePositiveMinor(acceptedTotalMinorInput);
+  try {
+    return await db.transaction(async (tx) => {
+      const order = await lockOrder(tx, orderId7);
+      if (!order) throw new AdvancePaymentError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+      assertLifecycleOrder(order, true);
+      if (!ACCEPTED_TOTAL_MATERIAL_STATES.has(order.materialState ?? "")) {
+        throw new AdvancePaymentError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u0628\u0639\u062F \u0628\u062F\u0621 \u062D\u062C\u0632 \u0627\u0644\u0645\u0648\u0627\u062F");
+      }
+      if (order.acceptedTotalMinor != null) {
+        const current = parseExactMinor(order.acceptedTotalMinor);
+        if (current == null || current !== acceptedTotalMinor) {
+          throw new AdvancePaymentError("CONFLICT", "\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u0645\u062D\u062F\u062F \u0645\u0633\u0628\u0642\u0627\u064B \u0648\u0644\u0627 \u064A\u062A\u063A\u064A\u0631");
+        }
+        const proven = await acceptedTotalAuditMatches(tx, order.id, acceptedTotalMinor);
+        if (!proven) {
+          throw new AdvancePaymentError("CONFLICT", "\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642");
+        }
+        return {
+          applied: false,
+          orderId: order.id,
+          canonicalNumber: order.canonicalNumber,
+          acceptedTotalMinor: minorToString(acceptedTotalMinor)
+        };
+      }
+      const alreadyPaid = await readConfirmedPaidMinor(tx, order.id);
+      if (acceptedTotalMinor < alreadyPaid) {
+        throw new AdvancePaymentError("CONFLICT", ACCEPTED_TOTAL_BELOW_PAYMENTS);
+      }
+      await tx.update(doorOrders).set({ acceptedTotalMinor, updatedAt: now }).where(eq5(doorOrders.id, order.id));
+      await tx.insert(auditEvents).values({
+        eventType: ACCEPTED_TOTAL_SET_EVENT,
+        entityType: "door_order",
+        entityId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        actorStaffUserId,
+        occurredAt: now,
+        beforeJson: { acceptedTotalMinor: null },
+        afterJson: { acceptedTotalMinor: minorToString(acceptedTotalMinor) }
+      });
+      return {
+        applied: true,
+        orderId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        acceptedTotalMinor: minorToString(acceptedTotalMinor)
+      };
+    });
+  } catch (error) {
+    rethrowAdvance(error);
+  }
+}
+async function recordConfirmedPayment(actorStaffUserId, orderId7, amountMinorInput, referenceInput, idempotencyKeyInput, now = Date.now()) {
+  requireActor2(actorStaffUserId);
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const amountMinor = coercePositiveMinor(amountMinorInput);
+  const reference = normalizeReference(referenceInput);
+  const idempotencyKey3 = assertCanonicalUuid(idempotencyKeyInput);
+  try {
+    return await db.transaction(async (tx) => {
+      const order = await lockPaymentOrder(tx, orderId7);
+      if (!order) throw new AdvancePaymentError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+      const [existing] = await tx.select({
+        id: orderPayments.id,
+        doorOrderId: orderPayments.doorOrderId,
+        amountMinor: orderPayments.amountMinor,
+        reference: orderPayments.reference,
+        recordedByStaffUserId: orderPayments.recordedByStaffUserId
+      }).from(orderPayments).where(eq5(orderPayments.idempotencyKey, idempotencyKey3)).for("update").limit(1);
+      if (existing) {
+        const matches = existing.doorOrderId === order.id && parseExactMinor(existing.amountMinor) === amountMinor && (existing.reference ?? null) === reference && existing.recordedByStaffUserId === actorStaffUserId;
+        if (matches) {
+          return {
+            paymentId: existing.id,
+            orderId: order.id,
+            canonicalNumber: order.canonicalNumber,
+            amountMinor: minorToString(amountMinor),
+            replayed: true
+          };
+        }
+        throw new AdvancePaymentError("CONFLICT", IDEMPOTENCY_PAYLOAD_MISMATCH);
+      }
+      await assertConfirmedPaymentAllowed(tx, order);
+      const acceptedTotalMinor = requirePositiveAcceptedTotal(order.acceptedTotalMinor);
+      const alreadyPaid = await readConfirmedPaidMinor(tx, order.id);
+      if (alreadyPaid > acceptedTotalMinor || amountMinor > acceptedTotalMinor - alreadyPaid) {
+        throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_EXCEEDS_BALANCE);
+      }
+      const inserted = await tx.insert(orderPayments).values({
+        doorOrderId: order.id,
+        amountMinor,
+        reference,
+        idempotencyKey: idempotencyKey3,
+        recordedByStaffUserId: actorStaffUserId,
+        receivedAt: now,
+        createdAt: now
+      });
+      const paymentId = insertIdOf3(inserted);
+      if (paymentId <= 0) throw new Error("order payment id was not created");
+      await tx.insert(auditEvents).values({
+        eventType: PAYMENT_RECORDED_EVENT,
+        entityType: "door_order",
+        entityId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        actorStaffUserId,
+        occurredAt: now,
+        beforeJson: null,
+        afterJson: {
+          paymentId,
+          amountMinor: minorToString(amountMinor),
+          idempotencyKey: idempotencyKey3
+        }
+      });
+      return {
+        paymentId,
+        orderId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        amountMinor: minorToString(amountMinor),
+        replayed: false
+      };
+    });
+  } catch (error) {
+    if (isIdempotencyUniqueViolation(error)) {
+      const [winner] = await db.select({
+        id: orderPayments.id,
+        doorOrderId: orderPayments.doorOrderId,
+        amountMinor: orderPayments.amountMinor,
+        reference: orderPayments.reference,
+        recordedByStaffUserId: orderPayments.recordedByStaffUserId,
+        idempotencyKey: orderPayments.idempotencyKey
+      }).from(orderPayments).where(eq5(orderPayments.idempotencyKey, idempotencyKey3)).limit(1);
+      const winnerAmount = winner ? parseExactMinor(winner.amountMinor) : null;
+      const matches = winner != null && winner.idempotencyKey === idempotencyKey3 && winner.doorOrderId === orderId7 && winnerAmount === amountMinor && (winner.reference ?? null) === reference && winner.recordedByStaffUserId === actorStaffUserId;
+      if (!winner || !matches) {
+        throw new AdvancePaymentError(
+          "CONFLICT",
+          winner ? IDEMPOTENCY_PAYLOAD_MISMATCH : IDEMPOTENCY_WINNER_UNVERIFIED
+        );
+      }
+      const [order] = await db.select({ canonicalNumber: doorOrders.canonicalNumber }).from(doorOrders).where(eq5(doorOrders.id, orderId7)).limit(1);
+      if (!order?.canonicalNumber) {
+        throw new AdvancePaymentError("CONFLICT", IDEMPOTENCY_WINNER_UNVERIFIED);
+      }
+      return {
+        paymentId: winner.id,
+        orderId: orderId7,
+        canonicalNumber: order.canonicalNumber,
+        amountMinor: minorToString(amountMinor),
+        replayed: true
+      };
+    }
+    rethrowAdvance(error);
+  }
+}
+function isIdempotencyUniqueViolation(error) {
+  return databaseErrorParts(error).some((part) => {
+    const duplicate = part.errno === 1062 || part.code === "ER_DUP_ENTRY";
+    return duplicate && part.message.includes(IDEMPOTENCY_UNIQUE_INDEX);
+  });
+}
+function requirePositiveAcceptedTotal(value) {
+  const accepted = parseExactMinor(value);
+  if (accepted == null || accepted <= 0n || accepted > MAX_SIGNED_BIGINT) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL);
+  }
+  return accepted;
+}
+async function readConfirmedPaidMinor(reader, orderId7) {
+  const paid = await sumConfirmedPayments(reader, orderId7);
+  if (paid == null) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_SUM_UNVERIFIED);
+  }
+  return paid;
+}
+async function sumConfirmedPayments(reader, orderId7) {
+  const rows = await reader.select({ amountMinor: orderPayments.amountMinor }).from(orderPayments).where(eq5(orderPayments.doorOrderId, orderId7));
+  let total = 0n;
+  for (const row of rows) {
+    const amount = parseExactMinor(row.amountMinor);
+    if (amount == null || amount <= 0n) return null;
+    total += amount;
+    if (total > MAX_SIGNED_BIGINT) return null;
+  }
+  return total;
+}
+async function readAdvanceEligibility(reader, orderId7) {
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const [order] = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor
+  }).from(doorOrders).where(eq5(doorOrders.id, orderId7)).limit(1);
+  if (!order) throw new AdvancePaymentError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  if (!order.canonicalNumber || order.commercialStatus == null) {
+    return closedEligibility("not_lifecycle_managed");
+  }
+  const totalPaid = await sumConfirmedPayments(reader, order.id);
+  if (totalPaid == null) return closedEligibility("overflow");
+  const totalPaidMinor = minorToString(totalPaid);
+  const [policy] = await reader.select({
+    id: advancePolicies.id,
+    requiredAdvanceBps: advancePolicies.requiredAdvanceBps
+  }).from(advancePolicies).where(eq5(advancePolicies.isCurrent, 1)).limit(1);
+  if (order.acceptedTotalMinor == null) {
+    return closedEligibility("missing_accepted_total", {
+      currentAdvancePolicyId: policy?.id ?? null,
+      totalPaidMinor
+    });
+  }
+  const accepted = parseExactMinor(order.acceptedTotalMinor);
+  if (accepted == null || accepted <= 0n || accepted > MAX_SIGNED_BIGINT) {
+    return closedEligibility("invalid_accepted_total", {
+      currentAdvancePolicyId: policy?.id ?? null,
+      totalPaidMinor
+    });
+  }
+  const acceptedTotalMinor = minorToString(accepted);
+  const fullyPaid = totalPaid >= accepted;
+  if (!policy) {
+    return closedEligibility("missing_advance_policy", {
+      acceptedTotalMinor,
+      totalPaidMinor,
+      fullyPaid
+    });
+  }
+  if (!Number.isInteger(policy.requiredAdvanceBps) || policy.requiredAdvanceBps < 0 || policy.requiredAdvanceBps > 1e4) {
+    return closedEligibility("invalid_advance_policy", {
+      acceptedTotalMinor,
+      currentAdvancePolicyId: policy.id,
+      totalPaidMinor,
+      fullyPaid
+    });
+  }
+  let required;
+  try {
+    required = requiredAdvanceMinor(accepted, policy.requiredAdvanceBps);
+  } catch (error) {
+    if (error instanceof AdvancePaymentError) {
+      return closedEligibility("overflow", {
+        acceptedTotalMinor,
+        currentAdvancePolicyId: policy.id,
+        requiredAdvanceBps: policy.requiredAdvanceBps,
+        totalPaidMinor,
+        fullyPaid
+      });
+    }
+    throw error;
+  }
+  const remaining = remainingAdvanceMinor(required, totalPaid);
+  return {
+    eligible: true,
+    reason: null,
+    acceptedTotalMinor,
+    currentAdvancePolicyId: policy.id,
+    requiredAdvanceBps: policy.requiredAdvanceBps,
+    requiredAdvanceMinor: minorToString(required),
+    totalPaidMinor,
+    remainingAdvanceMinor: minorToString(remaining),
+    advanceSatisfied: totalPaid >= required,
+    fullyPaid
+  };
+}
+var PAYMENT_DESK_HISTORY_LIMIT = 100;
+var PAYMENT_DESK_PAID_EXCEEDS_TOTAL = "\u0645\u062C\u0645\u0648\u0639 \u0627\u0644\u062F\u0641\u0639\u0627\u062A \u0627\u0644\u0645\u0624\u0643\u062F\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u062A\u0639\u0627\u0642\u062F\u064A\u061B \u064A\u0644\u0632\u0645 \u062A\u062F\u0642\u064A\u0642 \u0627\u0644\u0633\u062C\u0644 \u0642\u0628\u0644 \u0623\u064A \u0625\u062C\u0631\u0627\u0621.";
+var PAYMENT_DESK_FULLY_PAID = "\u062A\u0645 \u0633\u062F\u0627\u062F \u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u062A\u0639\u0627\u0642\u062F\u064A \u0628\u0627\u0644\u0643\u0627\u0645\u0644.";
+var ACCEPTED_TOTAL_ALREADY_SET = "\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u0645\u062D\u062F\u062F \u0645\u0633\u0628\u0642\u0627\u064B \u0648\u0644\u0627 \u064A\u062A\u063A\u064A\u0631";
+var ACCEPTED_TOTAL_RESERVATION_STARTED = "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u0628\u0639\u062F \u0628\u062F\u0621 \u062D\u062C\u0632 \u0627\u0644\u0645\u0648\u0627\u062F";
+var CANONICAL_LOOKUP_PATTERN = /^[A-Z0-9]+(?:-[A-Z0-9]+){1,4}$/;
+function normalizeCanonicalLookup(value) {
+  if (typeof value !== "string") {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u0645\u0631\u062C\u0639\u064A \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const normalized = value.trim().toUpperCase();
+  if (!normalized || normalized.length > 32 || !CANONICAL_LOOKUP_PATTERN.test(normalized)) {
+    throw new AdvancePaymentError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u0645\u0631\u062C\u0639\u064A \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  return normalized;
+}
+async function readPaymentDesk(reader, canonicalNumberInput) {
+  const canonicalNumber = normalizeCanonicalLookup(canonicalNumberInput);
+  const [order] = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    customerName: doorOrders.customerName,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+    approvedBomRuleSetId: doorOrders.approvedBomRuleSetId
+  }).from(doorOrders).where(eq5(doorOrders.canonicalNumber, canonicalNumber)).limit(1);
+  if (!order || !order.canonicalNumber) {
+    throw new AdvancePaymentError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const totalPaid = await sumConfirmedPayments(reader, order.id);
+  const historyRows = await reader.select({
+    id: orderPayments.id,
+    amountMinor: orderPayments.amountMinor,
+    reference: orderPayments.reference,
+    receivedAt: orderPayments.receivedAt
+  }).from(orderPayments).where(eq5(orderPayments.doorOrderId, order.id)).orderBy(desc2(orderPayments.receivedAt), desc2(orderPayments.id)).limit(PAYMENT_DESK_HISTORY_LIMIT + 1);
+  const payments = historyRows.slice(0, PAYMENT_DESK_HISTORY_LIMIT).map((row) => {
+    const amount = parseExactMinor(row.amountMinor);
+    return {
+      id: row.id,
+      amountMinor: amount != null && amount > 0n && amount <= MAX_SIGNED_BIGINT ? minorToString(amount) : null,
+      reference: row.reference ?? null,
+      receivedAt: Number(row.receivedAt)
+    };
+  });
+  const acceptedRaw = order.acceptedTotalMinor;
+  const acceptedParsed = acceptedRaw == null ? null : parseExactMinor(acceptedRaw);
+  const accepted = acceptedParsed != null && acceptedParsed > 0n && acceptedParsed <= MAX_SIGNED_BIGINT ? acceptedParsed : null;
+  const paymentOrder = {
+    id: order.id,
+    canonicalNumber: order.canonicalNumber,
+    commercialStatus: order.commercialStatus,
+    materialState: order.materialState,
+    acceptedTotalMinor: order.acceptedTotalMinor,
+    approvedBomRuleSetId: order.approvedBomRuleSetId
+  };
+  let recordPaymentBlockReason = null;
+  try {
+    await assertConfirmedPaymentAllowed(reader, paymentOrder);
+  } catch (error) {
+    if (!(error instanceof AdvancePaymentError)) throw error;
+    recordPaymentBlockReason = error.message;
+  }
+  if (recordPaymentBlockReason == null && accepted == null) {
+    recordPaymentBlockReason = CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL;
+  }
+  if (recordPaymentBlockReason == null && totalPaid == null) {
+    recordPaymentBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
+  }
+  if (recordPaymentBlockReason == null && accepted != null && totalPaid != null) {
+    if (totalPaid > accepted) recordPaymentBlockReason = PAYMENT_DESK_PAID_EXCEEDS_TOTAL;
+    else if (totalPaid === accepted) recordPaymentBlockReason = PAYMENT_DESK_FULLY_PAID;
+  }
+  let setAcceptedTotalBlockReason = null;
+  try {
+    assertLifecycleOrder(paymentOrder, true);
+  } catch (error) {
+    if (!(error instanceof AdvancePaymentError)) throw error;
+    setAcceptedTotalBlockReason = error.message;
+  }
+  if (setAcceptedTotalBlockReason == null && acceptedRaw != null) {
+    setAcceptedTotalBlockReason = ACCEPTED_TOTAL_ALREADY_SET;
+  }
+  if (setAcceptedTotalBlockReason == null && !ACCEPTED_TOTAL_MATERIAL_STATES.has(order.materialState ?? "")) {
+    setAcceptedTotalBlockReason = ACCEPTED_TOTAL_RESERVATION_STARTED;
+  }
+  if (setAcceptedTotalBlockReason == null && totalPaid == null) {
+    setAcceptedTotalBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
+  }
+  const financialDataVerified = accepted != null && totalPaid != null && totalPaid <= accepted;
+  return {
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    customerName: order.customerName,
+    commercialStatus: order.commercialStatus,
+    materialState: order.materialState,
+    acceptedTotalMinor: accepted != null ? minorToString(accepted) : null,
+    totalPaidMinor: totalPaid != null ? minorToString(totalPaid) : null,
+    remainingMinor: financialDataVerified ? minorToString(accepted - totalPaid) : null,
+    financialDataVerified,
+    payments,
+    paymentsTruncated: historyRows.length > PAYMENT_DESK_HISTORY_LIMIT,
+    canRecordPayment: recordPaymentBlockReason == null,
+    recordPaymentBlockReason,
+    canSetAcceptedTotal: setAcceptedTotalBlockReason == null,
+    setAcceptedTotalBlockReason,
+    minimumAcceptedTotalMinor: setAcceptedTotalBlockReason == null && totalPaid != null && totalPaid > 0n ? minorToString(totalPaid) : null
+  };
+}
+
+// server/reservation.ts
+var RESERVATION_ALLOCATOR_LOCK = "sindian_inventory_reservation_allocator";
+var LOCK_TIMEOUT_SECONDS = 15;
+var RESERVATION_ALLOCATED_EVENT = "order.reservation.allocated";
+var RESERVATION_REALLOCATED_EVENT = "order.reservation.reallocated";
+var RESERVATION_PRIORITY_EVENT = "order.reservation_priority.overridden";
+var RESERVATION_CACHE_REPAIRED_EVENT = "inventory.reservation_cache.repaired";
+var RESERVABLE_MATERIAL_STATES = /* @__PURE__ */ new Set([
+  "pending_materials",
+  "partially_reserved",
+  "fully_reserved"
+]);
+var ReservationError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "ReservationError";
+    this.code = code;
+  }
+};
+var RESERVABLE_MATERIAL_STATE_LIST = [
+  "pending_materials",
+  "partially_reserved",
+  "fully_reserved"
+];
+function isReservableMaterialState(value) {
+  return RESERVABLE_MATERIAL_STATES.has(value);
+}
+function databaseErrorParts2(error) {
+  const found = [];
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    found.push({
+      errno: typeof record.errno === "number" ? record.errno : null,
+      code: typeof record.code === "string" ? record.code : "",
+      sqlState: typeof record.sqlState === "string" ? record.sqlState : ""
+    });
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return found;
+}
+function conflictFromReservationDatabaseError(error) {
+  for (const part of databaseErrorParts2(error)) {
+    if (part.errno === 1062 || part.errno === 1205 || part.errno === 1213 || part.errno === 1644 || part.errno === 3819 || part.sqlState === "45000" || part.code === "ER_DUP_ENTRY" || part.code === "ER_LOCK_WAIT_TIMEOUT" || part.code === "ER_LOCK_DEADLOCK" || part.code === "ER_SIGNAL_EXCEPTION" || part.code === "ER_CHECK_CONSTRAINT_VIOLATED") {
+      return new ReservationError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062D\u062C\u0632 \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+    }
+  }
+  return null;
+}
+function rethrowReservation(error) {
+  if (error instanceof ReservationError) throw error;
+  if (error instanceof AdvancePaymentError) {
+    throw new ReservationError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062D\u062C\u0632 \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+  }
+  const conflict2 = conflictFromReservationDatabaseError(error);
+  if (conflict2) throw conflict2;
+  throw error;
+}
+function corruptOlder() {
+  throw new ReservationError("CONFLICT", "\u062D\u0627\u0644\u0629 \u062D\u062C\u0632 \u0637\u0644\u0628 \u0623\u0642\u062F\u0645 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+}
+function requireActor3(actorStaffUserId) {
+  if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
+    throw new ReservationError("CONFLICT", "\u0647\u0648\u064A\u0629 \u0627\u0644\u0645\u0648\u0638\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+}
+function insertIdOf4(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) && insertId > 0 ? insertId : 0;
+}
+function legalAllocation(physicalFree, olderUnmet, unmet) {
+  return Math.max(0, Math.min(unmet, physicalFree - olderUnmet));
+}
+function deriveMaterialState(lines) {
+  if (lines.length === 0) return "pending_materials";
+  const allFull = lines.every((line) => line.reservedQty === line.requiredQty);
+  const allEmpty = lines.every((line) => line.reservedQty === 0);
+  if (allFull) return "fully_reserved";
+  if (allEmpty) return "pending_materials";
+  return "partially_reserved";
+}
+async function withReservationAllocator(work) {
+  const conn = await pool.getConnection();
+  let locked = false;
+  try {
+    const [rows] = await conn.query("SELECT GET_LOCK(?, ?) AS locked", [
+      RESERVATION_ALLOCATOR_LOCK,
+      LOCK_TIMEOUT_SECONDS
+    ]);
+    locked = Number(rows[0]?.locked) === 1;
+    if (!locked) throw new ReservationError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062D\u062C\u0632 \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+    const connDb = drizzle4(conn, { schema: schema_exports, mode: "default" });
+    return await work(connDb);
+  } catch (error) {
+    throw rethrowReservation(error);
+  } finally {
+    if (!locked) {
+      conn.release();
+    } else {
+      try {
+        const [rows] = await conn.query("SELECT RELEASE_LOCK(?) AS released", [
+          RESERVATION_ALLOCATOR_LOCK
+        ]);
+        if (Number(rows[0]?.released) === 1) conn.release();
+        else conn.destroy();
+      } catch {
+        conn.destroy();
+      }
+    }
+  }
+}
+async function paidMinor(reader, orderId7) {
+  const rows = await reader.select({ amountMinor: orderPayments.amountMinor }).from(orderPayments).where(eq6(orderPayments.doorOrderId, orderId7));
+  let total = 0n;
+  for (const row of rows) {
+    const amount = typeof row.amountMinor === "bigint" ? row.amountMinor : null;
+    if (amount == null || amount <= 0n) {
+      throw new ReservationError("CONFLICT", "\u062F\u0641\u0639\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    }
+    total += amount;
+  }
+  return total;
+}
+async function policyBps(reader, policyId) {
+  const [policy] = await reader.select({
+    id: advancePolicies.id,
+    requiredAdvanceBps: advancePolicies.requiredAdvanceBps
+  }).from(advancePolicies).where(eq6(advancePolicies.id, policyId)).limit(1);
+  if (!policy) return null;
+  if (!Number.isInteger(policy.requiredAdvanceBps) || policy.requiredAdvanceBps < 0 || policy.requiredAdvanceBps > 1e4) {
+    return null;
+  }
+  return policy.requiredAdvanceBps;
+}
+async function currentPolicy(reader) {
+  const [policy] = await reader.select({
+    id: advancePolicies.id,
+    requiredAdvanceBps: advancePolicies.requiredAdvanceBps
+  }).from(advancePolicies).where(eq6(advancePolicies.isCurrent, 1)).limit(1);
+  if (!policy) return null;
+  if (!Number.isInteger(policy.requiredAdvanceBps) || policy.requiredAdvanceBps < 0 || policy.requiredAdvanceBps > 1e4) {
+    return null;
+  }
+  return { id: policy.id, bps: policy.requiredAdvanceBps };
+}
+function advanceMet(accepted, bps, paid) {
+  return paid >= requiredAdvanceMinor(accepted, bps);
+}
+async function orderAdvanceMet(reader, order, current) {
+  if (order.acceptedTotalMinor == null || order.acceptedTotalMinor <= 0n) {
+    return { met: false, policyId: null };
+  }
+  const policyId = order.reservationAdvancePolicyId ?? current?.id ?? null;
+  if (policyId == null) return { met: false, policyId: null };
+  const bps = order.reservationAdvancePolicyId != null ? await policyBps(reader, order.reservationAdvancePolicyId) : current?.bps ?? null;
+  if (bps == null) return { met: false, policyId };
+  const paid = await paidMinor(reader, order.id);
+  return { met: advanceMet(order.acceptedTotalMinor, bps, paid), policyId };
+}
+function snapshotAuditMatches(afterJson, snapshotId) {
+  const after = afterJson;
+  return after?.snapshotId === snapshotId;
+}
+async function loadLinesForItems(tx, itemIds) {
+  if (itemIds.length === 0) return [];
+  return tx.select({
+    id: reservationLines.id,
+    doorOrderId: reservationLines.doorOrderId,
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    inventoryItemId: reservationLines.inventoryItemId,
+    reservedQty: reservationLines.reservedQty,
+    status: reservationLines.status
+  }).from(reservationLines).where(inArray(reservationLines.inventoryItemId, itemIds));
+}
+async function reserveOrder(actorStaffUserId, orderId7, now = Date.now()) {
+  requireActor3(actorStaffUserId);
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new ReservationError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  return withReservationAllocator(
+    (connDb) => connDb.transaction((tx) => reserveOrderInTx(tx, actorStaffUserId, orderId7, now))
+  );
+}
+async function reserveOrderInTx(tx, actorStaffUserId, orderId7, now) {
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    priorityAt: doorOrders.priorityAt,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+    reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId
+  }).from(doorOrders).where(eq6(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) throw new ReservationError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  if (!order.canonicalNumber || order.commercialStatus == null) {
+    throw new ReservationError("CONFLICT", "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629");
+  }
+  if (order.commercialStatus !== "approved") {
+    throw new ReservationError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062D\u062C\u0632 \u0627\u0644\u0645\u0648\u0627\u062F \u0625\u0644\u0627 \u0644\u0637\u0644\u0628 \u0645\u0639\u062A\u0645\u062F");
+  }
+  if (!RESERVABLE_MATERIAL_STATES.has(order.materialState)) {
+    throw new ReservationError("CONFLICT", "\u062D\u0627\u0644\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0644\u0627 \u062A\u0633\u0645\u062D \u0628\u0627\u0644\u062D\u062C\u0632");
+  }
+  if (order.priorityAt == null) {
+    throw new ReservationError("CONFLICT", "\u0627\u0644\u0637\u0644\u0628 \u0628\u0644\u0627 \u0623\u0648\u0644\u0648\u064A\u0629 \u062D\u062C\u0632");
+  }
+  const priorityAt = order.priorityAt;
+  const [snapshot] = await tx.select({ id: bomSnapshots.id }).from(bomSnapshots).where(eq6(bomSnapshots.doorOrderId, order.id)).for("update").limit(1);
+  if (!snapshot) throw new ReservationError("CONFLICT", "\u0644\u0627 \u062A\u0648\u062C\u062F \u0644\u0642\u0637\u0629 \u0645\u0648\u0627\u062F \u0644\u0644\u0637\u0644\u0628");
+  const [audit] = await tx.select({ afterJson: auditEvents.afterJson }).from(auditEvents).where(
+    and5(
+      eq6(auditEvents.entityType, "door_order"),
+      eq6(auditEvents.entityId, order.id),
+      eq6(auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+    )
+  ).limit(1);
+  if (!audit || !snapshotAuditMatches(audit.afterJson, snapshot.id)) {
+    throw new ReservationError("CONFLICT", "\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642");
+  }
+  const lines = await tx.select({
+    id: bomSnapshotLines.id,
+    lineNumber: bomSnapshotLines.lineNumber,
+    inventoryItemId: bomSnapshotLines.inventoryItemId,
+    requiredQty: bomSnapshotLines.requiredQty,
+    unit: bomSnapshotLines.unit
+  }).from(bomSnapshotLines).where(eq6(bomSnapshotLines.snapshotId, snapshot.id)).orderBy(asc2(bomSnapshotLines.lineNumber), asc2(bomSnapshotLines.id));
+  if (lines.length === 0) throw new ReservationError("CONFLICT", "\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0628\u0644\u0627 \u0645\u062A\u0637\u0644\u0628\u0627\u062A");
+  for (const line of lines) {
+    if (!Number.isInteger(line.requiredQty) || line.requiredQty <= 0) {
+      throw new ReservationError("CONFLICT", "\u0643\u0645\u064A\u0629 \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    }
+  }
+  const itemIds = [...new Set(lines.map((line) => line.inventoryItemId))].sort((a, b) => a - b);
+  const items = /* @__PURE__ */ new Map();
+  for (const itemId of itemIds) {
+    const [item] = await tx.select({
+      id: inventoryItems.id,
+      unit: inventoryItems.unit,
+      currentQty: inventoryItems.currentQty,
+      reservedQty: inventoryItems.reservedQty
+    }).from(inventoryItems).where(eq6(inventoryItems.id, itemId)).for("update").limit(1);
+    if (!item) throw new ReservationError("CONFLICT", "\u0645\u0627\u062F\u0629 \u0627\u0644\u0644\u0642\u0637\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+    items.set(itemId, item);
+  }
+  for (const line of lines) {
+    if (items.get(line.inventoryItemId)?.unit !== line.unit) {
+      throw new ReservationError("CONFLICT", "\u0648\u062D\u062F\u0629 \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0644\u0627 \u062A\u0637\u0627\u0628\u0642 \u0648\u062D\u062F\u0629 \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+    }
+  }
+  const current = await currentPolicy(tx);
+  const decision = await orderAdvanceMet(tx, order, current);
+  if (!decision.met || decision.policyId == null) {
+    throw new ReservationError("CONFLICT", "\u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629");
+  }
+  const existingLines = await loadLinesForItems(tx, itemIds);
+  const active = existingLines.filter((line) => line.status === "active");
+  for (const itemId of itemIds) {
+    const cache = items.get(itemId).reservedQty;
+    const sum = active.filter((line) => line.inventoryItemId === itemId).reduce((total, line) => total + line.reservedQty, 0);
+    if (cache !== sum) throw new ReservationError("CONFLICT", "\u0630\u0627\u0643\u0631\u0629 \u0627\u0644\u062D\u062C\u0632 \u0644\u0627 \u062A\u0637\u0627\u0628\u0642 \u0633\u0637\u0648\u0631 \u0627\u0644\u062D\u062C\u0632");
+  }
+  const olderUnmet = await olderUnmetByItem(
+    tx,
+    { id: order.id, priorityAt },
+    itemIds,
+    items,
+    current
+  );
+  const reservedByLine = /* @__PURE__ */ new Map();
+  for (const line of existingLines) {
+    const prior = reservedByLine.get(line.bomSnapshotLineId);
+    if (prior) throw new ReservationError("CONFLICT", "\u0633\u062C\u0644 \u0627\u0644\u062D\u062C\u0632 \u0645\u0643\u0631\u0631 \u0644\u0646\u0641\u0633 \u0628\u0646\u062F \u0627\u0644\u0644\u0642\u0637\u0629");
+    reservedByLine.set(line.bomSnapshotLineId, line);
+  }
+  const beforeReserved = /* @__PURE__ */ new Map();
+  for (const line of lines) {
+    const existing = reservedByLine.get(line.id);
+    beforeReserved.set(line.id, existing?.status === "active" ? existing.reservedQty : 0);
+  }
+  const deltas = [];
+  let allocated = 0;
+  for (const line of lines) {
+    const before = beforeReserved.get(line.id) ?? 0;
+    const unmet = line.requiredQty - before;
+    const item = items.get(line.inventoryItemId);
+    const physicalFree = item.currentQty - item.reservedQty;
+    const grant = legalAllocation(physicalFree, olderUnmet.get(line.inventoryItemId) ?? 0, Math.max(unmet, 0));
+    if (grant <= 0) continue;
+    const after = before + grant;
+    if (after > line.requiredQty || after <= 0) {
+      throw new ReservationError("CONFLICT", "\u0627\u0644\u062D\u062C\u0632 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u062D\u062A\u064A\u0627\u062C \u0627\u0644\u0644\u0642\u0637\u0629");
+    }
+    const existing = reservedByLine.get(line.id);
+    if (existing && existing.doorOrderId !== order.id) {
+      throw new ReservationError("CONFLICT", "\u0628\u0646\u062F \u0627\u0644\u0644\u0642\u0637\u0629 \u0645\u0631\u062A\u0628\u0637 \u0628\u062D\u062C\u0632 \u0637\u0644\u0628 \u0622\u062E\u0631");
+    }
+    if (existing?.status === "consumed") {
+      throw new ReservationError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0639\u0627\u062F\u0629 \u062A\u0641\u0639\u064A\u0644 \u062D\u062C\u0632 \u0645\u0633\u062A\u0647\u0644\u0643");
+    }
+    if (existing?.status === "active" || existing?.status === "cancelled") {
+      await tx.update(reservationLines).set({ reservedQty: after, updatedAt: now, status: "active" }).where(eq6(reservationLines.id, existing.id));
+    } else if (!existing) {
+      const inserted = await tx.insert(reservationLines).values({
+        doorOrderId: order.id,
+        bomSnapshotLineId: line.id,
+        inventoryItemId: line.inventoryItemId,
+        reservedQty: after,
+        status: "active",
+        createdByStaffUserId: actorStaffUserId,
+        createdAt: now,
+        updatedAt: now
+      });
+      if (insertIdOf4(inserted) <= 0) throw new Error("reservation line id was not created");
+    } else {
+      throw new ReservationError("CONFLICT", "\u062D\u0627\u0644\u0629 \u0633\u0637\u0631 \u0627\u0644\u062D\u062C\u0632 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    }
+    item.reservedQty += grant;
+    await tx.update(inventoryItems).set({ reservedQty: item.reservedQty, updatedAt: now }).where(eq6(inventoryItems.id, item.id));
+    allocated += grant;
+    deltas.push({ line, before, after });
+  }
+  const reservedNow = new Map(beforeReserved);
+  for (const delta of deltas) reservedNow.set(delta.line.id, delta.after);
+  const summary = lines.map((line) => ({
+    requiredQty: line.requiredQty,
+    reservedQty: reservedNow.get(line.id) ?? 0
+  }));
+  const materialState = deriveMaterialState(summary);
+  let policyId = order.reservationAdvancePolicyId;
+  if (allocated > 0 && policyId == null) {
+    policyId = decision.policyId;
+    await tx.update(doorOrders).set({ reservationAdvancePolicyId: policyId, materialState, updatedAt: now }).where(eq6(doorOrders.id, order.id));
+  } else if (materialState !== order.materialState) {
+    await tx.update(doorOrders).set({ materialState, updatedAt: now }).where(eq6(doorOrders.id, order.id));
+  }
+  const changed = allocated > 0 || materialState !== order.materialState;
+  if (changed) {
+    await tx.insert(auditEvents).values({
+      eventType: RESERVATION_ALLOCATED_EVENT,
+      entityType: "door_order",
+      entityId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      actorStaffUserId,
+      occurredAt: now,
+      beforeJson: {
+        snapshotId: snapshot.id,
+        reservationAdvancePolicyId: order.reservationAdvancePolicyId,
+        materialState: order.materialState,
+        lines: deltas.map((delta) => ({
+          snapshotLineId: delta.line.id,
+          inventoryItemId: delta.line.inventoryItemId,
+          reservedQty: delta.before
+        }))
+      },
+      afterJson: {
+        snapshotId: snapshot.id,
+        reservationAdvancePolicyId: policyId,
+        materialState,
+        lines: deltas.map((delta) => ({
+          snapshotLineId: delta.line.id,
+          inventoryItemId: delta.line.inventoryItemId,
+          reservedQty: delta.after
+        }))
+      }
+    });
+  }
+  return {
+    applied: changed,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    materialState,
+    reservationAdvancePolicyId: policyId,
+    lines: lines.map((line) => {
+      const reservedQty = reservedNow.get(line.id) ?? 0;
+      return {
+        snapshotLineId: line.id,
+        inventoryItemId: line.inventoryItemId,
+        requiredQty: line.requiredQty,
+        reservedQty,
+        shortageQty: line.requiredQty - reservedQty,
+        unit: line.unit
+      };
+    })
+  };
+}
+async function olderUnmetByItem(tx, target, itemIds, items, current) {
+  const unmet = /* @__PURE__ */ new Map();
+  const itemIdSet = new Set(itemIds);
+  const older = await tx.select({
+    id: doorOrders.id,
+    priorityAt: doorOrders.priorityAt,
+    materialState: doorOrders.materialState,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+    reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId,
+    canonicalNumber: doorOrders.canonicalNumber
+  }).from(doorOrders).where(
+    and5(
+      eq6(doorOrders.commercialStatus, "approved"),
+      sql2`${doorOrders.canonicalNumber} IS NOT NULL`,
+      sql2`${doorOrders.priorityAt} IS NOT NULL`,
+      inArray(doorOrders.materialState, [...RESERVABLE_MATERIAL_STATE_LIST]),
+      or(
+        sql2`${doorOrders.priorityAt} < ${target.priorityAt}`,
+        and5(
+          eq6(doorOrders.priorityAt, target.priorityAt),
+          sql2`${doorOrders.id} < ${target.id}`
+        )
+      )
+    )
+  );
+  if (older.length === 0) return unmet;
+  const orderIds = older.map((row) => row.id);
+  const snapshots = await tx.select({ id: bomSnapshots.id, doorOrderId: bomSnapshots.doorOrderId }).from(bomSnapshots).where(inArray(bomSnapshots.doorOrderId, orderIds));
+  const snapshotsByOrder = /* @__PURE__ */ new Map();
+  for (const row of snapshots) {
+    const list = snapshotsByOrder.get(row.doorOrderId) ?? [];
+    list.push(row.id);
+    snapshotsByOrder.set(row.doorOrderId, list);
+  }
+  const snapshotIds = snapshots.map((row) => row.id);
+  const requirements = snapshotIds.length ? await tx.select({
+    id: bomSnapshotLines.id,
+    snapshotId: bomSnapshotLines.snapshotId,
+    inventoryItemId: bomSnapshotLines.inventoryItemId,
+    requiredQty: bomSnapshotLines.requiredQty,
+    unit: bomSnapshotLines.unit
+  }).from(bomSnapshotLines).where(inArray(bomSnapshotLines.snapshotId, snapshotIds)) : [];
+  const linesBySnapshot = /* @__PURE__ */ new Map();
+  for (const line of requirements) {
+    const list = linesBySnapshot.get(line.snapshotId) ?? [];
+    list.push(line);
+    linesBySnapshot.set(line.snapshotId, list);
+  }
+  const history = await tx.select({
+    id: reservationLines.id,
+    doorOrderId: reservationLines.doorOrderId,
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    inventoryItemId: reservationLines.inventoryItemId,
+    reservedQty: reservationLines.reservedQty,
+    status: reservationLines.status
+  }).from(reservationLines).where(inArray(reservationLines.doorOrderId, orderIds));
+  const historyByOrder = /* @__PURE__ */ new Map();
+  for (const row of history) {
+    const list = historyByOrder.get(row.doorOrderId) ?? [];
+    list.push(row);
+    historyByOrder.set(row.doorOrderId, list);
+  }
+  const policyCache = /* @__PURE__ */ new Map();
+  for (const candidate of older) {
+    const gaps = await olderProtectedGaps(
+      tx,
+      candidate,
+      itemIdSet,
+      items,
+      current,
+      snapshotsByOrder.get(candidate.id) ?? [],
+      linesBySnapshot,
+      historyByOrder.get(candidate.id) ?? [],
+      policyCache
+    );
+    if (!gaps) continue;
+    for (const [itemId, qty] of gaps) {
+      unmet.set(itemId, (unmet.get(itemId) ?? 0) + qty);
+    }
+  }
+  return unmet;
+}
+async function olderProtectedGaps(tx, candidate, itemIds, items, current, snapshotIds, linesBySnapshot, history, policyCache) {
+  if (candidate.priorityAt == null || !isReservableMaterialState(candidate.materialState)) {
+    corruptOlder();
+  }
+  if (snapshotIds.length > 1) corruptOlder();
+  const snapshotId = snapshotIds[0] ?? null;
+  if (snapshotId == null) {
+    if (candidate.materialState !== "pending_materials" || history.length > 0 || candidate.reservationAdvancePolicyId != null) {
+      corruptOlder();
+    }
+    return null;
+  }
+  const [proof] = await tx.select({ afterJson: auditEvents.afterJson }).from(auditEvents).where(
+    and5(
+      eq6(auditEvents.entityType, "door_order"),
+      eq6(auditEvents.entityId, candidate.id),
+      eq6(auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+    )
+  ).limit(1);
+  if (!proof || !snapshotAuditMatches(proof.afterJson, snapshotId)) corruptOlder();
+  const snapshotLines = linesBySnapshot.get(snapshotId) ?? [];
+  const lineById = new Map(snapshotLines.map((line) => [line.id, line]));
+  const seenHistory = /* @__PURE__ */ new Set();
+  const activeByLine = /* @__PURE__ */ new Map();
+  for (const row of history) {
+    if (seenHistory.has(row.bomSnapshotLineId)) corruptOlder();
+    seenHistory.add(row.bomSnapshotLineId);
+    const requirement = lineById.get(row.bomSnapshotLineId);
+    if (!requirement || requirement.inventoryItemId !== row.inventoryItemId) corruptOlder();
+    if (row.status === "consumed" || row.status !== "active" && row.status !== "cancelled") {
+      corruptOlder();
+    }
+    if (!Number.isInteger(row.reservedQty) || row.reservedQty < 0) corruptOlder();
+    if (row.status === "cancelled" && row.reservedQty !== 0) corruptOlder();
+    if (row.status === "active") {
+      if (row.reservedQty <= 0 || row.reservedQty > requirement.requiredQty) corruptOlder();
+      activeByLine.set(row.bomSnapshotLineId, row.reservedQty);
+    }
+  }
+  const relevant = snapshotLines.filter((line) => itemIds.has(line.inventoryItemId));
+  for (const line of relevant) {
+    if (!Number.isInteger(line.requiredQty) || line.requiredQty <= 0) corruptOlder();
+    const item = items.get(line.inventoryItemId);
+    if (!item || item.unit !== line.unit) corruptOlder();
+    const reserved = activeByLine.get(line.id) ?? 0;
+    if (reserved > line.requiredQty) corruptOlder();
+  }
+  if (relevant.length === 0) return null;
+  if (candidate.acceptedTotalMinor == null) {
+    if (history.length > 0 || candidate.reservationAdvancePolicyId != null || candidate.materialState !== "pending_materials") {
+      corruptOlder();
+    }
+    return null;
+  }
+  if (candidate.acceptedTotalMinor <= 0n) corruptOlder();
+  let bps;
+  if (candidate.reservationAdvancePolicyId != null) {
+    const policyId = candidate.reservationAdvancePolicyId;
+    if (!policyCache.has(policyId)) policyCache.set(policyId, await policyBps(tx, policyId));
+    bps = policyCache.get(policyId) ?? null;
+    if (bps == null) corruptOlder();
+  } else if (current == null) {
+    corruptOlder();
+  } else {
+    bps = current.bps;
+  }
+  if (bps == null) corruptOlder();
+  const paid = await paidMinor(tx, candidate.id);
+  let met = false;
+  try {
+    met = advanceMet(candidate.acceptedTotalMinor, bps, paid);
+  } catch (error) {
+    if (error instanceof AdvancePaymentError) corruptOlder();
+    throw error;
+  }
+  if (!met) return null;
+  const gaps = /* @__PURE__ */ new Map();
+  for (const line of relevant) {
+    const reserved = activeByLine.get(line.id) ?? 0;
+    const gap = line.requiredQty - reserved;
+    if (gap > 0) gaps.set(line.inventoryItemId, (gaps.get(line.inventoryItemId) ?? 0) + gap);
+  }
+  return gaps;
+}
+async function reservationStatus(orderId7) {
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new ReservationError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const [order] = await db.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId
+  }).from(doorOrders).where(eq6(doorOrders.id, orderId7)).limit(1);
+  if (!order) throw new ReservationError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  if (order.commercialStatus == null || !order.canonicalNumber) {
+    throw new ReservationError("CONFLICT", "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629");
+  }
+  if (!isReservableMaterialState(order.materialState)) {
+    throw new ReservationError("CONFLICT", "\u062D\u0627\u0644\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0644\u0627 \u062A\u0633\u0645\u062D \u0628\u0627\u0644\u062D\u062C\u0632");
+  }
+  const [snapshot] = await db.select({ id: bomSnapshots.id }).from(bomSnapshots).where(eq6(bomSnapshots.doorOrderId, order.id)).limit(1);
+  if (!snapshot) throw new ReservationError("CONFLICT", "\u0644\u0627 \u062A\u0648\u062C\u062F \u0644\u0642\u0637\u0629 \u0645\u0648\u0627\u062F \u0644\u0644\u0637\u0644\u0628");
+  const lines = await db.select({
+    id: bomSnapshotLines.id,
+    inventoryItemId: bomSnapshotLines.inventoryItemId,
+    requiredQty: bomSnapshotLines.requiredQty,
+    unit: bomSnapshotLines.unit
+  }).from(bomSnapshotLines).where(eq6(bomSnapshotLines.snapshotId, snapshot.id)).orderBy(asc2(bomSnapshotLines.lineNumber), asc2(bomSnapshotLines.id));
+  const active = lines.length ? await db.select({
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    reservedQty: reservationLines.reservedQty
+  }).from(reservationLines).where(
+    and5(
+      eq6(reservationLines.doorOrderId, order.id),
+      eq6(reservationLines.status, "active")
+    )
+  ) : [];
+  const byLine = new Map(active.map((row) => [row.bomSnapshotLineId, row.reservedQty]));
+  return {
+    applied: false,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    materialState: order.materialState,
+    reservationAdvancePolicyId: order.reservationAdvancePolicyId,
+    lines: lines.map((line) => {
+      const reservedQty = byLine.get(line.id) ?? 0;
+      return {
+        snapshotLineId: line.id,
+        inventoryItemId: line.inventoryItemId,
+        requiredQty: line.requiredQty,
+        reservedQty,
+        shortageQty: line.requiredQty - reservedQty,
+        unit: line.unit
+      };
+    })
+  };
+}
+async function overrideReservationPriority(actorStaffUserId, orderId7, priorityAt, now = Date.now()) {
+  requireActor3(actorStaffUserId);
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new ReservationError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  if (!Number.isInteger(priorityAt) || priorityAt <= 0) {
+    throw new ReservationError("BAD_REQUEST", "\u0623\u0648\u0644\u0648\u064A\u0629 \u0627\u0644\u062D\u062C\u0632 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+  return withReservationAllocator(
+    (connDb) => connDb.transaction(async (tx) => {
+      const [order] = await tx.select({
+        id: doorOrders.id,
+        canonicalNumber: doorOrders.canonicalNumber,
+        commercialStatus: doorOrders.commercialStatus,
+        materialState: doorOrders.materialState,
+        priorityAt: doorOrders.priorityAt,
+        reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId
+      }).from(doorOrders).where(eq6(doorOrders.id, orderId7)).for("update").limit(1);
+      if (!order) throw new ReservationError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+      if (order.commercialStatus !== "approved" || order.materialState !== "pending_materials") {
+        throw new ReservationError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0623\u0648\u0644\u0648\u064A\u0629 \u0628\u0639\u062F \u0628\u062F\u0621 \u0627\u0644\u062D\u062C\u0632");
+      }
+      if (order.reservationAdvancePolicyId != null) {
+        throw new ReservationError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0623\u0648\u0644\u0648\u064A\u0629 \u0628\u0639\u062F \u0627\u0644\u062A\u0632\u0627\u0645 \u0627\u0644\u062D\u062C\u0632");
+      }
+      const [history] = await tx.select({ id: reservationLines.id }).from(reservationLines).where(eq6(reservationLines.doorOrderId, order.id)).limit(1);
+      if (history) throw new ReservationError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0623\u0648\u0644\u0648\u064A\u0629 \u0628\u0639\u062F \u0648\u062C\u0648\u062F \u0633\u062C\u0644 \u062D\u062C\u0632");
+      if (order.priorityAt === priorityAt) {
+        return { orderId: order.id, priorityAt };
+      }
+      await tx.update(doorOrders).set({ priorityAt, updatedAt: now }).where(eq6(doorOrders.id, order.id));
+      await tx.insert(auditEvents).values({
+        eventType: RESERVATION_PRIORITY_EVENT,
+        entityType: "door_order",
+        entityId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        actorStaffUserId,
+        occurredAt: now,
+        beforeJson: { priorityAt: order.priorityAt },
+        afterJson: { priorityAt }
+      });
+      return { orderId: order.id, priorityAt };
+    })
+  );
+}
+async function reconcileReservationsAfterStocktake(tx, actorStaffUserId, counted, now) {
+  const countedItemIds = [...counted.keys()];
+  const finalReservedByItem = /* @__PURE__ */ new Map();
+  for (const itemId of countedItemIds) finalReservedByItem.set(itemId, 0);
+  if (countedItemIds.length === 0) return { finalReservedByItem };
+  const items = await tx.select({
+    id: inventoryItems.id,
+    currentQty: inventoryItems.currentQty,
+    reservedQty: inventoryItems.reservedQty
+  }).from(inventoryItems).where(inArray(inventoryItems.id, countedItemIds));
+  const active = await tx.select({
+    id: reservationLines.id,
+    doorOrderId: reservationLines.doorOrderId,
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    inventoryItemId: reservationLines.inventoryItemId,
+    reservedQty: reservationLines.reservedQty,
+    status: reservationLines.status
+  }).from(reservationLines).where(
+    and5(
+      inArray(reservationLines.inventoryItemId, countedItemIds),
+      eq6(reservationLines.status, "active")
+    )
+  );
+  if (active.length === 0) {
+    for (const item of items) {
+      const beforeReserved = item.reservedQty ?? 0;
+      if (beforeReserved !== 0) await auditReservationCacheRepair(tx, actorStaffUserId, item, 0, counted, now);
+    }
+    return { finalReservedByItem };
+  }
+  const orderIds = [...new Set(active.map((line) => line.doorOrderId))];
+  const orders = await tx.select({
+    id: doorOrders.id,
+    priorityAt: doorOrders.priorityAt,
+    canonicalNumber: doorOrders.canonicalNumber,
+    materialState: doorOrders.materialState
+  }).from(doorOrders).where(inArray(doorOrders.id, orderIds));
+  const orderById = new Map(orders.map((order) => [order.id, order]));
+  const lineMeta = await tx.select({
+    id: bomSnapshotLines.id,
+    lineNumber: bomSnapshotLines.lineNumber,
+    snapshotId: bomSnapshotLines.snapshotId,
+    requiredQty: bomSnapshotLines.requiredQty
+  }).from(bomSnapshotLines).where(inArray(bomSnapshotLines.id, active.map((line) => line.bomSnapshotLineId)));
+  const metaById = new Map(lineMeta.map((line) => [line.id, line]));
+  const byItem = /* @__PURE__ */ new Map();
+  for (const line of active) {
+    if (!orderById.has(line.doorOrderId) || !metaById.has(line.bomSnapshotLineId)) {
+      throw new ReservationError("CONFLICT", "\u0633\u0637\u0631 \u062D\u062C\u0632 \u0628\u0644\u0627 \u0637\u0644\u0628 \u0623\u0648 \u0628\u0646\u062F \u0644\u0642\u0637\u0629");
+    }
+    const list = byItem.get(line.inventoryItemId) ?? [];
+    list.push(line);
+    byItem.set(line.inventoryItemId, list);
+  }
+  const deltasByOrder = /* @__PURE__ */ new Map();
+  const mutatedItems = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    const rows = (byItem.get(item.id) ?? []).slice().sort((left, right) => {
+      const leftPriority = orderById.get(left.doorOrderId)?.priorityAt ?? Number.MAX_SAFE_INTEGER;
+      const rightPriority = orderById.get(right.doorOrderId)?.priorityAt ?? Number.MAX_SAFE_INTEGER;
+      if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+      if (left.doorOrderId !== right.doorOrderId) return left.doorOrderId - right.doorOrderId;
+      const leftLine = metaById.get(left.bomSnapshotLineId)?.lineNumber ?? 0;
+      const rightLine = metaById.get(right.bomSnapshotLineId)?.lineNumber ?? 0;
+      if (leftLine !== rightLine) return leftLine - rightLine;
+      return left.bomSnapshotLineId - right.bomSnapshotLineId;
+    });
+    let remaining = counted.get(item.id) ?? item.currentQty;
+    let activeSum = 0;
+    for (const line of rows) {
+      const keep = Math.max(0, Math.min(line.reservedQty, remaining));
+      remaining -= keep;
+      if (keep !== line.reservedQty) {
+        const beforeReservedQty = line.reservedQty;
+        const beforeStatus = line.status;
+        const afterStatus = keep === 0 ? "cancelled" : "active";
+        await tx.update(reservationLines).set({ reservedQty: keep, status: afterStatus, updatedAt: now }).where(eq6(reservationLines.id, line.id));
+        const delta = {
+          orderId: line.doorOrderId,
+          inventoryItemId: line.inventoryItemId,
+          bomSnapshotLineId: line.bomSnapshotLineId,
+          reservationLineId: line.id,
+          beforeReservedQty,
+          afterReservedQty: keep,
+          beforeStatus,
+          afterStatus
+        };
+        const list = deltasByOrder.get(line.doorOrderId) ?? [];
+        list.push(delta);
+        deltasByOrder.set(line.doorOrderId, list);
+        mutatedItems.add(item.id);
+      }
+      if (keep > 0) activeSum += keep;
+    }
+    finalReservedByItem.set(item.id, activeSum);
+    if (!mutatedItems.has(item.id) && (item.reservedQty ?? 0) !== activeSum) {
+      await auditReservationCacheRepair(tx, actorStaffUserId, item, activeSum, counted, now);
+    }
+  }
+  for (const [orderId7, deltas] of deltasByOrder) {
+    const order = orderById.get(orderId7);
+    if (!order || deltas.length === 0) continue;
+    const beforeState = order.materialState;
+    const nextState = await recomputeOrderMaterialState(tx, orderId7);
+    if (nextState !== beforeState) {
+      await tx.update(doorOrders).set({ materialState: nextState, updatedAt: now }).where(eq6(doorOrders.id, orderId7));
+    }
+    const lines = deltas.map((delta) => ({
+      inventoryItemId: delta.inventoryItemId,
+      bomSnapshotLineId: delta.bomSnapshotLineId,
+      reservationLineId: delta.reservationLineId,
+      beforeReservedQty: delta.beforeReservedQty,
+      afterReservedQty: delta.afterReservedQty,
+      beforeStatus: delta.beforeStatus,
+      afterStatus: delta.afterStatus
+    }));
+    await tx.insert(auditEvents).values({
+      eventType: RESERVATION_REALLOCATED_EVENT,
+      entityType: "door_order",
+      entityId: orderId7,
+      canonicalNumber: order.canonicalNumber,
+      actorStaffUserId,
+      occurredAt: now,
+      beforeJson: { reason: "stocktake", materialState: beforeState },
+      afterJson: { reason: "stocktake", materialState: nextState, lines }
+    });
+  }
+  return { finalReservedByItem };
+}
+async function auditReservationCacheRepair(tx, actorStaffUserId, item, afterReservedQty, counted, now) {
+  await tx.insert(auditEvents).values({
+    eventType: RESERVATION_CACHE_REPAIRED_EVENT,
+    entityType: "inventory_item",
+    entityId: item.id,
+    canonicalNumber: null,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: {
+      reason: "stocktake",
+      inventoryItemId: item.id,
+      reservedQty: item.reservedQty ?? 0,
+      currentQty: item.currentQty
+    },
+    afterJson: {
+      reason: "stocktake",
+      inventoryItemId: item.id,
+      reservedQty: afterReservedQty,
+      currentQty: counted.get(item.id) ?? item.currentQty
+    }
+  });
+}
+async function recomputeOrderMaterialState(tx, orderId7) {
+  const [snapshot] = await tx.select({ id: bomSnapshots.id }).from(bomSnapshots).where(eq6(bomSnapshots.doorOrderId, orderId7)).limit(1);
+  if (!snapshot) return "pending_materials";
+  const lines = await tx.select({
+    id: bomSnapshotLines.id,
+    requiredQty: bomSnapshotLines.requiredQty
+  }).from(bomSnapshotLines).where(eq6(bomSnapshotLines.snapshotId, snapshot.id));
+  const active = await tx.select({
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    reservedQty: reservationLines.reservedQty
+  }).from(reservationLines).where(and5(eq6(reservationLines.doorOrderId, orderId7), eq6(reservationLines.status, "active")));
+  const byLine = new Map(active.map((line) => [line.bomSnapshotLineId, line.reservedQty]));
+  return deriveMaterialState(
+    lines.map((line) => ({
+      requiredQty: line.requiredQty,
+      reservedQty: byLine.get(line.id) ?? 0
+    }))
+  );
+}
+async function orderHasReservationHistory(tx, orderId7) {
+  const [row] = await tx.select({ id: reservationLines.id }).from(reservationLines).where(eq6(reservationLines.doorOrderId, orderId7)).limit(1);
+  return Boolean(row);
+}
+
+// server/commercial-order-lifecycle.ts
+var COMMERCIAL_STATUSES = [
+  "draft",
+  "coordinator_review",
+  "admin_review",
+  "approved",
+  "rejected",
+  "cancelled"
+];
+var MATERIAL_STATES = [
+  "not_started",
+  "pending_materials",
+  "partially_reserved",
+  "fully_reserved",
+  "released"
+];
+var BLOCKED_CANCEL_MATERIAL_STATES = [
+  "partially_reserved",
+  "fully_reserved",
+  "released"
+];
+var TRANSITIONS = {
+  submit_for_coordinator_review: {
+    from: "draft",
+    to: "coordinator_review",
+    eventType: "order.commercial.submitted_for_coordinator_review"
+  },
+  submit_for_admin_review: {
+    from: "coordinator_review",
+    to: "admin_review",
+    eventType: "order.commercial.submitted_for_admin_review"
+  },
+  approve: {
+    from: "admin_review",
+    to: "approved",
+    eventType: "order.commercial.approved"
+  },
+  reject: {
+    from: "admin_review",
+    to: "rejected",
+    eventType: "order.commercial.rejected"
+  },
+  cancel: {
+    from: "approved",
+    to: "cancelled",
+    eventType: "order.commercial.cancelled"
+  }
+};
+var CommercialOrderError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "CommercialOrderError";
+    this.code = code;
+  }
+};
+function commercialConflictFromDatabaseError(error) {
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    const errno = typeof record.errno === "number" ? record.errno : null;
+    const code = typeof record.code === "string" ? record.code : "";
+    const sqlState = typeof record.sqlState === "string" ? record.sqlState : "";
+    const message = typeof record.message === "string" ? record.message : "";
+    if (message.includes("Approved BOM rule set is immutable")) {
+      return new CommercialOrderError("CONFLICT", "\u0646\u0633\u062E\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u062B\u0627\u0628\u062A\u0629");
+    }
+    if (errno === 1062 || errno === 1205 || errno === 1213 || errno === 1451 || errno === 1452 || errno === 1644 || errno === 3819 || sqlState === "45000" || code === "ER_DUP_ENTRY" || code === "ER_LOCK_WAIT_TIMEOUT" || code === "ER_LOCK_DEADLOCK" || code === "ER_SIGNAL_EXCEPTION" || code === "ER_NO_REFERENCED_ROW_2" || code === "ER_ROW_IS_REFERENCED_2" || code === "ER_CHECK_CONSTRAINT_VIOLATED" || message.includes("Deadlock found") || message.includes("Lock wait timeout")) {
+      return new CommercialOrderError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0637\u0644\u0628");
+    }
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return null;
+}
+function isCommercialStatus(value) {
+  return COMMERCIAL_STATUSES.some((status) => status === value);
+}
+function isMaterialState(value) {
+  return MATERIAL_STATES.some((state) => state === value);
+}
+function nextMaterialState(command, current) {
+  if (command === "approve") return "pending_materials";
+  if (command === "cancel" && current === "pending_materials") return "not_started";
+  return current;
+}
+async function applyCommercialCommand(tx, command, orderId7, actorStaffUserId, now = Date.now()) {
+  if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
+    throw new CommercialOrderError("CONFLICT", "\u0647\u0648\u064A\u0629 \u0627\u0644\u0645\u0648\u0638\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+  const transition = TRANSITIONS[command];
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    priorityAt: doorOrders.priorityAt,
+    reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId,
+    productId: doorOrders.productId,
+    totalDoors: doorOrders.totalDoors,
+    selections: doorOrders.selections,
+    dimensions: doorOrders.dimensions,
+    approvedBomRuleSetId: doorOrders.approvedBomRuleSetId
+  }).from(doorOrders).where(eq7(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) {
+    throw new CommercialOrderError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  if (!isCommercialStatus(order.commercialStatus)) {
+    throw new CommercialOrderError(
+      "CONFLICT",
+      "\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629"
+    );
+  }
+  if (!isMaterialState(order.materialState)) {
+    throw new CommercialOrderError("CONFLICT", "\u062D\u0627\u0644\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0639\u0631\u0648\u0641\u0629");
+  }
+  if (order.commercialStatus === transition.to) {
+    const [prior] = await tx.select({ id: auditEvents.id }).from(auditEvents).where(
+      and6(
+        eq7(auditEvents.entityType, "door_order"),
+        eq7(auditEvents.entityId, order.id),
+        eq7(auditEvents.eventType, transition.eventType)
+      )
+    ).for("update").limit(1);
+    if (!prior) {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        "\u062D\u0627\u0644\u0629 \u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629 \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642"
+      );
+    }
+    return {
+      applied: false,
+      orderId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      commercialStatus: order.commercialStatus,
+      materialState: order.materialState
+    };
+  }
+  if (order.commercialStatus !== transition.from) {
+    throw new CommercialOrderError("CONFLICT", "\u0627\u0646\u062A\u0642\u0627\u0644 \u0627\u0644\u062D\u0627\u0644\u0629 \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629 \u063A\u064A\u0631 \u0645\u0633\u0645\u0648\u062D");
+  }
+  if (command === "approve" && order.materialState !== "not_started") {
+    throw new CommercialOrderError(
+      "CONFLICT",
+      "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u0637\u0644\u0628 \u0625\u0644\u0627 \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0627\u0644\u0645\u0648\u0627\u062F \u0644\u0645 \u062A\u0628\u062F\u0623"
+    );
+  }
+  if (command === "cancel") {
+    if (BLOCKED_CANCEL_MATERIAL_STATES.some((state) => state === order.materialState) || order.reservationAdvancePolicyId != null || await orderHasReservationHistory(tx, order.id)) {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0637\u0644\u0628 \u0628\u0639\u062F \u0628\u062F\u0621 \u062D\u062C\u0632 \u0627\u0644\u0645\u0648\u0627\u062F"
+      );
+    }
+  }
+  let approvedBomRuleSetId;
+  if (command === "approve") {
+    try {
+      const readiness = await evaluateOrderBomReadiness(tx, {
+        productId: order.productId,
+        totalDoors: order.totalDoors,
+        selections: order.selections,
+        dimensions: order.dimensions
+      });
+      approvedBomRuleSetId = readiness.ruleSetId;
+    } catch (error) {
+      if (error instanceof BomDomainError) {
+        throw new CommercialOrderError("CONFLICT", error.message);
+      }
+      throw error;
+    }
+  }
+  const before = {
+    commercialStatus: order.commercialStatus,
+    materialState: order.materialState
+  };
+  const after = {
+    commercialStatus: transition.to,
+    materialState: nextMaterialState(command, order.materialState),
+    ...approvedBomRuleSetId !== void 0 ? { approvedBomRuleSetId } : {}
+  };
+  await tx.update(doorOrders).set({
+    commercialStatus: after.commercialStatus,
+    materialState: after.materialState,
+    ...approvedBomRuleSetId !== void 0 ? { approvedBomRuleSetId } : {},
+    ...command === "approve" ? { priorityAt: order.priorityAt ?? now } : {},
+    updatedAt: now
+  }).where(eq7(doorOrders.id, order.id));
+  await tx.insert(auditEvents).values({
+    eventType: transition.eventType,
+    entityType: "door_order",
+    entityId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: before,
+    afterJson: after
+  });
+  return {
+    applied: true,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    commercialStatus: after.commercialStatus,
+    materialState: after.materialState
+  };
+}
+var LEGACY_STATUS_BLOCKED_ON_LIFECYCLE = /* @__PURE__ */ new Set([
+  "confirmed",
+  "cancelled"
+]);
+async function applyLegacyDoorStatus(tx, orderId7, status, now = Date.now()) {
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    commercialStatus: doorOrders.commercialStatus
+  }).from(doorOrders).where(eq7(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) return { found: false, invoiceAllowed: false };
+  if (order.commercialStatus != null && LEGACY_STATUS_BLOCKED_ON_LIFECYCLE.has(status)) {
+    throw new CommercialOrderError(
+      "CONFLICT",
+      status === "confirmed" ? "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0623\u0643\u064A\u062F \u0637\u0644\u0628 \u062A\u062C\u0627\u0631\u064A \u062E\u0627\u0631\u062C \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F" : "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0637\u0644\u0628 \u0645\u0646 \u0645\u0633\u0627\u0631 \u0627\u0644\u062D\u0627\u0644\u0629 \u0627\u0644\u0642\u062F\u064A\u0645"
+    );
+  }
+  await tx.update(doorOrders).set({ status, updatedAt: now }).where(eq7(doorOrders.id, order.id));
+  return {
+    found: true,
+    invoiceAllowed: order.commercialStatus == null && status === "confirmed"
+  };
+}
+async function historyExists(tx, table, where) {
+  const [row] = await tx.select({ id: table.id }).from(table).where(where).limit(1);
+  return Boolean(row);
+}
+async function deleteDoorOrderIfEligible(tx, orderId7) {
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState
+  }).from(doorOrders).where(eq7(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) return { deleted: false };
+  if (order.commercialStatus != null) {
+    if (order.commercialStatus !== "draft" || order.materialState !== "not_started") {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062D\u0630\u0641 \u0637\u0644\u0628 \u062F\u062E\u0644 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629"
+      );
+    }
+    const blocked = [
+      await historyExists(
+        tx,
+        auditEvents,
+        and6(
+          eq7(auditEvents.entityType, "door_order"),
+          eq7(auditEvents.entityId, order.id)
+        )
+      ),
+      await historyExists(
+        tx,
+        taxInvoices,
+        and6(
+          eq7(taxInvoices.sourceType, "door_order"),
+          eq7(taxInvoices.sourceId, order.id)
+        )
+      ),
+      await historyExists(
+        tx,
+        workOrders,
+        and6(eq7(workOrders.orderId, order.id))
+      ),
+      await historyExists(
+        tx,
+        materialReleases,
+        eq7(materialReleases.doorOrderId, order.id)
+      ),
+      await historyExists(
+        tx,
+        qcInspections,
+        and6(
+          eq7(qcInspections.orderSource, "door_order"),
+          eq7(qcInspections.sourceId, order.id)
+        )
+      )
+    ];
+    if (order.canonicalNumber) {
+      blocked.push(
+        await historyExists(
+          tx,
+          distributorPayments,
+          and6(eq7(distributorPayments.orderNumber, order.canonicalNumber))
+        ),
+        await historyExists(
+          tx,
+          packingOrders,
+          and6(eq7(packingOrders.orderNumber, order.canonicalNumber))
+        ),
+        await historyExists(
+          tx,
+          complaints,
+          and6(eq7(complaints.orderNumber, order.canonicalNumber))
+        )
+      );
+    }
+    if (blocked.some(Boolean)) {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062D\u0630\u0641 \u0645\u0633\u0648\u062F\u0629 \u0644\u0647\u0627 \u0633\u062C\u0644 \u0623\u0639\u0645\u0627\u0644"
+      );
+    }
+  }
+  await tx.delete(doorOrders).where(eq7(doorOrders.id, order.id));
+  return { deleted: true };
+}
+
 // server/suppliers.router.ts
 import { TRPCError as TRPCError2 } from "@trpc/server";
 import { z as z2 } from "zod/v4";
-import bcrypt from "bcryptjs";
+import bcrypt2 from "bcryptjs";
 import { nanoid as nanoid2 } from "nanoid";
-import { eq as eq3, and as and2 } from "drizzle-orm";
+import { eq as eq8, and as and7 } from "drizzle-orm";
 var SUPPLIER_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
@@ -1282,14 +5078,14 @@ var suppliersRouter = router({
     })
   ).mutation(async ({ input }) => {
     const existing = await db.query.suppliers.findFirst({
-      where: eq3(schema_exports.suppliers.email, input.email)
+      where: eq8(schema_exports.suppliers.email, input.email)
     });
     if (existing)
       throw new TRPCError2({
         code: "CONFLICT",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0645\u0633\u062C\u0644 \u0645\u0633\u0628\u0642\u0627\u064B"
       });
-    const passwordHash = await bcrypt.hash(input.password, 10);
+    const passwordHash = await bcrypt2.hash(input.password, 10);
     const now = Date.now();
     const [result] = await db.insert(schema_exports.suppliers).values({
       companyName: input.companyName,
@@ -1325,7 +5121,7 @@ var suppliersRouter = router({
     })
   ).mutation(async ({ input, ctx }) => {
     const supplier = await db.query.suppliers.findFirst({
-      where: eq3(schema_exports.suppliers.email, input.email)
+      where: eq8(schema_exports.suppliers.email, input.email)
     });
     if (!supplier)
       throw new TRPCError2({
@@ -1342,7 +5138,7 @@ var suppliersRouter = router({
         code: "FORBIDDEN",
         message: "\u062D\u0633\u0627\u0628\u0643 \u0642\u064A\u062F \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629. \u0633\u064A\u062A\u0645 \u0625\u0634\u0639\u0627\u0631\u0643 \u0639\u0646\u062F \u0627\u0644\u062A\u0641\u0639\u064A\u0644."
       });
-    const valid = await bcrypt.compare(input.password, supplier.passwordHash);
+    const valid = await bcrypt2.compare(input.password, supplier.passwordHash);
     if (!valid)
       throw new TRPCError2({
         code: "UNAUTHORIZED",
@@ -1364,7 +5160,7 @@ var suppliersRouter = router({
   logout: supplierProcedure.mutation(async ({ ctx }) => {
     const token = ctx.supplierToken;
     ctx.res.clearCookie("supplierSession", { path: "/" });
-    await db.delete(schema_exports.supplierSessions).where(eq3(schema_exports.supplierSessions.token, token));
+    await db.delete(schema_exports.supplierSessions).where(eq8(schema_exports.supplierSessions.token, token));
     return { success: true };
   }),
   // ── الملف الشخصي ────────────────────────────────────────────────────────
@@ -1384,7 +5180,7 @@ var suppliersRouter = router({
     })
   ).mutation(async ({ ctx, input }) => {
     const supplier = ctx.supplier;
-    await db.update(schema_exports.suppliers).set({ ...input, updatedAt: Date.now() }).where(eq3(schema_exports.suppliers.id, supplier.id));
+    await db.update(schema_exports.suppliers).set({ ...input, updatedAt: Date.now() }).where(eq8(schema_exports.suppliers.id, supplier.id));
     return { success: true };
   }),
   // ── قائمة الموردين (للإدارة فقط) ───────────────────────────────────────
@@ -1394,8 +5190,8 @@ var suppliersRouter = router({
     }).optional()
   ).query(async ({ input }) => {
     const suppliers2 = await db.query.suppliers.findMany({
-      orderBy: (s, { desc: desc24 }) => [desc24(s.createdAt)],
-      where: input?.status ? eq3(schema_exports.suppliers.status, input.status) : void 0
+      orderBy: (s, { desc: desc30 }) => [desc30(s.createdAt)],
+      where: input?.status ? eq8(schema_exports.suppliers.status, input.status) : void 0
     });
     return suppliers2.map(({ passwordHash: _, ...s }) => s);
   }),
@@ -1411,20 +5207,20 @@ var suppliersRouter = router({
       status: input.status,
       adminNotes: input.adminNotes || null,
       updatedAt: Date.now()
-    }).where(eq3(schema_exports.suppliers.id, input.id));
+    }).where(eq8(schema_exports.suppliers.id, input.id));
     return { success: true };
   }),
   // ── الدعوات المرسلة للمورد ──────────────────────────────────────────────
   myInvitations: supplierProcedure.query(async ({ ctx }) => {
     const supplier = ctx.supplier;
     const invitations = await db.query.rfqInvitations.findMany({
-      where: eq3(schema_exports.rfqInvitations.supplierId, supplier.id),
-      orderBy: (inv, { desc: desc24 }) => [desc24(inv.sentAt)]
+      where: eq8(schema_exports.rfqInvitations.supplierId, supplier.id),
+      orderBy: (inv, { desc: desc30 }) => [desc30(inv.sentAt)]
     });
     const result = await Promise.all(
       invitations.map(async (inv) => {
         const rfq = await db.query.rfqs.findFirst({
-          where: eq3(schema_exports.rfqs.id, inv.rfqId)
+          where: eq8(schema_exports.rfqs.id, inv.rfqId)
         });
         return { ...inv, rfq };
       })
@@ -1435,13 +5231,13 @@ var suppliersRouter = router({
   myQuotes: supplierProcedure.query(async ({ ctx }) => {
     const supplier = ctx.supplier;
     const quotes = await db.query.supplierQuotes.findMany({
-      where: eq3(schema_exports.supplierQuotes.supplierId, supplier.id),
-      orderBy: (q, { desc: desc24 }) => [desc24(q.createdAt)]
+      where: eq8(schema_exports.supplierQuotes.supplierId, supplier.id),
+      orderBy: (q, { desc: desc30 }) => [desc30(q.createdAt)]
     });
     const result = await Promise.all(
       quotes.map(async (q) => {
         const rfq = await db.query.rfqs.findFirst({
-          where: eq3(schema_exports.rfqs.id, q.rfqId)
+          where: eq8(schema_exports.rfqs.id, q.rfqId)
         });
         return { ...q, rfq };
       })
@@ -1452,17 +5248,17 @@ var suppliersRouter = router({
   myPurchaseOrders: supplierProcedure.query(async ({ ctx }) => {
     const supplier = ctx.supplier;
     return db.query.purchaseOrders.findMany({
-      where: eq3(schema_exports.purchaseOrders.supplierId, supplier.id),
-      orderBy: (po, { desc: desc24 }) => [desc24(po.createdAt)]
+      where: eq8(schema_exports.purchaseOrders.supplierId, supplier.id),
+      orderBy: (po, { desc: desc30 }) => [desc30(po.createdAt)]
     });
   }),
   // ── تأكيد أمر الشراء من المورد ──────────────────────────────────────────
   confirmPurchaseOrder: supplierProcedure.input(z2.object({ poId: z2.number() })).mutation(async ({ ctx, input }) => {
     const supplier = ctx.supplier;
     const po = await db.query.purchaseOrders.findFirst({
-      where: and2(
-        eq3(schema_exports.purchaseOrders.id, input.poId),
-        eq3(schema_exports.purchaseOrders.supplierId, supplier.id)
+      where: and7(
+        eq8(schema_exports.purchaseOrders.id, input.poId),
+        eq8(schema_exports.purchaseOrders.supplierId, supplier.id)
       )
     });
     if (!po) throw new TRPCError2({ code: "NOT_FOUND" });
@@ -1470,7 +5266,7 @@ var suppliersRouter = router({
       status: "confirmed",
       confirmedAt: Date.now(),
       updatedAt: Date.now()
-    }).where(eq3(schema_exports.purchaseOrders.id, input.poId));
+    }).where(eq8(schema_exports.purchaseOrders.id, input.poId));
     return { success: true };
   })
 });
@@ -1503,7 +5299,7 @@ async function notifyOwnerAboutNewSupplier(company, contact, email) {
 // server/rfq.router.ts
 import { TRPCError as TRPCError3 } from "@trpc/server";
 import { z as z3 } from "zod/v4";
-import { eq as eq4, and as and3, inArray } from "drizzle-orm";
+import { eq as eq9, and as and8, inArray as inArray2 } from "drizzle-orm";
 
 // server/llm.ts
 async function invokeLLM(options) {
@@ -1548,7 +5344,7 @@ var lineItemSchema = z3.object({
 });
 var rfqRouter = router({
   // ── إنشاء RFQ جديد ──────────────────────────────────────────────────────
-  create: publicProcedure.input(
+  create: adminProcedure.input(
     z3.object({
       title: z3.string().min(3),
       description: z3.string().optional(),
@@ -1581,7 +5377,7 @@ var rfqRouter = router({
     return { id: result.insertId, rfqNumber };
   }),
   // ── قائمة الـ RFQs ───────────────────────────────────────────────────────
-  list: publicProcedure.input(
+  list: adminProcedure.input(
     z3.object({
       status: z3.enum([
         "draft",
@@ -1594,16 +5390,16 @@ var rfqRouter = router({
     }).optional()
   ).query(async ({ input }) => {
     const rfqs2 = await db.query.rfqs.findMany({
-      orderBy: (r, { desc: desc24 }) => [desc24(r.createdAt)],
-      where: input?.status ? eq4(schema_exports.rfqs.status, input.status) : void 0
+      orderBy: (r, { desc: desc30 }) => [desc30(r.createdAt)],
+      where: input?.status ? eq9(schema_exports.rfqs.status, input.status) : void 0
     });
     const result = await Promise.all(
       rfqs2.map(async (rfq) => {
         const quotes = await db.query.supplierQuotes.findMany({
-          where: eq4(schema_exports.supplierQuotes.rfqId, rfq.id)
+          where: eq9(schema_exports.supplierQuotes.rfqId, rfq.id)
         });
         const invitations = await db.query.rfqInvitations.findMany({
-          where: eq4(schema_exports.rfqInvitations.rfqId, rfq.id)
+          where: eq9(schema_exports.rfqInvitations.rfqId, rfq.id)
         });
         return {
           ...rfq,
@@ -1615,17 +5411,17 @@ var rfqRouter = router({
     return result;
   }),
   // ── تفاصيل RFQ واحد ──────────────────────────────────────────────────────
-  getById: publicProcedure.input(z3.object({ id: z3.number() })).query(async ({ input }) => {
+  getById: adminProcedure.input(z3.object({ id: z3.number() })).query(async ({ input }) => {
     const rfq = await db.query.rfqs.findFirst({
-      where: eq4(schema_exports.rfqs.id, input.id)
+      where: eq9(schema_exports.rfqs.id, input.id)
     });
     if (!rfq) throw new TRPCError3({ code: "NOT_FOUND" });
     const invitations = await db.query.rfqInvitations.findMany({
-      where: eq4(schema_exports.rfqInvitations.rfqId, input.id)
+      where: eq9(schema_exports.rfqInvitations.rfqId, input.id)
     });
     const quotes = await db.query.supplierQuotes.findMany({
-      where: eq4(schema_exports.supplierQuotes.rfqId, input.id),
-      orderBy: (q, { asc: asc2 }) => [asc2(q.totalPrice)]
+      where: eq9(schema_exports.supplierQuotes.rfqId, input.id),
+      orderBy: (q, { asc: asc7 }) => [asc7(q.totalPrice)]
     });
     const supplierIdsSet = /* @__PURE__ */ new Set([
       ...invitations.map((i) => i.supplierId),
@@ -1633,13 +5429,13 @@ var rfqRouter = router({
     ]);
     const supplierIds = Array.from(supplierIdsSet);
     const suppliers2 = supplierIds.length > 0 ? await db.query.suppliers.findMany({
-      where: inArray(schema_exports.suppliers.id, supplierIds)
+      where: inArray2(schema_exports.suppliers.id, supplierIds)
     }) : [];
     const safeSuppliers = suppliers2.map(({ passwordHash: _, ...s }) => s);
     return { rfq, invitations, quotes, suppliers: safeSuppliers };
   }),
   // ── تحديث RFQ ────────────────────────────────────────────────────────────
-  update: publicProcedure.input(
+  update: adminProcedure.input(
     z3.object({
       id: z3.number(),
       title: z3.string().min(3).optional(),
@@ -1653,27 +5449,27 @@ var rfqRouter = router({
     })
   ).mutation(async ({ input }) => {
     const { id, ...data } = input;
-    await db.update(schema_exports.rfqs).set({ ...data, updatedAt: Date.now() }).where(eq4(schema_exports.rfqs.id, id));
+    await db.update(schema_exports.rfqs).set({ ...data, updatedAt: Date.now() }).where(eq9(schema_exports.rfqs.id, id));
     return { success: true };
   }),
   // ── إرسال الدعوات للموردين ───────────────────────────────────────────────
-  sendInvitations: publicProcedure.input(
+  sendInvitations: adminProcedure.input(
     z3.object({
       rfqId: z3.number(),
       supplierIds: z3.array(z3.number()).min(1)
     })
   ).mutation(async ({ input }) => {
     const rfq = await db.query.rfqs.findFirst({
-      where: eq4(schema_exports.rfqs.id, input.rfqId)
+      where: eq9(schema_exports.rfqs.id, input.rfqId)
     });
     if (!rfq) throw new TRPCError3({ code: "NOT_FOUND" });
     const now = Date.now();
     const results = [];
     for (const supplierId of input.supplierIds) {
       const existing = await db.query.rfqInvitations.findFirst({
-        where: and3(
-          eq4(schema_exports.rfqInvitations.rfqId, input.rfqId),
-          eq4(schema_exports.rfqInvitations.supplierId, supplierId)
+        where: and8(
+          eq9(schema_exports.rfqInvitations.rfqId, input.rfqId),
+          eq9(schema_exports.rfqInvitations.supplierId, supplierId)
         )
       });
       if (existing) continue;
@@ -1684,14 +5480,14 @@ var rfqRouter = router({
         sentAt: now
       });
       const supplier = await db.query.suppliers.findFirst({
-        where: eq4(schema_exports.suppliers.id, supplierId)
+        where: eq9(schema_exports.suppliers.id, supplierId)
       });
       if (supplier) {
         notifySupplier(supplier, rfq);
       }
       results.push(inv.insertId);
     }
-    await db.update(schema_exports.rfqs).set({ status: "published", updatedAt: now }).where(eq4(schema_exports.rfqs.id, input.rfqId));
+    await db.update(schema_exports.rfqs).set({ status: "published", updatedAt: now }).where(eq9(schema_exports.rfqs.id, input.rfqId));
     return { success: true, invitationsSent: results.length };
   }),
   // ── تقديم عرض سعر (من المورد) ───────────────────────────────────────────
@@ -1710,7 +5506,7 @@ var rfqRouter = router({
   ).mutation(async ({ input, ctx }) => {
     const supplierId = ctx.supplier.id;
     const rfq = await db.query.rfqs.findFirst({
-      where: eq4(schema_exports.rfqs.id, input.rfqId)
+      where: eq9(schema_exports.rfqs.id, input.rfqId)
     });
     if (!rfq) throw new TRPCError3({ code: "NOT_FOUND" });
     if (rfq.status === "cancelled")
@@ -1722,13 +5518,13 @@ var rfqRouter = router({
       });
     const now = Date.now();
     const count = await db.query.supplierQuotes.findMany({
-      where: eq4(schema_exports.supplierQuotes.rfqId, input.rfqId)
+      where: eq9(schema_exports.supplierQuotes.rfqId, input.rfqId)
     });
     const quoteNumber = `Q-${rfq.rfqNumber}-${String(count.length + 1).padStart(2, "0")}`;
     const existingQuote = await db.query.supplierQuotes.findFirst({
-      where: and3(
-        eq4(schema_exports.supplierQuotes.rfqId, input.rfqId),
-        eq4(schema_exports.supplierQuotes.supplierId, supplierId)
+      where: and8(
+        eq9(schema_exports.supplierQuotes.rfqId, input.rfqId),
+        eq9(schema_exports.supplierQuotes.supplierId, supplierId)
       )
     });
     if (existingQuote) {
@@ -1742,11 +5538,11 @@ var rfqRouter = router({
         notes: input.notes || null,
         technicalNotes: input.technicalNotes || null,
         updatedAt: now
-      }).where(eq4(schema_exports.supplierQuotes.id, existingQuote.id));
+      }).where(eq9(schema_exports.supplierQuotes.id, existingQuote.id));
       await db.update(schema_exports.rfqInvitations).set({ status: "submitted", respondedAt: now }).where(
-        and3(
-          eq4(schema_exports.rfqInvitations.rfqId, input.rfqId),
-          eq4(schema_exports.rfqInvitations.supplierId, supplierId)
+        and8(
+          eq9(schema_exports.rfqInvitations.rfqId, input.rfqId),
+          eq9(schema_exports.rfqInvitations.supplierId, supplierId)
         )
       );
       return { success: true, quoteId: existingQuote.id, updated: true };
@@ -1768,19 +5564,19 @@ var rfqRouter = router({
       updatedAt: now
     });
     await db.update(schema_exports.rfqInvitations).set({ status: "submitted", respondedAt: now }).where(
-      and3(
-        eq4(schema_exports.rfqInvitations.rfqId, input.rfqId),
-        eq4(schema_exports.rfqInvitations.supplierId, supplierId)
+      and8(
+        eq9(schema_exports.rfqInvitations.rfqId, input.rfqId),
+        eq9(schema_exports.rfqInvitations.supplierId, supplierId)
       )
     );
     const supplierRow = await db.query.suppliers.findFirst({
-      where: eq4(schema_exports.suppliers.id, supplierId)
+      where: eq9(schema_exports.suppliers.id, supplierId)
     });
     if (supplierRow) {
       await db.update(schema_exports.suppliers).set({
         totalQuotes: (supplierRow.totalQuotes || 0) + 1,
         updatedAt: now
-      }).where(eq4(schema_exports.suppliers.id, supplierId));
+      }).where(eq9(schema_exports.suppliers.id, supplierId));
     }
     notifyAdminAboutNewQuote(rfq.rfqNumber, rfq.title, input.totalPrice);
     return {
@@ -1790,14 +5586,14 @@ var rfqRouter = router({
     };
   }),
   // ── تقييم العروض بالذكاء الاصطناعي ─────────────────────────────────────
-  evaluateWithAI: publicProcedure.input(z3.object({ rfqId: z3.number() })).mutation(async ({ input }) => {
+  evaluateWithAI: adminProcedure.input(z3.object({ rfqId: z3.number() })).mutation(async ({ input }) => {
     const rfq = await db.query.rfqs.findFirst({
-      where: eq4(schema_exports.rfqs.id, input.rfqId)
+      where: eq9(schema_exports.rfqs.id, input.rfqId)
     });
     if (!rfq) throw new TRPCError3({ code: "NOT_FOUND" });
     const quotes = await db.query.supplierQuotes.findMany({
-      where: eq4(schema_exports.supplierQuotes.rfqId, input.rfqId),
-      orderBy: (q, { asc: asc2 }) => [asc2(q.totalPrice)]
+      where: eq9(schema_exports.supplierQuotes.rfqId, input.rfqId),
+      orderBy: (q, { asc: asc7 }) => [asc7(q.totalPrice)]
     });
     if (quotes.length === 0)
       throw new TRPCError3({
@@ -1806,7 +5602,7 @@ var rfqRouter = router({
       });
     const supplierIds = quotes.map((q) => q.supplierId);
     const suppliers2 = await db.query.suppliers.findMany({
-      where: inArray(schema_exports.suppliers.id, supplierIds)
+      where: inArray2(schema_exports.suppliers.id, supplierIds)
     });
     const quotesData = quotes.map((q) => {
       const supplier = suppliers2.find((s) => s.id === q.supplierId);
@@ -1903,13 +5699,13 @@ ${i + 1}. ${q.supplierName}
         aiScoreBreakdown: score.breakdown,
         aiRecommendation: score.recommendation,
         updatedAt: now
-      }).where(eq4(schema_exports.supplierQuotes.id, score.quoteId));
+      }).where(eq9(schema_exports.supplierQuotes.id, score.quoteId));
     }
-    await db.update(schema_exports.rfqs).set({ status: "evaluated", aiEvaluation: evaluation, updatedAt: now }).where(eq4(schema_exports.rfqs.id, input.rfqId));
+    await db.update(schema_exports.rfqs).set({ status: "evaluated", aiEvaluation: evaluation, updatedAt: now }).where(eq9(schema_exports.rfqs.id, input.rfqId));
     return { success: true, evaluation };
   }),
   // ── ترسية العقد على مورد ─────────────────────────────────────────────────
-  award: publicProcedure.input(
+  award: adminProcedure.input(
     z3.object({
       rfqId: z3.number(),
       quoteId: z3.number(),
@@ -1917,7 +5713,7 @@ ${i + 1}. ${q.supplierName}
     })
   ).mutation(async ({ input }) => {
     const quote = await db.query.supplierQuotes.findFirst({
-      where: eq4(schema_exports.supplierQuotes.id, input.quoteId)
+      where: eq9(schema_exports.supplierQuotes.id, input.quoteId)
     });
     if (!quote) throw new TRPCError3({ code: "NOT_FOUND" });
     const now = Date.now();
@@ -1927,24 +5723,24 @@ ${i + 1}. ${q.supplierName}
       awardedAt: now,
       awardNotes: input.awardNotes || null,
       updatedAt: now
-    }).where(eq4(schema_exports.rfqs.id, input.rfqId));
+    }).where(eq9(schema_exports.rfqs.id, input.rfqId));
     const allQuotes = await db.query.supplierQuotes.findMany({
-      where: eq4(schema_exports.supplierQuotes.rfqId, input.rfqId)
+      where: eq9(schema_exports.supplierQuotes.rfqId, input.rfqId)
     });
     for (const q of allQuotes) {
       await db.update(schema_exports.supplierQuotes).set({
         status: q.id === input.quoteId ? "awarded" : "rejected",
         updatedAt: now
-      }).where(eq4(schema_exports.supplierQuotes.id, q.id));
+      }).where(eq9(schema_exports.supplierQuotes.id, q.id));
     }
     const supplier = await db.query.suppliers.findFirst({
-      where: eq4(schema_exports.suppliers.id, quote.supplierId)
+      where: eq9(schema_exports.suppliers.id, quote.supplierId)
     });
     if (supplier) {
-      await db.update(schema_exports.suppliers).set({ wonQuotes: (supplier.wonQuotes || 0) + 1, updatedAt: now }).where(eq4(schema_exports.suppliers.id, quote.supplierId));
+      await db.update(schema_exports.suppliers).set({ wonQuotes: (supplier.wonQuotes || 0) + 1, updatedAt: now }).where(eq9(schema_exports.suppliers.id, quote.supplierId));
     }
     const rfq = await db.query.rfqs.findFirst({
-      where: eq4(schema_exports.rfqs.id, input.rfqId)
+      where: eq9(schema_exports.rfqs.id, input.rfqId)
     });
     const poCount = await db.query.purchaseOrders.findMany();
     const poNumber = `PO-${(/* @__PURE__ */ new Date()).getFullYear()}-${String(poCount.length + 1).padStart(3, "0")}`;
@@ -1968,7 +5764,7 @@ ${i + 1}. ${q.supplierName}
     return { success: true, poId: poResult.insertId, poNumber };
   }),
   // ── قائمة أوامر الشراء ───────────────────────────────────────────────────
-  listPurchaseOrders: publicProcedure.input(
+  listPurchaseOrders: adminProcedure.input(
     z3.object({
       status: z3.enum([
         "issued",
@@ -1982,13 +5778,13 @@ ${i + 1}. ${q.supplierName}
     }).optional()
   ).query(async ({ input }) => {
     const pos = await db.query.purchaseOrders.findMany({
-      orderBy: (po, { desc: desc24 }) => [desc24(po.createdAt)],
-      where: input?.status ? eq4(schema_exports.purchaseOrders.status, input.status) : void 0
+      orderBy: (po, { desc: desc30 }) => [desc30(po.createdAt)],
+      where: input?.status ? eq9(schema_exports.purchaseOrders.status, input.status) : void 0
     });
     const result = await Promise.all(
       pos.map(async (po) => {
         const supplier = await db.query.suppliers.findFirst({
-          where: eq4(schema_exports.suppliers.id, po.supplierId)
+          where: eq9(schema_exports.suppliers.id, po.supplierId)
         });
         return {
           ...po,
@@ -2004,7 +5800,7 @@ ${i + 1}. ${q.supplierName}
     return result;
   }),
   // ── تحديث حالة أمر الشراء ───────────────────────────────────────────────
-  updatePOStatus: publicProcedure.input(
+  updatePOStatus: adminProcedure.input(
     z3.object({
       id: z3.number(),
       status: z3.enum([
@@ -2023,11 +5819,11 @@ ${i + 1}. ${q.supplierName}
     if (input.status === "confirmed") update.confirmedAt = Date.now();
     if (input.status === "delivered") update.deliveredAt = Date.now();
     if (input.notes) update.notes = input.notes;
-    await db.update(schema_exports.purchaseOrders).set(update).where(eq4(schema_exports.purchaseOrders.id, input.id));
+    await db.update(schema_exports.purchaseOrders).set(update).where(eq9(schema_exports.purchaseOrders.id, input.id));
     return { success: true };
   }),
   // ── تحديث حالة عرض السعر يدوياً ─────────────────────────────────────────
-  updateQuoteStatus: publicProcedure.input(
+  updateQuoteStatus: adminProcedure.input(
     z3.object({
       id: z3.number(),
       status: z3.enum([
@@ -2046,7 +5842,7 @@ ${i + 1}. ${q.supplierName}
       adminNotes: input.adminNotes || null,
       adminScore: input.adminScore || null,
       updatedAt: Date.now()
-    }).where(eq4(schema_exports.supplierQuotes.id, input.id));
+    }).where(eq9(schema_exports.supplierQuotes.id, input.id));
     return { success: true };
   }),
   // ── تحديث حالة الدعوة (قبول/رفض من المورد) ─────────────────────────────
@@ -2064,9 +5860,9 @@ ${i + 1}. ${q.supplierName}
       declineReason: input.declineReason || null,
       viewedAt: Date.now()
     }).where(
-      and3(
-        eq4(schema_exports.rfqInvitations.id, input.invitationId),
-        eq4(schema_exports.rfqInvitations.supplierId, supplierId)
+      and8(
+        eq9(schema_exports.rfqInvitations.id, input.invitationId),
+        eq9(schema_exports.rfqInvitations.supplierId, supplierId)
       )
     );
     return { success: true };
@@ -2079,10 +5875,10 @@ ${i + 1}. ${q.supplierName}
   ).mutation(async ({ input, ctx }) => {
     const supplierId = ctx.supplier.id;
     await db.update(schema_exports.rfqInvitations).set({ status: "viewed", viewedAt: Date.now() }).where(
-      and3(
-        eq4(schema_exports.rfqInvitations.id, input.invitationId),
-        eq4(schema_exports.rfqInvitations.supplierId, supplierId),
-        eq4(schema_exports.rfqInvitations.status, "sent")
+      and8(
+        eq9(schema_exports.rfqInvitations.id, input.invitationId),
+        eq9(schema_exports.rfqInvitations.supplierId, supplierId),
+        eq9(schema_exports.rfqInvitations.status, "sent")
       )
     );
     return { success: true };
@@ -2179,7 +5975,7 @@ function generateFallbackEvaluation(quotesData, minPrice, maxPrice) {
 // server/comments.router.ts
 import { TRPCError as TRPCError4 } from "@trpc/server";
 import { z as z4 } from "zod/v4";
-import { eq as eq5, and as and4, desc } from "drizzle-orm";
+import { eq as eq10, and as and9, desc as desc3 } from "drizzle-orm";
 async function notifyAdminAboutComment(rfqNumber, authorName, content) {
   try {
     const ownerOpenId = process.env.OWNER_OPEN_ID;
@@ -2219,8 +6015,8 @@ var commentsRouter = router({
       effectiveViewerType = "supplier";
     }
     const comments = await db.query.rfqComments.findMany({
-      where: eq5(schema_exports.rfqComments.rfqId, input.rfqId),
-      orderBy: [desc(schema_exports.rfqComments.createdAt)]
+      where: eq10(schema_exports.rfqComments.rfqId, input.rfqId),
+      orderBy: [desc3(schema_exports.rfqComments.createdAt)]
     });
     const filtered = effectiveViewerType === "supplier" ? comments.filter((c) => c.isInternal === 0) : comments;
     const topLevel = filtered.filter((c) => !c.parentId);
@@ -2240,7 +6036,7 @@ var commentsRouter = router({
     })
   ).mutation(async ({ input }) => {
     const rfq = await db.query.rfqs.findFirst({
-      where: eq5(schema_exports.rfqs.id, input.rfqId)
+      where: eq10(schema_exports.rfqs.id, input.rfqId)
     });
     if (!rfq)
       throw new TRPCError4({
@@ -2271,9 +6067,9 @@ var commentsRouter = router({
   ).mutation(async ({ input, ctx }) => {
     const supplierId = ctx.supplier.id;
     const invitation = await db.query.rfqInvitations.findFirst({
-      where: and4(
-        eq5(schema_exports.rfqInvitations.rfqId, input.rfqId),
-        eq5(schema_exports.rfqInvitations.supplierId, supplierId)
+      where: and9(
+        eq10(schema_exports.rfqInvitations.rfqId, input.rfqId),
+        eq10(schema_exports.rfqInvitations.supplierId, supplierId)
       )
     });
     if (!invitation) {
@@ -2283,13 +6079,13 @@ var commentsRouter = router({
       });
     }
     const supplier = await db.query.suppliers.findFirst({
-      where: eq5(schema_exports.suppliers.id, supplierId)
+      where: eq10(schema_exports.suppliers.id, supplierId)
     });
     if (!supplier || supplier.status !== "active") {
       throw new TRPCError4({ code: "FORBIDDEN", message: "\u062D\u0633\u0627\u0628\u0643 \u063A\u064A\u0631 \u0645\u0641\u0639\u0651\u0644" });
     }
     const rfq = await db.query.rfqs.findFirst({
-      where: eq5(schema_exports.rfqs.id, input.rfqId)
+      where: eq10(schema_exports.rfqs.id, input.rfqId)
     });
     const now = Date.now();
     const [result] = await db.insert(schema_exports.rfqComments).values({
@@ -2315,23 +6111,23 @@ var commentsRouter = router({
   // ── حذف تعليق (الإدارة فقط) ────────────────────────────────────────────────
   delete: adminProcedure.input(z4.object({ commentId: z4.number() })).mutation(async ({ input }) => {
     const comment = await db.query.rfqComments.findFirst({
-      where: eq5(schema_exports.rfqComments.id, input.commentId)
+      where: eq10(schema_exports.rfqComments.id, input.commentId)
     });
     if (!comment)
       throw new TRPCError4({
         code: "NOT_FOUND",
         message: "\u0627\u0644\u062A\u0639\u0644\u064A\u0642 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F"
       });
-    await db.delete(schema_exports.rfqComments).where(eq5(schema_exports.rfqComments.parentId, input.commentId));
-    await db.delete(schema_exports.rfqComments).where(eq5(schema_exports.rfqComments.id, input.commentId));
+    await db.delete(schema_exports.rfqComments).where(eq10(schema_exports.rfqComments.parentId, input.commentId));
+    await db.delete(schema_exports.rfqComments).where(eq10(schema_exports.rfqComments.id, input.commentId));
     return { success: true };
   }),
   // ── عدد التعليقات من الموردين ──────────────────────────────────────────────
   countSupplierComments: publicProcedure.input(z4.object({ rfqId: z4.number() })).query(async ({ input }) => {
     const comments = await db.query.rfqComments.findMany({
-      where: and4(
-        eq5(schema_exports.rfqComments.rfqId, input.rfqId),
-        eq5(schema_exports.rfqComments.authorType, "supplier")
+      where: and9(
+        eq10(schema_exports.rfqComments.rfqId, input.rfqId),
+        eq10(schema_exports.rfqComments.authorType, "supplier")
       )
     });
     return { count: comments.length };
@@ -2341,7 +6137,7 @@ var commentsRouter = router({
 // server/productOptions.router.ts
 import { TRPCError as TRPCError5 } from "@trpc/server";
 import { z as z5 } from "zod/v4";
-import { eq as eq6, desc as desc2, like } from "drizzle-orm";
+import { and as and10, eq as eq11, desc as desc4, like, isNull as isNull2 } from "drizzle-orm";
 import * as XLSX from "xlsx";
 function generateOrderNumber() {
   const year = (/* @__PURE__ */ new Date()).getFullYear();
@@ -2384,7 +6180,7 @@ async function fetchParsedOptions() {
     allSections: []
   };
   const optionsRow = await db.query.productOptions.findFirst({
-    orderBy: [desc2(schema_exports.productOptions.updatedAt)]
+    orderBy: [desc4(schema_exports.productOptions.updatedAt)]
   });
   if (!optionsRow) return defaults;
   try {
@@ -2445,7 +6241,7 @@ var productOptionsRouter = router({
   // جلب الخيارات الحالية (يُستخدم في نموذج الموزع)
   get: publicProcedure.query(async () => {
     const row = await db.query.productOptions.findFirst({
-      orderBy: [desc2(schema_exports.productOptions.updatedAt)]
+      orderBy: [desc4(schema_exports.productOptions.updatedAt)]
     });
     if (!row) return null;
     try {
@@ -2488,7 +6284,7 @@ var productOptionsRouter = router({
         sectionsJson: input.sectionsJson,
         updatedAt: now,
         updatedBy: input.updatedBy
-      }).where(eq6(schema_exports.productOptions.id, existing.id));
+      }).where(eq11(schema_exports.productOptions.id, existing.id));
     } else {
       await db.insert(schema_exports.productOptions).values({
         sectionsJson: input.sectionsJson,
@@ -2546,7 +6342,7 @@ var distributorOrdersRouter = router({
       createdAt: now,
       updatedAt: now
     });
-    const orderId = result.insertId;
+    const orderId7 = result.insertId;
     try {
       const ownerOpenId = process.env.OWNER_OPEN_ID;
       const apiUrl = process.env.BUILT_IN_FORGE_API_URL;
@@ -2571,7 +6367,7 @@ var distributorOrdersRouter = router({
       }
     } catch {
     }
-    return { id: orderId, orderNumber, success: true };
+    return { id: orderId7, orderNumber, success: true };
   }),
   // جلب طلبات الموزع (للإدارة)
   list: adminProcedure.input(
@@ -2581,8 +6377,8 @@ var distributorOrdersRouter = router({
     }).optional()
   ).query(async ({ input }) => {
     const orders = await db.query.distributorOrders.findMany({
-      orderBy: [desc2(schema_exports.distributorOrders.createdAt)],
-      where: input?.distributorId ? eq6(schema_exports.distributorOrders.distributorId, input.distributorId) : void 0
+      orderBy: [desc4(schema_exports.distributorOrders.createdAt)],
+      where: input?.distributorId ? eq11(schema_exports.distributorOrders.distributorId, input.distributorId) : void 0
     });
     return orders.map((o) => ({
       ...o,
@@ -2611,10 +6407,10 @@ var distributorOrdersRouter = router({
     })
   ).mutation(async ({ input }) => {
     const order = await db.query.distributorOrders.findFirst({
-      where: eq6(schema_exports.distributorOrders.id, input.id)
+      where: eq11(schema_exports.distributorOrders.id, input.id)
     });
     if (!order) throw new TRPCError5({ code: "NOT_FOUND", message: "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
-    await db.update(schema_exports.distributorOrders).set({ status: input.status, updatedAt: Date.now() }).where(eq6(schema_exports.distributorOrders.id, input.id));
+    await db.update(schema_exports.distributorOrders).set({ status: input.status, updatedAt: Date.now() }).where(eq11(schema_exports.distributorOrders.id, input.id));
     if (input.status === "confirmed") {
       let itemsList = [];
       try {
@@ -2623,7 +6419,7 @@ var distributorOrdersRouter = router({
         itemsList = [];
       }
       const dist = await db.query.distributors.findFirst({
-        where: eq6(schema_exports.distributors.id, Number(order.distributorId))
+        where: eq11(schema_exports.distributors.id, Number(order.distributorId))
       });
       for (const it of itemsList) {
         const selectionsObj = it.selections || {};
@@ -2655,7 +6451,12 @@ var distributorOrdersRouter = router({
       }
     }
     if (input.status === "cancelled") {
-      await db.update(schema_exports.doorOrders).set({ status: "cancelled", updatedAt: Date.now() }).where(like(schema_exports.doorOrders.notes, `DIST_ORDER_ID:${order.id}%`));
+      await db.update(schema_exports.doorOrders).set({ status: "cancelled", updatedAt: Date.now() }).where(
+        and10(
+          like(schema_exports.doorOrders.notes, `DIST_ORDER_ID:${order.id}%`),
+          isNull2(schema_exports.doorOrders.commercialStatus)
+        )
+      );
     }
     return { success: true };
   }),
@@ -2665,17 +6466,17 @@ var distributorOrdersRouter = router({
       paymentStatus: z5.enum(["unpaid", "partial", "paid"])
     })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.distributorOrders).set({ paymentStatus: input.paymentStatus, updatedAt: Date.now() }).where(eq6(schema_exports.distributorOrders.id, input.orderId));
+    await db.update(schema_exports.distributorOrders).set({ paymentStatus: input.paymentStatus, updatedAt: Date.now() }).where(eq11(schema_exports.distributorOrders.id, input.orderId));
     return { success: true };
   }),
   delete: adminProcedure.input(z5.object({ id: z5.number().int() })).mutation(async ({ input }) => {
     const order = await db.query.distributorOrders.findFirst({
-      where: eq6(schema_exports.distributorOrders.id, input.id)
+      where: eq11(schema_exports.distributorOrders.id, input.id)
     });
     if (!order) {
       throw new TRPCError5({ code: "NOT_FOUND", message: "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
     }
-    await db.delete(schema_exports.distributorOrders).where(eq6(schema_exports.distributorOrders.id, input.id));
+    await db.delete(schema_exports.distributorOrders).where(eq11(schema_exports.distributorOrders.id, input.id));
     return { success: true };
   }),
   // ── رفع وتحليل ملف Excel ──────────────────────────────────────────────────
@@ -3048,7 +6849,7 @@ ${csvText}
 
 // server/payments.router.ts
 import { z as z6 } from "zod/v4";
-import { eq as eq7, desc as desc3, and as and5 } from "drizzle-orm";
+import { eq as eq12, desc as desc5, and as and11 } from "drizzle-orm";
 var paymentMethodEnum = z6.enum([
   "cash",
   "bank_transfer",
@@ -3059,13 +6860,13 @@ var paymentMethodEnum = z6.enum([
 var paymentStatusEnum = z6.enum(["confirmed", "pending", "cancelled"]);
 async function recomputeOrderPaymentStatus(orderNumber) {
   const order = await db.query.distributorOrders.findFirst({
-    where: eq7(schema_exports.distributorOrders.orderNumber, orderNumber)
+    where: eq12(schema_exports.distributorOrders.orderNumber, orderNumber)
   });
   if (!order) return;
   const payments = await db.query.distributorPayments.findMany({
-    where: and5(
-      eq7(schema_exports.distributorPayments.orderNumber, orderNumber),
-      eq7(schema_exports.distributorPayments.status, "confirmed")
+    where: and11(
+      eq12(schema_exports.distributorPayments.orderNumber, orderNumber),
+      eq12(schema_exports.distributorPayments.status, "confirmed")
     )
   });
   const totalPaid = payments.reduce((s, p) => s + (p.amount ?? 0), 0);
@@ -3074,14 +6875,14 @@ async function recomputeOrderPaymentStatus(orderNumber) {
   if (totalPaid <= 0) newStatus = "unpaid";
   else if (totalPaid < orderTotal) newStatus = "partial";
   else newStatus = "paid";
-  await db.update(schema_exports.distributorOrders).set({ paymentStatus: newStatus }).where(eq7(schema_exports.distributorOrders.orderNumber, orderNumber));
+  await db.update(schema_exports.distributorOrders).set({ paymentStatus: newStatus }).where(eq12(schema_exports.distributorOrders.orderNumber, orderNumber));
 }
 var paymentsRouter = router({
   // ── List payments (Admin) ────────────────────────────────
   list: adminProcedure.input(z6.object({ distributorId: z6.number().int() })).query(async ({ input }) => {
     return db.query.distributorPayments.findMany({
-      where: eq7(schema_exports.distributorPayments.distributorId, input.distributorId),
-      orderBy: [desc3(schema_exports.distributorPayments.paymentDate)]
+      where: eq12(schema_exports.distributorPayments.distributorId, input.distributorId),
+      orderBy: [desc5(schema_exports.distributorPayments.paymentDate)]
     });
   }),
   // ── Create payment (Admin) ───────────────────────────────
@@ -3116,22 +6917,23 @@ var paymentsRouter = router({
   // ── My payments (Distributor, read-only) ─────────────────
   myPayments: distributorProcedure.query(async ({ ctx }) => {
     return db.query.distributorPayments.findMany({
-      where: eq7(schema_exports.distributorPayments.distributorId, ctx.distributor.id),
-      orderBy: [desc3(schema_exports.distributorPayments.paymentDate)]
+      where: eq12(schema_exports.distributorPayments.distributorId, ctx.distributor.id),
+      orderBy: [desc5(schema_exports.distributorPayments.paymentDate)]
     });
   })
 });
 
 // server/zatca.router.ts
+import { TRPCError as TRPCError6 } from "@trpc/server";
 import { z as z7 } from "zod/v4";
-import { eq as eq9, desc as desc5, sql as sql2 } from "drizzle-orm";
+import { eq as eq14, desc as desc7, sql as sql4 } from "drizzle-orm";
 import QRCode from "qrcode";
 import { v4 as uuidv42 } from "uuid";
 import crypto2 from "crypto";
 
 // server/zatca.service.ts
 import crypto from "crypto";
-import { eq as eq8, desc as desc4, and as and6, sql } from "drizzle-orm";
+import { eq as eq13, desc as desc6, and as and12, sql as sql3 } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 var ZATCA_API_BASE = {
   sandbox: "https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal",
@@ -3282,12 +7084,12 @@ ${linesXml}
 }
 async function submitToZatcaPortal(invoiceId) {
   const nowMs = Date.now();
-  const [invoice] = await db.select().from(taxInvoices).where(eq8(taxInvoices.id, invoiceId));
+  const [invoice] = await db.select().from(taxInvoices).where(eq13(taxInvoices.id, invoiceId));
   if (!invoice) throw new Error(`\u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 ${invoiceId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629`);
   const [settings] = await db.select().from(zatcaSettings).limit(1);
   if (!settings) throw new Error("\u064A\u0631\u062C\u0649 \u0625\u0639\u062F\u0627\u062F \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0634\u0631\u0643\u0629 \u0627\u0644\u0636\u0631\u064A\u0628\u064A\u0629 \u0623\u0648\u0644\u0627\u064B");
   if (!settings.zatcaCsid || !settings.zatcaCsidSecret) {
-    await db.update(taxInvoices).set({ zatcaStatus: "pending", updatedAt: nowMs }).where(eq8(taxInvoices.id, invoiceId));
+    await db.update(taxInvoices).set({ zatcaStatus: "pending", updatedAt: nowMs }).where(eq13(taxInvoices.id, invoiceId));
     return {
       success: false,
       zatcaStatus: "pending",
@@ -3345,7 +7147,7 @@ async function submitToZatcaPortal(invoiceId) {
     zatcaSubmittedAt: nowMs,
     zatcaInvoiceXml: ublXml,
     updatedAt: nowMs
-  }).where(eq8(taxInvoices.id, invoiceId));
+  }).where(eq13(taxInvoices.id, invoiceId));
   try {
     const response = await fetch(endpoint, {
       method: "POST",
@@ -3376,7 +7178,7 @@ async function submitToZatcaPortal(invoiceId) {
       zatcaResponseCode: responseCode,
       zatcaWarnings: warnings.length ? JSON.stringify(warnings) : null,
       updatedAt: Date.now()
-    }).where(eq8(taxInvoices.id, invoiceId));
+    }).where(eq13(taxInvoices.id, invoiceId));
     return {
       success: isSuccess,
       zatcaStatus,
@@ -3391,7 +7193,7 @@ async function submitToZatcaPortal(invoiceId) {
       zatcaResponseCode: "NET",
       zatcaWarnings: JSON.stringify([msg]),
       updatedAt: Date.now()
-    }).where(eq8(taxInvoices.id, invoiceId));
+    }).where(eq13(taxInvoices.id, invoiceId));
     return {
       success: false,
       zatcaStatus: "error",
@@ -3401,14 +7203,14 @@ async function submitToZatcaPortal(invoiceId) {
     };
   }
 }
-async function createInvoiceFromOrder(orderId) {
+async function createInvoiceFromOrder(orderId7) {
   const [existing] = await db.select({
     id: taxInvoices.id,
     invoiceNumber: taxInvoices.invoiceNumber
   }).from(taxInvoices).where(
-    and6(
-      eq8(taxInvoices.sourceType, "door_order"),
-      eq8(taxInvoices.sourceId, orderId)
+    and12(
+      eq13(taxInvoices.sourceType, "door_order"),
+      eq13(taxInvoices.sourceId, orderId7)
     )
   ).limit(1);
   if (existing) {
@@ -3418,8 +7220,8 @@ async function createInvoiceFromOrder(orderId) {
       skipped: true
     };
   }
-  const [order] = await db.select().from(doorOrders).where(eq8(doorOrders.id, orderId));
-  if (!order) throw new Error(`\u0627\u0644\u0637\u0644\u0628 ${orderId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F`);
+  const [order] = await db.select().from(doorOrders).where(eq13(doorOrders.id, orderId7));
+  if (!order) throw new Error(`\u0627\u0644\u0637\u0644\u0628 ${orderId7} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F`);
   const [settings] = await db.select().from(zatcaSettings).limit(1);
   if (!settings)
     throw new Error("\u064A\u0631\u062C\u0649 \u0625\u0639\u062F\u0627\u062F \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0634\u0631\u0643\u0629 \u0627\u0644\u0636\u0631\u064A\u0628\u064A\u0629 \u0623\u0648\u0644\u0627\u064B \u0645\u0646 \u0625\u0639\u062F\u0627\u062F\u0627\u062A ZATCA");
@@ -3452,14 +7254,14 @@ async function createInvoiceFromOrder(orderId) {
     }
   ];
   const year = (/* @__PURE__ */ new Date()).getFullYear();
-  await db.update(zatcaSettings).set({ invoiceCounter: sql`invoice_counter + 1`, updatedAt: Date.now() }).where(eq8(zatcaSettings.id, settings.id));
-  const [updatedSettings] = await db.select({ counter: zatcaSettings.invoiceCounter }).from(zatcaSettings).where(eq8(zatcaSettings.id, settings.id));
+  await db.update(zatcaSettings).set({ invoiceCounter: sql3`invoice_counter + 1`, updatedAt: Date.now() }).where(eq13(zatcaSettings.id, settings.id));
+  const [updatedSettings] = await db.select({ counter: zatcaSettings.invoiceCounter }).from(zatcaSettings).where(eq13(zatcaSettings.id, settings.id));
   const newCounter = updatedSettings?.counter ?? 1;
   const invoiceNumber = formatInvoiceNumber(newCounter, year);
   const [prevInvoice] = await db.select({
     invoiceHash: taxInvoices.invoiceHash,
     invoiceNumber: taxInvoices.invoiceNumber
-  }).from(taxInvoices).orderBy(desc4(taxInvoices.createdAt)).limit(1);
+  }).from(taxInvoices).orderBy(desc6(taxInvoices.createdAt)).limit(1);
   const now = /* @__PURE__ */ new Date();
   const issueDate = now.toISOString().split("T")[0];
   const issueTime = now.toTimeString().split(" ")[0];
@@ -3518,7 +7320,7 @@ async function createInvoiceFromOrder(orderId) {
     status: "issued",
     paymentStatus: order.paymentStatus ?? "unpaid",
     sourceType: "door_order",
-    sourceId: orderId,
+    sourceId: orderId7,
     zatcaStatus: "pending",
     notes: order.notes ?? void 0,
     createdAt: nowMs,
@@ -3576,7 +7378,7 @@ var zatcaRouter = router({
     const existing = await db.select({ id: zatcaSettings.id }).from(zatcaSettings).limit(1);
     const now = Date.now();
     if (existing.length > 0) {
-      await db.update(zatcaSettings).set({ ...input, updatedAt: now }).where(eq9(zatcaSettings.id, existing[0].id));
+      await db.update(zatcaSettings).set({ ...input, updatedAt: now }).where(eq14(zatcaSettings.id, existing[0].id));
     } else {
       await db.insert(zatcaSettings).values({ ...input, updatedAt: now });
     }
@@ -3589,7 +7391,7 @@ var zatcaRouter = router({
       invoiceType: z7.enum(["standard", "simplified"]).optional()
     }).optional()
   ).query(async ({ input }) => {
-    const rows = await db.select().from(taxInvoices).orderBy(desc5(taxInvoices.createdAt));
+    const rows = await db.select().from(taxInvoices).orderBy(desc7(taxInvoices.createdAt));
     return rows.map((r) => ({
       ...r,
       lineItems: (() => {
@@ -3606,7 +7408,7 @@ var zatcaRouter = router({
   }),
   // ── جلب فاتورة واحدة ─────────────────────────────────────────────────────
   getById: adminProcedure.input(z7.object({ id: z7.number() })).query(async ({ input }) => {
-    const rows = await db.select().from(taxInvoices).where(eq9(taxInvoices.id, input.id));
+    const rows = await db.select().from(taxInvoices).where(eq14(taxInvoices.id, input.id));
     if (!rows[0]) throw new Error("\u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
     const r = rows[0];
     return {
@@ -3673,16 +7475,16 @@ var zatcaRouter = router({
     const totalHalala = subtotalHalala + vatAmountHalala;
     const year = (/* @__PURE__ */ new Date()).getFullYear();
     await db.update(zatcaSettings).set({
-      invoiceCounter: sql2`invoice_counter + 1`,
+      invoiceCounter: sql4`invoice_counter + 1`,
       updatedAt: Date.now()
-    }).where(eq9(zatcaSettings.id, settings.id));
-    const updatedSettings = await db.select({ counter: zatcaSettings.invoiceCounter }).from(zatcaSettings).where(eq9(zatcaSettings.id, settings.id)).limit(1);
+    }).where(eq14(zatcaSettings.id, settings.id));
+    const updatedSettings = await db.select({ counter: zatcaSettings.invoiceCounter }).from(zatcaSettings).where(eq14(zatcaSettings.id, settings.id)).limit(1);
     const newCounter = updatedSettings[0]?.counter ?? 1;
     const invoiceNumber = formatInvoiceNumber2(newCounter, year);
     const prevInvoiceRows = await db.select({
       invoiceHash: taxInvoices.invoiceHash,
       invoiceNumber: taxInvoices.invoiceNumber
-    }).from(taxInvoices).orderBy(desc5(taxInvoices.createdAt)).limit(1);
+    }).from(taxInvoices).orderBy(desc7(taxInvoices.createdAt)).limit(1);
     const previousInvoiceHash = prevInvoiceRows[0]?.invoiceHash ?? null;
     const previousInvoiceNumber = prevInvoiceRows[0]?.invoiceNumber ?? null;
     const now = /* @__PURE__ */ new Date();
@@ -3753,7 +7555,7 @@ var zatcaRouter = router({
     });
     const invoiceId = Number(result.insertId);
     try {
-      const jeCountResult = await db.select({ cnt: sql2`COUNT(*)` }).from(journalEntries);
+      const jeCountResult = await db.select({ cnt: sql4`COUNT(*)` }).from(journalEntries);
       const jeCounter = (jeCountResult[0]?.cnt ?? 0) + 1;
       const jeNumber = `JE-${year}-${String(jeCounter).padStart(6, "0")}`;
       const [jeResult] = await db.insert(journalEntries).values({
@@ -3814,7 +7616,7 @@ var zatcaRouter = router({
     const rows = await db.select({
       qrCodeData: taxInvoices.qrCodeData,
       invoiceNumber: taxInvoices.invoiceNumber
-    }).from(taxInvoices).where(eq9(taxInvoices.id, input.invoiceId));
+    }).from(taxInvoices).where(eq14(taxInvoices.id, input.invoiceId));
     if (!rows[0]?.qrCodeData) throw new Error("\u0628\u064A\u0627\u0646\u0627\u062A QR \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
     const qrDataUrl = await QRCode.toDataURL(rows[0].qrCodeData, {
       errorCorrectionLevel: "M",
@@ -3835,12 +7637,12 @@ var zatcaRouter = router({
       paymentStatus: input.paymentStatus,
       status: input.paymentStatus === "paid" ? "paid" : "issued",
       updatedAt: Date.now()
-    }).where(eq9(taxInvoices.id, input.id));
+    }).where(eq14(taxInvoices.id, input.id));
     return { success: true };
   }),
   // ── إلغاء فاتورة ─────────────────────────────────────────────────────────
   cancel: adminProcedure.input(z7.object({ id: z7.number() })).mutation(async ({ input }) => {
-    await db.update(taxInvoices).set({ status: "cancelled", updatedAt: Date.now() }).where(eq9(taxInvoices.id, input.id));
+    await db.update(taxInvoices).set({ status: "cancelled", updatedAt: Date.now() }).where(eq14(taxInvoices.id, input.id));
     return { success: true };
   }),
   // ── إرسال الفاتورة إلى بوابة ZATCA (Phase 2) ─────────────────────────────
@@ -3855,15 +7657,15 @@ var zatcaRouter = router({
       invoiceIds: z7.array(z7.number()).optional()
     }).optional()
   ).mutation(async ({ input }) => {
-    const { and: drAnd, inArray: inArray3, or: or4 } = await import("drizzle-orm");
+    const { and: drAnd, inArray: inArray7, or: or5 } = await import("drizzle-orm");
     let ids;
     if (input?.invoiceIds?.length) {
       ids = input.invoiceIds;
     } else {
       const rows = await db.select({ id: taxInvoices.id }).from(taxInvoices).where(
-        or4(
-          eq9(taxInvoices.zatcaStatus, "pending"),
-          eq9(taxInvoices.zatcaStatus, "error")
+        or5(
+          eq14(taxInvoices.zatcaStatus, "pending"),
+          eq14(taxInvoices.zatcaStatus, "error")
         )
       );
       ids = rows.map((r) => r.id);
@@ -3878,9 +7680,19 @@ var zatcaRouter = router({
     return { total: ids.length, succeeded, failed };
   }),
   // ── إنشاء فاتورة تلقائياً من طلب باب ────────────────────────────────────
+  // Legacy compatibility only. Official invoicing is outside the first
+  // commercial lifecycle, so every lifecycle-managed door order is refused.
   createFromOrder: adminProcedure.input(z7.object({ orderId: z7.number() })).mutation(async ({ input }) => {
-    const result = await createInvoiceFromOrder(input.orderId);
-    return result;
+    await db.transaction(async (tx) => {
+      const [order] = await tx.select({ commercialStatus: doorOrders.commercialStatus }).from(doorOrders).where(eq14(doorOrders.id, input.orderId)).for("update").limit(1);
+      if (order?.commercialStatus != null) {
+        throw new TRPCError6({
+          code: "CONFLICT",
+          message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0635\u062F\u0627\u0631 \u0641\u0627\u062A\u0648\u0631\u0629 \u0644\u0637\u0644\u0628 \u062F\u0627\u062E\u0644 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629"
+        });
+      }
+    });
+    return createInvoiceFromOrder(input.orderId);
   }),
   // ── حالة إرسال ZATCA لفاتورة ─────────────────────────────────────────────
   getZatcaStatus: adminProcedure.input(z7.object({ invoiceId: z7.number() })).query(async ({ input }) => {
@@ -3891,7 +7703,7 @@ var zatcaRouter = router({
       zatcaSubmittedAt: taxInvoices.zatcaSubmittedAt,
       zatcaResponseCode: taxInvoices.zatcaResponseCode,
       zatcaWarnings: taxInvoices.zatcaWarnings
-    }).from(taxInvoices).where(eq9(taxInvoices.id, input.invoiceId));
+    }).from(taxInvoices).where(eq14(taxInvoices.id, input.invoiceId));
     if (!row) throw new Error("\u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
     return {
       ...row,
@@ -3907,10 +7719,10 @@ var zatcaRouter = router({
 });
 
 // server/admin.router.ts
-import { TRPCError as TRPCError6 } from "@trpc/server";
+import { TRPCError as TRPCError7 } from "@trpc/server";
 import { timingSafeEqual } from "crypto";
 import { z as z8 } from "zod/v4";
-import bcrypt2 from "bcryptjs";
+import bcrypt3 from "bcryptjs";
 var COOKIE_NAME = "adminSession";
 var COOKIE_OPTIONS = {
   httpOnly: true,
@@ -3937,17 +7749,17 @@ var adminAuthRouter = router({
     const internalKey = process.env.ADMIN_INTERNAL_KEY;
     let valid = false;
     if (passwordHash) {
-      valid = await bcrypt2.compare(input.password, passwordHash);
+      valid = await bcrypt3.compare(input.password, passwordHash);
     } else if (internalKey) {
       valid = timingSafeStringEqual(input.password, internalKey);
     } else {
-      throw new TRPCError6({
+      throw new TRPCError7({
         code: "INTERNAL_SERVER_ERROR",
         message: "\u0644\u0645 \u064A\u062A\u0645 \u0625\u0639\u062F\u0627\u062F \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0645\u062F\u064A\u0631 \u0641\u064A \u0628\u064A\u0626\u0629 \u0627\u0644\u062E\u0627\u062F\u0645"
       });
     }
     if (!valid) {
-      throw new TRPCError6({
+      throw new TRPCError7({
         code: "UNAUTHORIZED",
         message: "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
       });
@@ -3968,12 +7780,343 @@ var adminAuthRouter = router({
   })
 });
 
-// server/users.router.ts
-import { TRPCError as TRPCError7 } from "@trpc/server";
+// server/staff.router.ts
+import { TRPCError as TRPCError8 } from "@trpc/server";
 import { z as z9 } from "zod/v4";
-import bcrypt3 from "bcryptjs";
+var STAFF_COOKIE_NAME = "staffSession";
+var STAFF_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: process.env.NODE_ENV === "production" ? "strict" : "lax",
+  maxAge: STAFF_SESSION_TTL_MS,
+  path: "/"
+};
+var STAFF_COOKIE_CLEAR_OPTIONS = {
+  httpOnly: STAFF_COOKIE_OPTIONS.httpOnly,
+  secure: STAFF_COOKIE_OPTIONS.secure,
+  sameSite: STAFF_COOKIE_OPTIONS.sameSite,
+  path: STAFF_COOKIE_OPTIONS.path
+};
+function loginFailure() {
+  return new TRPCError8({
+    code: "UNAUTHORIZED",
+    message: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062F\u062E\u0648\u0644 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
+  });
+}
+var credentials = z9.object({
+  loginName: z9.string().min(1).max(100),
+  password: z9.string().min(8).max(200)
+});
+var staffAuthRouter = router({
+  bootstrapFirstAdmin: adminOriginProcedure.input(
+    credentials.extend({
+      name: z9.string().trim().min(1).max(255)
+    })
+  ).mutation(async ({ input }) => {
+    try {
+      return await createFirstStaffAdmin(input);
+    } catch (error) {
+      if (error instanceof StaffBootstrapClosedError) {
+        throw new TRPCError8({
+          code: "CONFLICT",
+          message: "\u062A\u0645 \u0625\u0646\u0634\u0627\u0621 \u0623\u0648\u0644 \u062D\u0633\u0627\u0628 \u0625\u062F\u0627\u0631\u064A \u0645\u0633\u0628\u0642\u0627\u064B"
+        });
+      }
+      if (error instanceof InvalidLoginNameError) {
+        throw new TRPCError8({
+          code: "BAD_REQUEST",
+          message: "\u0627\u0633\u0645 \u0627\u0644\u062F\u062E\u0648\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D"
+        });
+      }
+      if (error instanceof StaffBootstrapLockError) {
+        throw new TRPCError8({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "\u062A\u0639\u0630\u0631 \u0625\u0643\u0645\u0627\u0644 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u062D\u0633\u0627\u0628 \u0627\u0644\u0623\u0648\u0644"
+        });
+      }
+      throw error;
+    }
+  }),
+  login: originCheckedProcedure.input(credentials).mutation(async ({ input, ctx }) => {
+    const account = await authenticateStaffPassword(input.loginName, input.password);
+    if (!account) throw loginFailure();
+    const session = await createStaffSession(account.userId);
+    ctx.res?.cookie(STAFF_COOKIE_NAME, session.rawToken, STAFF_COOKIE_OPTIONS);
+    return {
+      userId: account.userId,
+      name: account.name,
+      loginName: account.loginName,
+      roles: account.roles,
+      expiresAt: session.expiresAt
+    };
+  }),
+  me: staffProcedure.query(({ ctx }) => ({
+    userId: ctx.staff.userId,
+    sessionId: ctx.staff.sessionId,
+    name: ctx.staff.name,
+    loginName: ctx.staff.loginName,
+    roles: ctx.staff.roles,
+    expiresAt: ctx.staff.expiresAt
+  })),
+  logout: originCheckedProcedure.mutation(async ({ ctx }) => {
+    await revokeStaffSession(ctx.staffToken);
+    ctx.res?.clearCookie(STAFF_COOKIE_NAME, STAFF_COOKIE_CLEAR_OPTIONS);
+    return { success: true };
+  })
+});
+
+// server/staff-management.router.ts
+import { TRPCError as TRPCError9 } from "@trpc/server";
+import { and as and13, asc as asc3, eq as eq15, isNull as isNull3 } from "drizzle-orm";
+import { z as z10 } from "zod/v4";
+import bcrypt4 from "bcryptjs";
+var adminProcedure2 = requireStaffRole("admin");
+var staffRoleSchema = z10.enum(
+  STAFF_ROLES
+);
+var rolesInputSchema = z10.array(staffRoleSchema).min(1, "\u064A\u062C\u0628 \u062A\u0639\u064A\u064A\u0646 \u062F\u0648\u0631 \u0648\u0627\u062D\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644").refine((roles) => new Set(roles).size === roles.length, {
+  message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0643\u0631\u0627\u0631 \u0627\u0644\u0623\u062F\u0648\u0627\u0631"
+});
+function insertIdOf5(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) ? insertId : 0;
+}
+function canonicalRoles(roles) {
+  const allowed = new Set(roles);
+  return STAFF_ROLES.filter((role) => allowed.has(role));
+}
+async function listStaffRolesInTx(tx, userId) {
+  const rows = await tx.select().from(schema_exports.staffUserRoles).where(eq15(schema_exports.staffUserRoles.userId, userId));
+  const found = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (isStaffRole(row.role)) found.add(row.role);
+  }
+  return STAFF_ROLES.filter((role) => found.has(role));
+}
+async function countOtherActiveAdmins(tx, excludeUserId) {
+  const activeUsers = await tx.select({ id: schema_exports.staffUsers.id }).from(schema_exports.staffUsers).where(eq15(schema_exports.staffUsers.isActive, true)).for("update");
+  const adminRoles = await tx.select({ userId: schema_exports.staffUserRoles.userId }).from(schema_exports.staffUserRoles).where(eq15(schema_exports.staffUserRoles.role, "admin"));
+  const adminIds = new Set(adminRoles.map((row) => row.userId));
+  return activeUsers.filter(
+    (user) => user.id !== excludeUserId && adminIds.has(user.id)
+  ).length;
+}
+function finalAdminConflict() {
+  return new TRPCError9({
+    code: "CONFLICT",
+    message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0632\u0627\u0644\u0629 \u0622\u062E\u0631 \u0645\u062F\u064A\u0631 \u0646\u0634\u0637"
+  });
+}
+function duplicateLoginConflict() {
+  return new TRPCError9({
+    code: "CONFLICT",
+    message: "\u0627\u0633\u0645 \u0627\u0644\u062F\u062E\u0648\u0644 \u0645\u0633\u062A\u062E\u062F\u0645 \u0645\u0633\u0628\u0642\u0627\u064B"
+  });
+}
+function isDuplicateStaffLoginError(error) {
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    const record = current;
+    if (record.code === "ER_DUP_ENTRY" || record.errno === 1062) {
+      const message = String(record.message ?? "");
+      return message.includes("login_name") || message.includes("staff_users.login_name") || message.includes("staff_users");
+    }
+    current = record.cause;
+  }
+  return false;
+}
+var staffManagementRouter = router({
+  list: adminProcedure2.query(async () => {
+    const users2 = await db.select({
+      id: schema_exports.staffUsers.id,
+      name: schema_exports.staffUsers.name,
+      loginName: schema_exports.staffUsers.loginName,
+      isActive: schema_exports.staffUsers.isActive,
+      createdAt: schema_exports.staffUsers.createdAt,
+      updatedAt: schema_exports.staffUsers.updatedAt
+    }).from(schema_exports.staffUsers).orderBy(asc3(schema_exports.staffUsers.loginName));
+    const roleRows = await db.select().from(schema_exports.staffUserRoles);
+    const rolesByUser = /* @__PURE__ */ new Map();
+    for (const row of roleRows) {
+      if (!isStaffRole(row.role)) continue;
+      const list = rolesByUser.get(row.userId) ?? [];
+      list.push(row.role);
+      rolesByUser.set(row.userId, list);
+    }
+    return users2.map((user) => ({
+      userId: user.id,
+      name: user.name,
+      loginName: user.loginName,
+      isActive: user.isActive,
+      roles: canonicalRoles(rolesByUser.get(user.id) ?? []),
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt
+    }));
+  }),
+  create: adminProcedure2.input(
+    z10.object({
+      name: z10.string().trim().min(1).max(255),
+      loginName: z10.string().min(1).max(100),
+      password: z10.string().min(8).max(200),
+      roles: rolesInputSchema
+    })
+  ).mutation(async ({ input }) => {
+    let loginName;
+    try {
+      loginName = requireLoginName(input.loginName);
+    } catch (error) {
+      if (error instanceof InvalidLoginNameError) {
+        throw new TRPCError9({
+          code: "BAD_REQUEST",
+          message: "\u0627\u0633\u0645 \u0627\u0644\u062F\u062E\u0648\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D"
+        });
+      }
+      throw error;
+    }
+    const passwordHash = await bcrypt4.hash(input.password, BCRYPT_COST);
+    const roles = canonicalRoles(input.roles);
+    const now = Date.now();
+    try {
+      return await db.transaction(async (tx) => {
+        const [existing] = await tx.select({ id: schema_exports.staffUsers.id }).from(schema_exports.staffUsers).where(eq15(schema_exports.staffUsers.loginName, loginName)).limit(1);
+        if (existing) {
+          throw duplicateLoginConflict();
+        }
+        const inserted = await tx.insert(schema_exports.staffUsers).values({
+          name: input.name.trim(),
+          loginName,
+          passwordHash,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now
+        });
+        const userId = insertIdOf5(inserted);
+        if (userId <= 0) throw new Error("staff user id was not created");
+        await tx.insert(schema_exports.staffUserRoles).values(
+          roles.map((role) => ({ userId, role }))
+        );
+        return {
+          userId,
+          name: input.name.trim(),
+          loginName,
+          isActive: true,
+          roles,
+          createdAt: now,
+          updatedAt: now
+        };
+      });
+    } catch (error) {
+      if (error instanceof TRPCError9) throw error;
+      if (isDuplicateStaffLoginError(error)) throw duplicateLoginConflict();
+      throw error;
+    }
+  }),
+  setRoles: adminProcedure2.input(
+    z10.object({
+      userId: z10.number().int().positive(),
+      roles: rolesInputSchema
+    })
+  ).mutation(async ({ input, ctx }) => {
+    const roles = canonicalRoles(input.roles);
+    const now = Date.now();
+    if (ctx.staff.userId === input.userId && !roles.includes("admin")) {
+      throw new TRPCError9({
+        code: "FORBIDDEN",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0632\u0627\u0644\u0629 \u062F\u0648\u0631 \u0627\u0644\u0645\u062F\u064A\u0631 \u0639\u0646 \u062D\u0633\u0627\u0628\u0643"
+      });
+    }
+    return db.transaction(async (tx) => {
+      const [target] = await tx.select().from(schema_exports.staffUsers).where(eq15(schema_exports.staffUsers.id, input.userId)).for("update").limit(1);
+      if (!target) {
+        throw new TRPCError9({
+          code: "NOT_FOUND",
+          message: "\u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F"
+        });
+      }
+      const currentRoles = await listStaffRolesInTx(tx, target.id);
+      const removingAdmin = target.isActive === true && currentRoles.includes("admin") && !roles.includes("admin");
+      if (removingAdmin) {
+        if (await countOtherActiveAdmins(tx, target.id) < 1) {
+          throw finalAdminConflict();
+        }
+      }
+      await tx.delete(schema_exports.staffUserRoles).where(eq15(schema_exports.staffUserRoles.userId, target.id));
+      if (roles.length > 0) {
+        await tx.insert(schema_exports.staffUserRoles).values(
+          roles.map((role) => ({ userId: target.id, role }))
+        );
+      }
+      await tx.update(schema_exports.staffUsers).set({ updatedAt: now }).where(eq15(schema_exports.staffUsers.id, target.id));
+      return {
+        userId: target.id,
+        name: target.name,
+        loginName: target.loginName,
+        isActive: target.isActive,
+        roles,
+        createdAt: target.createdAt,
+        updatedAt: now
+      };
+    });
+  }),
+  setActive: adminProcedure2.input(
+    z10.object({
+      userId: z10.number().int().positive(),
+      isActive: z10.boolean()
+    })
+  ).mutation(async ({ input, ctx }) => {
+    if (ctx.staff.userId === input.userId && input.isActive === false) {
+      throw new TRPCError9({
+        code: "FORBIDDEN",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u064A\u0642\u0627\u0641 \u062D\u0633\u0627\u0628\u0643"
+      });
+    }
+    const now = Date.now();
+    return db.transaction(async (tx) => {
+      const [target] = await tx.select().from(schema_exports.staffUsers).where(eq15(schema_exports.staffUsers.id, input.userId)).for("update").limit(1);
+      if (!target) {
+        throw new TRPCError9({
+          code: "NOT_FOUND",
+          message: "\u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F"
+        });
+      }
+      if (input.isActive === false && target.isActive === true) {
+        const currentRoles = await listStaffRolesInTx(tx, target.id);
+        if (currentRoles.includes("admin")) {
+          if (await countOtherActiveAdmins(tx, target.id) < 1) {
+            throw finalAdminConflict();
+          }
+        }
+      }
+      await tx.update(schema_exports.staffUsers).set({ isActive: input.isActive, updatedAt: now }).where(eq15(schema_exports.staffUsers.id, target.id));
+      if (input.isActive === false) {
+        await tx.update(schema_exports.staffSessions).set({ revokedAt: now }).where(
+          and13(
+            eq15(schema_exports.staffSessions.userId, target.id),
+            isNull3(schema_exports.staffSessions.revokedAt)
+          )
+        );
+      }
+      const roles = await listStaffRolesInTx(tx, target.id);
+      return {
+        userId: target.id,
+        name: target.name,
+        loginName: target.loginName,
+        isActive: input.isActive,
+        roles,
+        createdAt: target.createdAt,
+        updatedAt: now
+      };
+    });
+  })
+});
+
+// server/users.router.ts
+import { TRPCError as TRPCError10 } from "@trpc/server";
+import { z as z11 } from "zod/v4";
+import bcrypt5 from "bcryptjs";
 import { nanoid as nanoid3 } from "nanoid";
-import { eq as eq10 } from "drizzle-orm";
+import { eq as eq16 } from "drizzle-orm";
 var SESSION_TTL_MS2 = 30 * 24 * 60 * 60 * 1e3;
 var USER_COOKIE_OPTIONS = {
   httpOnly: true,
@@ -3985,22 +8128,22 @@ var USER_COOKIE_OPTIONS = {
 var usersRouter = router({
   // ── تسجيل مستخدم جديد ───────────────────────────────────────────────────
   register: publicProcedure.input(
-    z9.object({
-      name: z9.string().min(2, "\u0627\u0644\u0627\u0633\u0645 \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u062D\u0631\u0641\u064A\u0646 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644"),
-      email: z9.string().email("\u0628\u0631\u064A\u062F \u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u063A\u064A\u0631 \u0635\u062D\u064A\u062D"),
-      phone: z9.string().min(10, "\u0631\u0642\u0645 \u0627\u0644\u062C\u0648\u0627\u0644 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D"),
-      password: z9.string().min(8, "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 8 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644")
+    z11.object({
+      name: z11.string().min(2, "\u0627\u0644\u0627\u0633\u0645 \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u062D\u0631\u0641\u064A\u0646 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644"),
+      email: z11.string().email("\u0628\u0631\u064A\u062F \u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u063A\u064A\u0631 \u0635\u062D\u064A\u062D"),
+      phone: z11.string().min(10, "\u0631\u0642\u0645 \u0627\u0644\u062C\u0648\u0627\u0644 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D"),
+      password: z11.string().min(8, "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 8 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644")
     })
   ).mutation(async ({ input, ctx }) => {
     const existing = await db.query.users.findFirst({
-      where: eq10(schema_exports.users.email, input.email)
+      where: eq16(schema_exports.users.email, input.email)
     });
     if (existing)
-      throw new TRPCError7({
+      throw new TRPCError10({
         code: "CONFLICT",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0645\u0633\u062C\u0644 \u0645\u0633\u0628\u0642\u0627\u064B"
       });
-    const passwordHash = await bcrypt3.hash(input.password, 10);
+    const passwordHash = await bcrypt5.hash(input.password, 10);
     const now = Date.now();
     const [result] = await db.insert(schema_exports.users).values({
       name: input.name,
@@ -4032,22 +8175,22 @@ var usersRouter = router({
   }),
   // ── تسجيل الدخول ────────────────────────────────────────────────────────
   login: publicProcedure.input(
-    z9.object({
-      email: z9.string().email(),
-      password: z9.string().min(1)
+    z11.object({
+      email: z11.string().email(),
+      password: z11.string().min(1)
     })
   ).mutation(async ({ input, ctx }) => {
     const user = await db.query.users.findFirst({
-      where: eq10(schema_exports.users.email, input.email)
+      where: eq16(schema_exports.users.email, input.email)
     });
     if (!user)
-      throw new TRPCError7({
+      throw new TRPCError10({
         code: "UNAUTHORIZED",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0623\u0648 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
       });
-    const valid = await bcrypt3.compare(input.password, user.passwordHash);
+    const valid = await bcrypt5.compare(input.password, user.passwordHash);
     if (!valid)
-      throw new TRPCError7({
+      throw new TRPCError10({
         code: "UNAUTHORIZED",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0623\u0648 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
       });
@@ -4072,23 +8215,24 @@ var usersRouter = router({
   logout: userProcedure.mutation(async ({ ctx }) => {
     const token = ctx.userToken;
     ctx.res.clearCookie("userSession", { path: "/" });
-    await db.delete(schema_exports.userSessions).where(eq10(schema_exports.userSessions.token, token));
+    await db.delete(schema_exports.userSessions).where(eq16(schema_exports.userSessions.token, token));
     return { success: true };
   }),
   // ── تحديث المفضلة ────────────────────────────────────────────────────────
-  toggleWishlist: userProcedure.input(z9.object({ productId: z9.number() })).mutation(async ({ ctx, input }) => {
+  toggleWishlist: userProcedure.input(z11.object({ productId: z11.number() })).mutation(async ({ ctx, input }) => {
     const user = ctx.user;
     const wishlist = user.wishlistIds ?? [];
     const updated = wishlist.includes(input.productId) ? wishlist.filter((id) => id !== input.productId) : [...wishlist, input.productId];
-    await db.update(schema_exports.users).set({ wishlistIds: updated, updatedAt: Date.now() }).where(eq10(schema_exports.users.id, user.id));
+    await db.update(schema_exports.users).set({ wishlistIds: updated, updatedAt: Date.now() }).where(eq16(schema_exports.users.id, user.id));
     return { wishlistIds: updated };
   })
 });
 
 // server/inventory.router.ts
-import { z as z10 } from "zod/v4";
-import { eq as eq11, desc as desc6 } from "drizzle-orm";
-var categoryEnum = z10.enum([
+import { TRPCError as TRPCError11 } from "@trpc/server";
+import { z as z12 } from "zod/v4";
+import { eq as eq17, desc as desc8 } from "drizzle-orm";
+var categoryEnum = z12.enum([
   "wpc_board",
   "film",
   "edge",
@@ -4099,24 +8243,105 @@ var categoryEnum = z10.enum([
   "packaging",
   "chemical"
 ]);
-var itemInput = z10.object({
-  code: z10.string().min(1).max(100),
-  name: z10.string().min(1).max(255),
-  nameEn: z10.string().max(255).nullable().optional(),
+var itemMetadataInput = z12.object({
+  code: z12.string().min(1).max(100),
+  name: z12.string().min(1).max(255),
+  nameEn: z12.string().max(255).nullable().optional(),
   category: categoryEnum,
-  unit: z10.string().min(1).max(50),
-  currentQty: z10.number().int().min(0),
-  minQty: z10.number().int().min(0),
-  maxQty: z10.number().int().min(0),
-  reorderQty: z10.number().int().min(0),
-  unitCost: z10.number().min(0),
-  supplier: z10.string().max(255).default(""),
-  supplierPhone: z10.string().max(50).nullable().optional(),
-  location: z10.string().max(255).default(""),
-  lastReceived: z10.string().max(10).nullable().optional(),
-  lastConsumed: z10.string().max(10).nullable().optional(),
-  notes: z10.string().nullable().optional()
+  unit: z12.string().min(1).max(50),
+  minQty: z12.number().int().min(0),
+  maxQty: z12.number().int().min(0),
+  reorderQty: z12.number().int().min(0),
+  unitCost: z12.number().min(0),
+  supplier: z12.string().max(255).default(""),
+  supplierPhone: z12.string().max(50).nullable().optional(),
+  location: z12.string().max(255).default(""),
+  lastReceived: z12.string().max(10).nullable().optional(),
+  lastConsumed: z12.string().max(10).nullable().optional(),
+  notes: z12.string().nullable().optional()
 });
+var itemCreateInput = itemMetadataInput;
+var itemUpdateInput = itemMetadataInput;
+function databaseErrorParts3(error) {
+  const found = [];
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    found.push({
+      errno: typeof record.errno === "number" ? record.errno : null,
+      code: typeof record.code === "string" ? record.code : "",
+      sqlState: typeof record.sqlState === "string" ? record.sqlState : ""
+    });
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return found;
+}
+function inventoryConstraintError(error) {
+  if (error instanceof TRPCError11 || error instanceof ReservationError) return null;
+  for (const part of databaseErrorParts3(error)) {
+    if (part.errno === 1644 || part.errno === 3819 || part.sqlState === "45000" || part.code === "ER_SIGNAL_EXCEPTION" || part.code === "ER_CHECK_CONSTRAINT_VIOLATED") {
+      return new TRPCError11({
+        code: "CONFLICT",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0646\u0642\u0627\u0635 \u0627\u0644\u0645\u062E\u0632\u0648\u0646 \u0625\u0644\u0649 \u0623\u0642\u0644 \u0645\u0646 \u0627\u0644\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u062D\u062C\u0648\u0632\u0629"
+      });
+    }
+    if (part.errno === 1205 || part.errno === 1213 || part.code === "ER_LOCK_WAIT_TIMEOUT" || part.code === "ER_LOCK_DEADLOCK") {
+      return new TRPCError11({ code: "CONFLICT", message: "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0645\u062E\u0632\u0648\u0646" });
+    }
+  }
+  return null;
+}
+function rethrowInventoryWrite(error) {
+  if (error instanceof ReservationError) {
+    throw new TRPCError11({ code: error.code, message: error.message });
+  }
+  const constraint = inventoryConstraintError(error);
+  if (constraint) throw constraint;
+  throw error;
+}
+var INVENTORY_DELETE_BLOCKED = "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062D\u0630\u0641 \u0645\u0627\u062F\u0629 \u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0633\u062C\u0644\u0627\u062A \u0623\u062E\u0631\u0649";
+function inventoryDeleteError(error) {
+  if (error instanceof TRPCError11) return error;
+  for (const part of databaseErrorParts3(error)) {
+    if (part.errno === 1451 || part.errno === 1217 || part.code === "ER_ROW_IS_REFERENCED_2" || part.code === "ER_ROW_IS_REFERENCED") {
+      return new TRPCError11({ code: "CONFLICT", message: INVENTORY_DELETE_BLOCKED });
+    }
+    if (part.errno === 1644 || part.sqlState === "45000" || part.code === "ER_SIGNAL_EXCEPTION") {
+      return new TRPCError11({
+        code: "CONFLICT",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062D\u0630\u0641 \u0633\u062C\u0644 \u062D\u0631\u0643\u0627\u062A \u0627\u0644\u0645\u062E\u0632\u0648\u0646"
+      });
+    }
+    if (part.errno === 1205 || part.errno === 1213 || part.code === "ER_LOCK_WAIT_TIMEOUT" || part.code === "ER_LOCK_DEADLOCK") {
+      return new TRPCError11({ code: "CONFLICT", message: "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0645\u062E\u0632\u0648\u0646" });
+    }
+  }
+  return null;
+}
+async function inventoryItemHasHistory(tx, itemId) {
+  const checks = [
+    tx.select({ id: schema_exports.inventoryTransactions.id }).from(schema_exports.inventoryTransactions).where(eq17(schema_exports.inventoryTransactions.itemId, itemId)).limit(1),
+    tx.select({ id: schema_exports.bomRules.id }).from(schema_exports.bomRules).where(eq17(schema_exports.bomRules.inventoryItemId, itemId)).limit(1),
+    tx.select({ id: schema_exports.bomSnapshotLines.id }).from(schema_exports.bomSnapshotLines).where(eq17(schema_exports.bomSnapshotLines.inventoryItemId, itemId)).limit(1),
+    tx.select({ id: schema_exports.reservationLines.id }).from(schema_exports.reservationLines).where(eq17(schema_exports.reservationLines.inventoryItemId, itemId)).limit(1),
+    tx.select({ id: schema_exports.materialIssueLines.id }).from(schema_exports.materialIssueLines).where(eq17(schema_exports.materialIssueLines.inventoryItemId, itemId)).limit(1),
+    tx.select({ id: schema_exports.bomItems.id }).from(schema_exports.bomItems).where(eq17(schema_exports.bomItems.itemId, itemId)).limit(1)
+  ];
+  for (const check2 of checks) {
+    const [row] = await check2;
+    if (row) return true;
+  }
+  return false;
+}
+async function inventoryUnitChangeBlocked(tx, itemId) {
+  if (await inventoryItemHasHistory(tx, itemId)) return true;
+  const [legacyCostLine] = await tx.select({ id: schema_exports.bomItems.id }).from(schema_exports.bomItems).where(eq17(schema_exports.bomItems.itemId, itemId)).limit(1);
+  return Boolean(legacyCostLine);
+}
 function calcStatus(qty, minQty) {
   if (qty <= 0) return "out_of_stock";
   if (qty <= minQty * 0.5) return "critical";
@@ -4127,10 +8352,10 @@ var inventoryRouter = router({
   // جلب كل المواد مع حركاتها
   list: adminProcedure.query(async () => {
     const items = await db.query.inventoryItems.findMany({
-      orderBy: [desc6(schema_exports.inventoryItems.updatedAt)]
+      orderBy: [desc8(schema_exports.inventoryItems.updatedAt)]
     });
     const txs = await db.query.inventoryTransactions.findMany({
-      orderBy: [desc6(schema_exports.inventoryTransactions.createdAt)]
+      orderBy: [desc8(schema_exports.inventoryTransactions.createdAt)]
     });
     const txByItem = {};
     for (const tx of txs) {
@@ -4153,155 +8378,251 @@ var inventoryRouter = router({
       }))
     }));
   }),
-  // إنشاء مادة جديدة
-  create: adminProcedure.input(itemInput).mutation(async ({ input }) => {
+  // إنشاء مادة جديدة (currentQty = 0 — الرصيد الافتتاحي عبر حركة مخزون)
+  create: adminProcedure.input(itemCreateInput).mutation(async ({ input }) => {
     const now = Date.now();
     const [result] = await db.insert(schema_exports.inventoryItems).values({
       ...input,
+      currentQty: 0,
       createdAt: now,
       updatedAt: now
     });
     return { id: result.insertId };
   }),
-  // تحديث مادة موجودة
-  update: adminProcedure.input(z10.object({ id: z10.number().int() }).merge(itemInput)).mutation(async ({ input }) => {
+  // تحديث البيانات الوصفية. تغيير الوحدة يُرفض إذا كان سيعيد تفسير رصيد أو سجل.
+  update: adminProcedure.input(z12.object({ id: z12.number().int() }).merge(itemUpdateInput)).mutation(async ({ input }) => {
     const { id, ...data } = input;
-    await db.update(schema_exports.inventoryItems).set({ ...data, updatedAt: Date.now() }).where(eq11(schema_exports.inventoryItems.id, id));
+    await db.transaction(async (tx) => {
+      const [item] = await tx.select({
+        id: schema_exports.inventoryItems.id,
+        unit: schema_exports.inventoryItems.unit,
+        currentQty: schema_exports.inventoryItems.currentQty,
+        reservedQty: schema_exports.inventoryItems.reservedQty
+      }).from(schema_exports.inventoryItems).where(eq17(schema_exports.inventoryItems.id, id)).for("update").limit(1);
+      if (!item) {
+        throw new TRPCError11({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0627\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629" });
+      }
+      if (data.unit !== item.unit) {
+        const quantityInterpreted = item.currentQty !== 0 || item.reservedQty !== 0;
+        if (quantityInterpreted || await inventoryUnitChangeBlocked(tx, item.id)) {
+          throw new TRPCError11({
+            code: "CONFLICT",
+            message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u063A\u064A\u064A\u0631 \u0648\u062D\u062F\u0629 \u062D\u0633\u0627\u0628 \u0645\u0627\u062F\u0629 \u0644\u0647\u0627 \u0631\u0635\u064A\u062F \u0623\u0648 \u0633\u062C\u0644\u0627\u062A"
+          });
+        }
+      }
+      await tx.update(schema_exports.inventoryItems).set({ ...data, updatedAt: Date.now() }).where(eq17(schema_exports.inventoryItems.id, item.id));
+    });
     return { ok: true };
   }),
-  // حذف مادة
-  delete: adminProcedure.input(z10.object({ id: z10.number().int() })).mutation(async ({ input }) => {
-    await db.delete(schema_exports.inventoryTransactions).where(eq11(schema_exports.inventoryTransactions.itemId, input.id));
-    await db.delete(schema_exports.inventoryItems).where(eq11(schema_exports.inventoryItems.id, input.id));
+  // حذف مادة غير مستخدمة. سجل الحركات لا يُحذف أبداً.
+  // Lock only inventory_items. Receipt, consumption, stocktake, reservation,
+  // and Material Release take that same row lock before they write, so this
+  // check cannot race those writers. Child reads stay non-locking; a later FK
+  // failure rolls the item delete back.
+  delete: adminProcedure.input(z12.object({ id: z12.number().int() })).mutation(async ({ input }) => {
+    try {
+      await db.transaction(async (tx) => {
+        const [item] = await tx.select({
+          id: schema_exports.inventoryItems.id,
+          currentQty: schema_exports.inventoryItems.currentQty,
+          reservedQty: schema_exports.inventoryItems.reservedQty
+        }).from(schema_exports.inventoryItems).where(eq17(schema_exports.inventoryItems.id, input.id)).for("update").limit(1);
+        if (!item) {
+          throw new TRPCError11({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0627\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629" });
+        }
+        if (item.currentQty !== 0 || item.reservedQty !== 0) {
+          throw new TRPCError11({ code: "CONFLICT", message: INVENTORY_DELETE_BLOCKED });
+        }
+        if (await inventoryItemHasHistory(tx, item.id)) {
+          throw new TRPCError11({ code: "CONFLICT", message: INVENTORY_DELETE_BLOCKED });
+        }
+        await tx.delete(schema_exports.inventoryItems).where(eq17(schema_exports.inventoryItems.id, item.id));
+      });
+    } catch (error) {
+      const mapped = inventoryDeleteError(error);
+      if (mapped) throw mapped;
+      throw error;
+    }
     return { ok: true };
   }),
   // تسجيل حركة (استلام / صرف / تعديل / إرجاع / نقل)
-  addTransaction: adminProcedure.input(z10.object({
-    itemId: z10.number().int(),
-    type: z10.enum(["receive", "consume", "adjust", "return", "transfer"]),
-    quantity: z10.number().int(),
-    reference: z10.string().max(255).default(""),
-    note: z10.string().optional(),
-    performedBy: z10.string().max(255).default("\u0627\u0644\u0625\u062F\u0627\u0631\u0629"),
-    date: z10.string().max(10)
-  })).mutation(async ({ input }) => {
-    const item = await db.query.inventoryItems.findFirst({
-      where: eq11(schema_exports.inventoryItems.id, input.itemId)
-    });
-    if (!item) throw new Error("\u0627\u0644\u0645\u0627\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
-    const balanceBefore = item.currentQty;
-    let newQty;
-    if (input.type === "receive" || input.type === "return") {
-      newQty = balanceBefore + input.quantity;
-    } else if (input.type === "consume" || input.type === "transfer") {
-      newQty = balanceBefore - input.quantity;
-    } else {
-      newQty = balanceBefore + input.quantity;
-    }
-    newQty = Math.max(0, newQty);
-    const now = Date.now();
-    await db.insert(schema_exports.inventoryTransactions).values({
-      itemId: input.itemId,
-      type: input.type,
-      quantity: input.quantity,
-      balanceBefore,
-      balanceAfter: newQty,
-      reference: input.reference,
-      note: input.note,
-      performedBy: input.performedBy,
-      date: input.date,
-      createdAt: now
-    });
-    const updateData = {
-      currentQty: newQty,
-      updatedAt: now
-    };
-    if (input.type === "receive") updateData.lastReceived = input.date;
-    if (input.type === "consume") updateData.lastConsumed = input.date;
-    await db.update(schema_exports.inventoryItems).set(updateData).where(eq11(schema_exports.inventoryItems.id, input.itemId));
-    return {
-      balanceBefore,
-      balanceAfter: newQty,
-      status: calcStatus(newQty, item.minQty)
-    };
-  }),
-  // خصم تلقائي عند إنشاء أمر تشغيل
-  consumeForWorkOrder: adminProcedure.input(z10.object({
-    workOrderRef: z10.string(),
-    performedBy: z10.string().default("\u0646\u0638\u0627\u0645 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644"),
-    consumptions: z10.array(z10.object({
-      itemId: z10.number().int(),
-      quantity: z10.number().int()
-    }))
-  })).mutation(async ({ input }) => {
-    const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
-    const warnings = [];
-    for (const c of input.consumptions) {
-      const item = await db.query.inventoryItems.findFirst({
-        where: eq11(schema_exports.inventoryItems.id, c.itemId)
+  // stock_manager only. staff_user_id is the audit actor; performed_by is the staff name.
+  addTransaction: requireStaffRole("stock_manager").input(z12.object({
+    itemId: z12.number().int(),
+    type: z12.enum(["receive", "consume", "adjust", "return", "transfer"]),
+    quantity: z12.number().int(),
+    reference: z12.string().max(255).default(""),
+    note: z12.string().optional(),
+    performedBy: z12.string().max(255).default("\u0627\u0644\u0625\u062F\u0627\u0631\u0629"),
+    date: z12.string().max(10)
+  })).mutation(async ({ input, ctx }) => {
+    const requiresPositiveQuantity = input.type === "receive" || input.type === "return" || input.type === "consume" || input.type === "transfer";
+    if (requiresPositiveQuantity && input.quantity <= 0) {
+      throw new TRPCError11({
+        code: "BAD_REQUEST",
+        message: "\u0627\u0644\u0643\u0645\u064A\u0629 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0635\u0641\u0631"
       });
-      if (!item) {
-        warnings.push(`\u0645\u0627\u062F\u0629 \u0631\u0642\u0645 ${c.itemId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629`);
-        continue;
-      }
-      const actualConsume = Math.min(c.quantity, item.currentQty);
-      const newQty = item.currentQty - actualConsume;
-      const now = Date.now();
-      await db.insert(schema_exports.inventoryTransactions).values({
-        itemId: item.id,
-        type: "consume",
-        quantity: actualConsume,
-        balanceBefore: item.currentQty,
-        balanceAfter: newQty,
-        reference: input.workOrderRef,
-        performedBy: input.performedBy,
-        date: today,
-        createdAt: now
-      });
-      await db.update(schema_exports.inventoryItems).set({ currentQty: newQty, lastConsumed: today, updatedAt: now }).where(eq11(schema_exports.inventoryItems.id, item.id));
-      if (item.currentQty < c.quantity) {
-        warnings.push(`${item.name}: \u0646\u0642\u0635 ${c.quantity - item.currentQty} ${item.unit}`);
-      }
     }
-    return { ok: true, warnings };
+    if (input.type === "adjust" && input.quantity === 0) {
+      throw new TRPCError11({
+        code: "BAD_REQUEST",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u062A\u0639\u062F\u064A\u0644 \u0628\u0642\u064A\u0645\u0629 \u0635\u0641\u0631"
+      });
+    }
+    try {
+      return await db.transaction(async (tx) => {
+        const [item] = await tx.select().from(schema_exports.inventoryItems).where(eq17(schema_exports.inventoryItems.id, input.itemId)).for("update").limit(1);
+        if (!item) throw new Error("\u0627\u0644\u0645\u0627\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+        const balanceBefore = item.currentQty;
+        let candidateBalance;
+        if (input.type === "receive" || input.type === "return") {
+          candidateBalance = balanceBefore + input.quantity;
+        } else if (input.type === "consume" || input.type === "transfer") {
+          candidateBalance = balanceBefore - input.quantity;
+        } else {
+          candidateBalance = balanceBefore + input.quantity;
+        }
+        const reservedQty = item.reservedQty ?? 0;
+        if (candidateBalance < 0) {
+          throw new TRPCError11({
+            code: "CONFLICT",
+            message: "\u0627\u0644\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u062A\u0627\u062D\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0648\u0646 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629"
+          });
+        }
+        if (candidateBalance < reservedQty) {
+          throw new TRPCError11({
+            code: "CONFLICT",
+            message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0646\u0642\u0627\u0635 \u0627\u0644\u0645\u062E\u0632\u0648\u0646 \u0625\u0644\u0649 \u0623\u0642\u0644 \u0645\u0646 \u0627\u0644\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u062D\u062C\u0648\u0632\u0629"
+          });
+        }
+        const now = Date.now();
+        await tx.insert(schema_exports.inventoryTransactions).values({
+          itemId: input.itemId,
+          type: input.type,
+          quantity: input.quantity,
+          balanceBefore,
+          balanceAfter: candidateBalance,
+          reference: input.reference,
+          note: input.note,
+          performedBy: ctx.staff.name,
+          staffUserId: ctx.staff.userId,
+          date: input.date,
+          createdAt: now
+        });
+        const updateData = {
+          currentQty: candidateBalance,
+          updatedAt: now
+        };
+        if (input.type === "receive") updateData.lastReceived = input.date;
+        if (input.type === "consume") updateData.lastConsumed = input.date;
+        await tx.update(schema_exports.inventoryItems).set(updateData).where(eq17(schema_exports.inventoryItems.id, input.itemId));
+        return {
+          balanceBefore,
+          balanceAfter: candidateBalance,
+          status: calcStatus(candidateBalance, item.minQty)
+        };
+      });
+    } catch (error) {
+      rethrowInventoryWrite(error);
+    }
   }),
-  // تعديل جماعي للأرصدة عند اعتماد الجرد الدوري
-  bulkAdjustForStocktaking: adminProcedure.input(z10.object({
-    sessionRef: z10.string().max(255),
-    performedBy: z10.string().max(255).default("\u0645\u0634\u0631\u0641 \u0627\u0644\u062C\u0631\u062F"),
-    date: z10.string().max(10),
-    adjustments: z10.array(z10.object({
-      itemId: z10.number().int(),
-      actualQty: z10.number().int().min(0),
-      note: z10.string().optional()
+  // Retired. Physical issue for a canonical order is materialRelease.release.
+  // The procedure remains so existing clients keep a typed error instead of a missing route.
+  consumeForWorkOrder: adminProcedure.input(z12.object({
+    workOrderRef: z12.string(),
+    performedBy: z12.string().default("\u0646\u0638\u0627\u0645 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644"),
+    consumptions: z12.array(z12.object({
+      itemId: z12.number().int(),
+      quantity: z12.number().int()
     }))
-  })).mutation(async ({ input }) => {
-    const now = Date.now();
-    let count = 0;
+  })).mutation(() => {
+    throw new TRPCError11({
+      code: "CONFLICT",
+      message: "\u062E\u0635\u0645 \u0627\u0644\u0645\u062E\u0632\u0648\u0646 \u0639\u0628\u0631 \u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0644\u0645 \u064A\u0639\u062F \u0645\u062A\u0627\u062D\u0627\u064B"
+    });
+  }),
+  // اعتماد الجرد: stock_manager فقط، دفعة واحدة داخل معاملة مع قفل الصفوف.
+  bulkAdjustForStocktaking: requireStaffRole("stock_manager").input(z12.object({
+    sessionRef: z12.string().min(1).max(255),
+    date: z12.string().max(10),
+    adjustments: z12.array(z12.object({
+      itemId: z12.number().int(),
+      actualQty: z12.number().int().min(0),
+      note: z12.string().optional()
+    })).min(1)
+  })).mutation(async ({ input, ctx }) => {
+    const seen = /* @__PURE__ */ new Set();
     for (const adj of input.adjustments) {
-      const item = await db.query.inventoryItems.findFirst({
-        where: eq11(schema_exports.inventoryItems.id, adj.itemId)
-      });
-      if (!item) continue;
-      const balanceBefore = item.currentQty;
-      const balanceAfter = adj.actualQty;
-      const delta = balanceAfter - balanceBefore;
-      await db.insert(schema_exports.inventoryTransactions).values({
-        itemId: adj.itemId,
-        type: "adjust",
-        quantity: delta,
-        balanceBefore,
-        balanceAfter,
-        reference: input.sessionRef,
-        note: adj.note ?? null,
-        performedBy: input.performedBy,
-        date: input.date,
-        createdAt: now
-      });
-      await db.update(schema_exports.inventoryItems).set({ currentQty: balanceAfter, updatedAt: now }).where(eq11(schema_exports.inventoryItems.id, adj.itemId));
-      count++;
+      if (seen.has(adj.itemId)) {
+        throw new TRPCError11({
+          code: "BAD_REQUEST",
+          message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0643\u0631\u0627\u0631 \u0646\u0641\u0633 \u0627\u0644\u0645\u0627\u062F\u0629 \u0641\u064A \u062C\u0644\u0633\u0629 \u0627\u0644\u062C\u0631\u062F"
+        });
+      }
+      seen.add(adj.itemId);
     }
-    return { ok: true, count };
+    const sortedIds = [...seen].sort((a, b) => a - b);
+    const byId = new Map(input.adjustments.map((adj) => [adj.itemId, adj]));
+    try {
+      return await withReservationAllocator((connDb) => connDb.transaction(async (tx) => {
+        const locked = /* @__PURE__ */ new Map();
+        for (const itemId of sortedIds) {
+          const [item] = await tx.select().from(schema_exports.inventoryItems).where(eq17(schema_exports.inventoryItems.id, itemId)).for("update").limit(1);
+          if (!item) {
+            throw new TRPCError11({
+              code: "NOT_FOUND",
+              message: "\u0645\u0627\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0648\u0646"
+            });
+          }
+          locked.set(itemId, { currentQty: item.currentQty, reservedQty: item.reservedQty ?? 0 });
+        }
+        const now = Date.now();
+        const plan = await reconcileReservationsAfterStocktake(
+          tx,
+          ctx.staff.userId,
+          new Map(sortedIds.map((id) => [id, byId.get(id).actualQty])),
+          now
+        );
+        let count = 0;
+        let unchanged = 0;
+        for (const itemId of sortedIds) {
+          const item = locked.get(itemId);
+          const adj = byId.get(itemId);
+          const balanceBefore = item.currentQty;
+          const balanceAfter = adj.actualQty;
+          const reservedBefore = item.reservedQty;
+          const reservedAfter = plan.finalReservedByItem.get(itemId) ?? 0;
+          const delta = balanceAfter - balanceBefore;
+          if (delta === 0 && reservedBefore === reservedAfter) {
+            unchanged += 1;
+            continue;
+          }
+          if (delta !== 0) {
+            await tx.insert(schema_exports.inventoryTransactions).values({
+              itemId,
+              type: "adjust",
+              quantity: delta,
+              balanceBefore,
+              balanceAfter,
+              reference: input.sessionRef,
+              note: adj.note ?? null,
+              performedBy: ctx.staff.name,
+              staffUserId: ctx.staff.userId,
+              date: input.date,
+              createdAt: now
+            });
+            count += 1;
+          } else {
+            unchanged += 1;
+          }
+          await tx.update(schema_exports.inventoryItems).set({ currentQty: balanceAfter, reservedQty: reservedAfter, updatedAt: now }).where(eq17(schema_exports.inventoryItems.id, itemId));
+        }
+        return { ok: true, count, unchanged };
+      }));
+    } catch (error) {
+      rethrowInventoryWrite(error);
+    }
   }),
   // بذر البيانات التجريبية (للإعداد الأول فقط)
   seed: adminProcedure.mutation(async () => {
@@ -4328,108 +8649,108 @@ var inventoryRouter = router({
 });
 
 // server/distributors-admin.router.ts
-import { z as z11 } from "zod/v4";
-import bcrypt4 from "bcryptjs";
-import { eq as eq12, desc as desc7 } from "drizzle-orm";
-import { TRPCError as TRPCError8 } from "@trpc/server";
-var distInput = z11.object({
-  name: z11.string().min(1).max(255),
-  company: z11.string().min(1).max(255),
-  city: z11.string().max(100).default(""),
-  region: z11.string().max(100).default(""),
-  phone: z11.string().min(1).max(50),
-  email: z11.string().email().max(255),
-  whatsapp: z11.string().max(50).nullable().optional(),
-  website: z11.string().max(255).nullable().optional(),
-  commercialReg: z11.string().max(50).nullable().optional(),
-  vatNumber: z11.string().max(20).nullable().optional(),
-  bankName: z11.string().max(255).nullable().optional(),
-  bankIban: z11.string().max(40).nullable().optional(),
-  status: z11.enum(["active", "pending", "suspended", "rejected"]).default("pending"),
-  tier: z11.enum(["bronze", "silver", "gold", "platinum"]).default("bronze"),
-  joinDate: z11.string().max(10),
-  contractStart: z11.string().max(10).nullable().optional(),
-  contractEnd: z11.string().max(10).nullable().optional(),
-  creditLimit: z11.number().int().min(0).default(5e4),
-  discountRate: z11.number().int().min(0).max(100).default(5),
-  totalOrders: z11.number().int().min(0).default(0),
-  totalRevenue: z11.number().min(0).default(0),
-  avgRating: z11.number().min(0).max(5).default(0),
-  pendingOrders: z11.number().int().min(0).default(0),
-  openComplaints: z11.number().int().min(0).default(0),
-  notes: z11.string().nullable().optional(),
-  adminNotes: z11.string().nullable().optional(),
-  password: z11.string().min(8).optional()
+import { z as z13 } from "zod/v4";
+import bcrypt6 from "bcryptjs";
+import { eq as eq18, desc as desc9 } from "drizzle-orm";
+import { TRPCError as TRPCError12 } from "@trpc/server";
+var distInput = z13.object({
+  name: z13.string().min(1).max(255),
+  company: z13.string().min(1).max(255),
+  city: z13.string().max(100).default(""),
+  region: z13.string().max(100).default(""),
+  phone: z13.string().min(1).max(50),
+  email: z13.string().email().max(255),
+  whatsapp: z13.string().max(50).nullable().optional(),
+  website: z13.string().max(255).nullable().optional(),
+  commercialReg: z13.string().max(50).nullable().optional(),
+  vatNumber: z13.string().max(20).nullable().optional(),
+  bankName: z13.string().max(255).nullable().optional(),
+  bankIban: z13.string().max(40).nullable().optional(),
+  status: z13.enum(["active", "pending", "suspended", "rejected"]).default("pending"),
+  tier: z13.enum(["bronze", "silver", "gold", "platinum"]).default("bronze"),
+  joinDate: z13.string().max(10),
+  contractStart: z13.string().max(10).nullable().optional(),
+  contractEnd: z13.string().max(10).nullable().optional(),
+  creditLimit: z13.number().int().min(0).default(5e4),
+  discountRate: z13.number().int().min(0).max(100).default(5),
+  totalOrders: z13.number().int().min(0).default(0),
+  totalRevenue: z13.number().min(0).default(0),
+  avgRating: z13.number().min(0).max(5).default(0),
+  pendingOrders: z13.number().int().min(0).default(0),
+  openComplaints: z13.number().int().min(0).default(0),
+  notes: z13.string().nullable().optional(),
+  adminNotes: z13.string().nullable().optional(),
+  password: z13.string().min(8).optional()
   // كلمة مرور اختيارية — تُشفَّر بـ bcrypt قبل الحفظ
 });
 var distributorsAdminRouter = router({
   list: adminProcedure.query(async () => {
     return db.query.distributors.findMany({
-      orderBy: [desc7(schema_exports.distributors.createdAt)]
+      orderBy: [desc9(schema_exports.distributors.createdAt)]
     });
   }),
-  getById: adminProcedure.input(z11.object({ id: z11.number().int() })).query(async ({ input }) => {
+  getById: adminProcedure.input(z13.object({ id: z13.number().int() })).query(async ({ input }) => {
     const result = await db.query.distributors.findFirst({
-      where: eq12(schema_exports.distributors.id, input.id)
+      where: eq18(schema_exports.distributors.id, input.id)
     });
     if (!result) {
-      throw new TRPCError8({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0648\u0632\u0651\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+      throw new TRPCError12({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0648\u0632\u0651\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
     }
     return result;
   }),
   create: adminProcedure.input(distInput).mutation(async ({ input }) => {
     const existing = await db.query.distributors.findFirst({
-      where: eq12(schema_exports.distributors.email, input.email)
+      where: eq18(schema_exports.distributors.email, input.email)
     });
     if (existing) {
-      throw new TRPCError8({
+      throw new TRPCError12({
         code: "CONFLICT",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0645\u0633\u062C\u0644 \u0645\u0633\u0628\u0642\u0627\u064B"
       });
     }
     const { password, ...rest } = input;
-    const passwordHash = password ? await bcrypt4.hash(password, 10) : void 0;
+    const passwordHash = password ? await bcrypt6.hash(password, 10) : void 0;
     const now = Date.now();
     const [result] = await db.insert(schema_exports.distributors).values({ ...rest, passwordHash, createdAt: now, updatedAt: now });
     return { id: result.insertId };
   }),
-  update: adminProcedure.input(z11.object({ id: z11.number().int() }).merge(distInput)).mutation(async ({ input }) => {
+  update: adminProcedure.input(z13.object({ id: z13.number().int() }).merge(distInput)).mutation(async ({ input }) => {
     const { id, ...data } = input;
     const existing = await db.query.distributors.findFirst({
-      where: eq12(schema_exports.distributors.email, data.email)
+      where: eq18(schema_exports.distributors.email, data.email)
     });
     if (existing && existing.id !== id) {
-      throw new TRPCError8({
+      throw new TRPCError12({
         code: "CONFLICT",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0645\u0633\u062C\u0644 \u0645\u0633\u0628\u0642\u0627\u064B \u0644\u0645\u0648\u0632\u0639 \u0622\u062E\u0631"
       });
     }
     const { password, ...rest } = data;
-    const passwordHash = password ? await bcrypt4.hash(password, 10) : void 0;
+    const passwordHash = password ? await bcrypt6.hash(password, 10) : void 0;
     const updateData = passwordHash ? { ...rest, passwordHash, updatedAt: Date.now() } : { ...rest, updatedAt: Date.now() };
-    await db.update(schema_exports.distributors).set(updateData).where(eq12(schema_exports.distributors.id, id));
+    await db.update(schema_exports.distributors).set(updateData).where(eq18(schema_exports.distributors.id, id));
     return { ok: true };
   }),
   updateStatus: adminProcedure.input(
-    z11.object({
-      id: z11.number().int(),
-      status: z11.enum(["active", "pending", "suspended", "rejected"])
+    z13.object({
+      id: z13.number().int(),
+      status: z13.enum(["active", "pending", "suspended", "rejected"])
     })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.distributors).set({ status: input.status, updatedAt: Date.now() }).where(eq12(schema_exports.distributors.id, input.id));
+    await db.update(schema_exports.distributors).set({ status: input.status, updatedAt: Date.now() }).where(eq18(schema_exports.distributors.id, input.id));
     return { ok: true };
   }),
   updateTier: adminProcedure.input(
-    z11.object({
-      id: z11.number().int(),
-      tier: z11.enum(["bronze", "silver", "gold", "platinum"])
+    z13.object({
+      id: z13.number().int(),
+      tier: z13.enum(["bronze", "silver", "gold", "platinum"])
     })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.distributors).set({ tier: input.tier, updatedAt: Date.now() }).where(eq12(schema_exports.distributors.id, input.id));
+    await db.update(schema_exports.distributors).set({ tier: input.tier, updatedAt: Date.now() }).where(eq18(schema_exports.distributors.id, input.id));
     return { ok: true };
   }),
-  delete: adminProcedure.input(z11.object({ id: z11.number().int() })).mutation(async ({ input }) => {
-    await db.delete(schema_exports.distributors).where(eq12(schema_exports.distributors.id, input.id));
+  delete: adminProcedure.input(z13.object({ id: z13.number().int() })).mutation(async ({ input }) => {
+    await db.delete(schema_exports.distributors).where(eq18(schema_exports.distributors.id, input.id));
     return { ok: true };
   }),
   // بذر البيانات التجريبية
@@ -4639,28 +8960,28 @@ var distributorsAdminRouter = router({
   }),
   // ── تعيين/تغيير كلمة مرور الموزّع (من لوحة الإدارة) ────────────────────
   setPassword: adminProcedure.input(
-    z11.object({
-      id: z11.number().int(),
-      password: z11.string().min(8, "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 8 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644")
+    z13.object({
+      id: z13.number().int(),
+      password: z13.string().min(8, "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 8 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644")
     })
   ).mutation(async ({ input }) => {
     const existing = await db.query.distributors.findFirst({
-      where: eq12(schema_exports.distributors.id, input.id)
+      where: eq18(schema_exports.distributors.id, input.id)
     });
     if (!existing)
-      throw new TRPCError8({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0648\u0632\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
-    const passwordHash = await bcrypt4.hash(input.password, 10);
-    await db.update(schema_exports.distributors).set({ passwordHash, updatedAt: Date.now() }).where(eq12(schema_exports.distributors.id, input.id));
+      throw new TRPCError12({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0648\u0632\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+    const passwordHash = await bcrypt6.hash(input.password, 10);
+    await db.update(schema_exports.distributors).set({ passwordHash, updatedAt: Date.now() }).where(eq18(schema_exports.distributors.id, input.id));
     return { ok: true };
   })
 });
 
 // server/distributors.router.ts
-import { TRPCError as TRPCError9 } from "@trpc/server";
-import { z as z12 } from "zod/v4";
-import bcrypt5 from "bcryptjs";
+import { TRPCError as TRPCError13 } from "@trpc/server";
+import { z as z14 } from "zod/v4";
+import bcrypt7 from "bcryptjs";
 import { nanoid as nanoid4 } from "nanoid";
-import { eq as eq13, and as and8, ne, desc as desc8, like as like2, or } from "drizzle-orm";
+import { eq as eq19, and as and15, ne, desc as desc10, like as like2, or as or2 } from "drizzle-orm";
 var DISTRIBUTOR_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
@@ -4697,45 +9018,45 @@ function toDistributorProfile(d, creditUsed = 0) {
 var distributorsRouter = router({
   // ── تسجيل الدخول ────────────────────────────────────────────────────────
   login: publicProcedure.input(
-    z12.object({
-      email: z12.string().email(),
-      password: z12.string().min(1)
+    z14.object({
+      email: z14.string().email(),
+      password: z14.string().min(1)
     })
   ).mutation(async ({ input, ctx }) => {
     const distributor = await db.query.distributors.findFirst({
-      where: eq13(schema_exports.distributors.email, input.email)
+      where: eq19(schema_exports.distributors.email, input.email)
     });
     if (!distributor)
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "UNAUTHORIZED",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0623\u0648 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
       });
     if (distributor.status === "suspended")
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "FORBIDDEN",
         message: "\u062A\u0645 \u062A\u0639\u0644\u064A\u0642 \u062D\u0633\u0627\u0628\u0643. \u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0627\u0644\u0625\u062F\u0627\u0631\u0629."
       });
     if (distributor.status === "pending")
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "FORBIDDEN",
         message: "\u062D\u0633\u0627\u0628\u0643 \u0642\u064A\u062F \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629. \u0633\u064A\u062A\u0645 \u0625\u0634\u0639\u0627\u0631\u0643 \u0639\u0646\u062F \u0627\u0644\u062A\u0641\u0639\u064A\u0644."
       });
     if (distributor.status === "rejected")
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "FORBIDDEN",
         message: "\u062A\u0645 \u0631\u0641\u0636 \u0637\u0644\u0628 \u0627\u0644\u0627\u0646\u0636\u0645\u0627\u0645. \u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0627\u0644\u0625\u062F\u0627\u0631\u0629."
       });
     if (!distributor.passwordHash)
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "FORBIDDEN",
         message: "\u0644\u0645 \u064A\u064F\u0639\u064A\u064E\u0651\u0646 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0644\u0647\u0630\u0627 \u0627\u0644\u062D\u0633\u0627\u0628. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0627\u0644\u0625\u062F\u0627\u0631\u0629."
       });
-    const valid = await bcrypt5.compare(
+    const valid = await bcrypt7.compare(
       input.password,
       distributor.passwordHash
     );
     if (!valid)
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "UNAUTHORIZED",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0623\u0648 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
       });
@@ -4754,7 +9075,7 @@ var distributorsRouter = router({
   logout: distributorProcedure.mutation(async ({ ctx }) => {
     const token = ctx.distributorToken;
     ctx.res.clearCookie("distributorSession", { path: "/" });
-    await db.delete(schema_exports.distributorSessions).where(eq13(schema_exports.distributorSessions.token, token));
+    await db.delete(schema_exports.distributorSessions).where(eq19(schema_exports.distributorSessions.token, token));
     return { success: true };
   }),
   // ── الملف الشخصي (Batch 4-a: creditUsed حقيقي) ────────────────────────────
@@ -4762,8 +9083,8 @@ var distributorsRouter = router({
     const distributor = ctx.distributor;
     const distId = String(distributor.id);
     const unpaidOrders = await db.query.distributorOrders.findMany({
-      where: and8(
-        eq13(schema_exports.distributorOrders.distributorId, distId),
+      where: and15(
+        eq19(schema_exports.distributorOrders.distributorId, distId),
         ne(schema_exports.distributorOrders.paymentStatus, "paid")
       ),
       columns: { totalAmount: true }
@@ -4778,8 +9099,8 @@ var distributorsRouter = router({
   myStats: distributorProcedure.query(async ({ ctx }) => {
     const distId = String(ctx.distributor.id);
     const allOrders = await db.query.distributorOrders.findMany({
-      where: eq13(schema_exports.distributorOrders.distributorId, distId),
-      orderBy: [desc8(schema_exports.distributorOrders.createdAt)]
+      where: eq19(schema_exports.distributorOrders.distributorId, distId),
+      orderBy: [desc10(schema_exports.distributorOrders.createdAt)]
     });
     const totalRevenue = allOrders.reduce(
       (s, o) => s + (o.totalAmount ?? 0),
@@ -4875,8 +9196,8 @@ var distributorsRouter = router({
   }),
   // ── طلبات الموزّع (Batch 4-a) ─────────────────────────────────────────────
   myOrders: distributorProcedure.input(
-    z12.object({
-      status: z12.enum([
+    z14.object({
+      status: z14.enum([
         "draft",
         "pending",
         "confirmed",
@@ -4885,17 +9206,17 @@ var distributorsRouter = router({
         "delivered",
         "cancelled"
       ]).optional(),
-      limit: z12.number().int().min(1).max(200).default(50)
+      limit: z14.number().int().min(1).max(200).default(50)
     }).optional()
   ).query(async ({ ctx, input }) => {
     const distId = String(ctx.distributor.id);
-    const whereClause = input?.status ? and8(
-      eq13(schema_exports.distributorOrders.distributorId, distId),
-      eq13(schema_exports.distributorOrders.status, input.status)
-    ) : eq13(schema_exports.distributorOrders.distributorId, distId);
+    const whereClause = input?.status ? and15(
+      eq19(schema_exports.distributorOrders.distributorId, distId),
+      eq19(schema_exports.distributorOrders.status, input.status)
+    ) : eq19(schema_exports.distributorOrders.distributorId, distId);
     const orders = await db.query.distributorOrders.findMany({
       where: whereClause,
-      orderBy: [desc8(schema_exports.distributorOrders.createdAt)],
+      orderBy: [desc10(schema_exports.distributorOrders.createdAt)],
       limit: input?.limit ?? 50
     });
     const orderIds = orders.map((o) => o.id);
@@ -4903,7 +9224,7 @@ var distributorsRouter = router({
     if (orderIds.length > 0) {
       const conditions = orderIds.map((id) => like2(schema_exports.doorOrders.notes, `DIST_ORDER_ID:${id}%`));
       linkedDoorOrders = await db.query.doorOrders.findMany({
-        where: or(...conditions)
+        where: or2(...conditions)
       });
     }
     return orders.map((o) => {
@@ -4929,89 +9250,89 @@ var distributorsRouter = router({
   }),
   // ── تحديث الملف الشخصي للموزع ─────────────────────────────────────────────
   updateProfile: distributorProcedure.input(
-    z12.object({
-      name: z12.string().min(1).max(255),
-      company: z12.string().min(1).max(255),
-      phone: z12.string().min(1).max(50),
-      city: z12.string().max(100),
-      region: z12.string().max(100).optional(),
-      website: z12.string().max(255).optional(),
-      whatsapp: z12.string().max(50).optional(),
-      commercialReg: z12.string().max(50).optional(),
-      vatNumber: z12.string().max(20).optional(),
-      bankName: z12.string().max(255).optional(),
-      bankIban: z12.string().max(40).optional()
+    z14.object({
+      name: z14.string().min(1).max(255),
+      company: z14.string().min(1).max(255),
+      phone: z14.string().min(1).max(50),
+      city: z14.string().max(100),
+      region: z14.string().max(100).optional(),
+      website: z14.string().max(255).optional(),
+      whatsapp: z14.string().max(50).optional(),
+      commercialReg: z14.string().max(50).optional(),
+      vatNumber: z14.string().max(20).optional(),
+      bankName: z14.string().max(255).optional(),
+      bankIban: z14.string().max(40).optional()
     })
   ).mutation(async ({ ctx, input }) => {
     const distId = ctx.distributor.id;
     await db.update(schema_exports.distributors).set({
       ...input,
       updatedAt: Date.now()
-    }).where(eq13(schema_exports.distributors.id, distId));
+    }).where(eq19(schema_exports.distributors.id, distId));
     return { success: true };
   }),
   // ── تحديث كلمة المرور للموزع ─────────────────────────────────────────────
   updatePassword: distributorProcedure.input(
-    z12.object({
-      currentPassword: z12.string().min(1),
-      newPassword: z12.string().min(8)
+    z14.object({
+      currentPassword: z14.string().min(1),
+      newPassword: z14.string().min(8)
     })
   ).mutation(async ({ ctx, input }) => {
     const distId = ctx.distributor.id;
     const distributor = await db.query.distributors.findFirst({
-      where: eq13(schema_exports.distributors.id, distId)
+      where: eq19(schema_exports.distributors.id, distId)
     });
     if (!distributor || !distributor.passwordHash) {
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "NOT_FOUND",
         message: "\u0627\u0644\u0645\u0648\u0632\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F"
       });
     }
-    const valid = await bcrypt5.compare(
+    const valid = await bcrypt7.compare(
       input.currentPassword,
       distributor.passwordHash
     );
     if (!valid) {
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "UNAUTHORIZED",
         message: "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629"
       });
     }
-    const passwordHash = await bcrypt5.hash(input.newPassword, 10);
+    const passwordHash = await bcrypt7.hash(input.newPassword, 10);
     await db.update(schema_exports.distributors).set({
       passwordHash,
       updatedAt: Date.now()
-    }).where(eq13(schema_exports.distributors.id, distId));
+    }).where(eq19(schema_exports.distributors.id, distId));
     return { success: true };
   }),
   // ── تسجيل موزع جديد ───────────────────────────────────────────────────────
   register: publicProcedure.input(
-    z12.object({
-      name: z12.string().min(1).max(255),
-      company: z12.string().min(1).max(255),
-      email: z12.string().email().max(255),
-      password: z12.string().min(8),
-      phone: z12.string().min(1).max(50),
-      city: z12.string().max(100).default(""),
-      region: z12.string().max(100).default(""),
-      whatsapp: z12.string().max(50).optional(),
-      website: z12.string().max(255).optional(),
-      commercialReg: z12.string().max(50).optional(),
-      vatNumber: z12.string().max(20).optional(),
-      bankName: z12.string().max(255).optional(),
-      bankIban: z12.string().max(40).optional()
+    z14.object({
+      name: z14.string().min(1).max(255),
+      company: z14.string().min(1).max(255),
+      email: z14.string().email().max(255),
+      password: z14.string().min(8),
+      phone: z14.string().min(1).max(50),
+      city: z14.string().max(100).default(""),
+      region: z14.string().max(100).default(""),
+      whatsapp: z14.string().max(50).optional(),
+      website: z14.string().max(255).optional(),
+      commercialReg: z14.string().max(50).optional(),
+      vatNumber: z14.string().max(20).optional(),
+      bankName: z14.string().max(255).optional(),
+      bankIban: z14.string().max(40).optional()
     })
   ).mutation(async ({ input }) => {
     const existing = await db.query.distributors.findFirst({
-      where: eq13(schema_exports.distributors.email, input.email)
+      where: eq19(schema_exports.distributors.email, input.email)
     });
     if (existing) {
-      throw new TRPCError9({
+      throw new TRPCError13({
         code: "CONFLICT",
         message: "\u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0645\u0633\u062C\u0644 \u0645\u0633\u0628\u0642\u0627\u064B"
       });
     }
-    const passwordHash = await bcrypt5.hash(input.password, 10);
+    const passwordHash = await bcrypt7.hash(input.password, 10);
     const now = Date.now();
     const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
     const { password, ...rest } = input;
@@ -5029,17 +9350,17 @@ var distributorsRouter = router({
 });
 
 // server/complaints.router.ts
-import { TRPCError as TRPCError10 } from "@trpc/server";
-import { z as z13 } from "zod/v4";
-import { eq as eq14, desc as desc9, and as and9 } from "drizzle-orm";
-var complaintStatusEnum = z13.enum([
+import { TRPCError as TRPCError14 } from "@trpc/server";
+import { z as z15 } from "zod/v4";
+import { eq as eq20, desc as desc11, and as and16 } from "drizzle-orm";
+var complaintStatusEnum = z15.enum([
   "open",
   "under_review",
   "resolved",
   "rejected",
   "return_pending"
 ]);
-var complaintTypeEnum = z13.enum([
+var complaintTypeEnum = z15.enum([
   "size",
   "color",
   "damage",
@@ -5050,13 +9371,13 @@ var complaintTypeEnum = z13.enum([
 ]);
 var complaintsRouter = router({
   // ── List all complaints with their messages ──────────────────────────────
-  list: adminProcedure.input(z13.object({ distributorId: z13.number().int().optional() }).optional()).query(async ({ input }) => {
+  list: adminProcedure.input(z15.object({ distributorId: z15.number().int().optional() }).optional()).query(async ({ input }) => {
     const rows = await db.query.complaints.findMany({
-      where: input?.distributorId !== void 0 ? eq14(schema_exports.complaints.distributorId, input.distributorId) : void 0,
-      orderBy: [desc9(schema_exports.complaints.createdAt)]
+      where: input?.distributorId !== void 0 ? eq20(schema_exports.complaints.distributorId, input.distributorId) : void 0,
+      orderBy: [desc11(schema_exports.complaints.createdAt)]
     });
     const messages = await db.query.complaintMessages.findMany({
-      orderBy: [desc9(schema_exports.complaintMessages.createdAt)]
+      orderBy: [desc11(schema_exports.complaintMessages.createdAt)]
     });
     return rows.map((c) => ({
       ...c,
@@ -5065,15 +9386,15 @@ var complaintsRouter = router({
   }),
   // ── Create a new complaint ────────────────────────────────────────────────
   create: adminProcedure.input(
-    z13.object({
-      distributorId: z13.number().optional(),
-      distributorName: z13.string().min(1),
-      companyName: z13.string().optional(),
-      orderNumber: z13.string().min(1),
-      product: z13.string().min(1),
+    z15.object({
+      distributorId: z15.number().optional(),
+      distributorName: z15.string().min(1),
+      companyName: z15.string().optional(),
+      orderNumber: z15.string().min(1),
+      product: z15.string().min(1),
       type: complaintTypeEnum,
-      description: z13.string().min(1),
-      images: z13.array(z13.string()).default([])
+      description: z15.string().min(1),
+      images: z15.array(z15.string()).default([])
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
@@ -5105,11 +9426,11 @@ var complaintsRouter = router({
   }),
   // ── Update status + optional admin reply ─────────────────────────────────
   updateStatus: adminProcedure.input(
-    z13.object({
-      id: z13.number(),
+    z15.object({
+      id: z15.number(),
       status: complaintStatusEnum,
-      reply: z13.string().optional(),
-      satisfactionRating: z13.number().int().min(1).max(5).optional()
+      reply: z15.string().optional(),
+      satisfactionRating: z15.number().int().min(1).max(5).optional()
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
@@ -5119,7 +9440,7 @@ var complaintsRouter = router({
       updatedAt: now,
       ...input.status === "resolved" ? { resolvedAt: now } : {},
       ...input.satisfactionRating !== void 0 ? { satisfactionRating: input.satisfactionRating } : {}
-    }).where(eq14(schema_exports.complaints.id, input.id));
+    }).where(eq20(schema_exports.complaints.id, input.id));
     if (input.reply?.trim()) {
       await db.insert(schema_exports.complaintMessages).values({
         complaintId: input.id,
@@ -5134,12 +9455,12 @@ var complaintsRouter = router({
   // ── myComplaints (Distributor) ──────────────────────────────────────────
   myComplaints: distributorProcedure.query(async ({ ctx }) => {
     const rows = await db.query.complaints.findMany({
-      where: eq14(schema_exports.complaints.distributorId, ctx.distributor.id),
-      orderBy: [desc9(schema_exports.complaints.createdAt)]
+      where: eq20(schema_exports.complaints.distributorId, ctx.distributor.id),
+      orderBy: [desc11(schema_exports.complaints.createdAt)]
     });
     const ids = rows.map((c) => c.id);
     const messages = ids.length ? await db.query.complaintMessages.findMany({
-      orderBy: [desc9(schema_exports.complaintMessages.createdAt)]
+      orderBy: [desc11(schema_exports.complaintMessages.createdAt)]
     }) : [];
     return rows.map((c) => ({
       ...c,
@@ -5148,12 +9469,12 @@ var complaintsRouter = router({
   }),
   // ── submitComplaint (Distributor) ───────────────────────────────────────
   submitComplaint: distributorProcedure.input(
-    z13.object({
-      orderNumber: z13.string().min(1),
-      product: z13.string().min(1),
+    z15.object({
+      orderNumber: z15.string().min(1),
+      product: z15.string().min(1),
       type: complaintTypeEnum,
-      description: z13.string().min(1),
-      images: z13.array(z13.string()).default([])
+      description: z15.string().min(1),
+      images: z15.array(z15.string()).default([])
     })
   ).mutation(async ({ ctx, input }) => {
     const now = Date.now();
@@ -5184,15 +9505,15 @@ var complaintsRouter = router({
     return { id, ticketNumber, success: true };
   }),
   // ── addReply (Distributor) ──────────────────────────────────────────────
-  addReply: distributorProcedure.input(z13.object({ complaintId: z13.number(), text: z13.string().min(1) })).mutation(async ({ ctx, input }) => {
+  addReply: distributorProcedure.input(z15.object({ complaintId: z15.number(), text: z15.string().min(1) })).mutation(async ({ ctx, input }) => {
     const complaint = await db.query.complaints.findFirst({
-      where: and9(
-        eq14(schema_exports.complaints.id, input.complaintId),
-        eq14(schema_exports.complaints.distributorId, ctx.distributor.id)
+      where: and16(
+        eq20(schema_exports.complaints.id, input.complaintId),
+        eq20(schema_exports.complaints.distributorId, ctx.distributor.id)
       )
     });
     if (!complaint) {
-      throw new TRPCError10({ code: "NOT_FOUND", message: "\u0627\u0644\u0634\u0643\u0648\u0649 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629" });
+      throw new TRPCError14({ code: "NOT_FOUND", message: "\u0627\u0644\u0634\u0643\u0648\u0649 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629" });
     }
     const now = Date.now();
     await db.insert(schema_exports.complaintMessages).values({
@@ -5202,7 +9523,7 @@ var complaintsRouter = router({
       date: new Date(now).toISOString().split("T")[0],
       createdAt: now
     });
-    await db.update(schema_exports.complaints).set({ updatedAt: now }).where(eq14(schema_exports.complaints.id, input.complaintId));
+    await db.update(schema_exports.complaints).set({ updatedAt: now }).where(eq20(schema_exports.complaints.id, input.complaintId));
     return { success: true };
   }),
   // ── Seed sample complaints for testing ───────────────────────────────────
@@ -5312,32 +9633,735 @@ var complaintsRouter = router({
 });
 
 // server/qc.router.ts
-import { z as z14 } from "zod/v4";
-import { eq as eq15, desc as desc10 } from "drizzle-orm";
-var qcRouter = router({
-  // ── جلب كل الفحوصات ──────────────────────────────────────────
-  list: adminProcedure.query(async () => {
-    const rows = await db.query.qcInspections.findMany({
-      orderBy: [desc10(schema_exports.qcInspections.createdAt)]
+import { z as z16 } from "zod/v4";
+import { eq as eq22, desc as desc13, ne as ne2, or as or3, and as and18 } from "drizzle-orm";
+import { TRPCError as TRPCError15 } from "@trpc/server";
+
+// server/rework.ts
+import { eq as eq21, and as and17 } from "drizzle-orm";
+var ReworkDomainError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "ReworkDomainError";
+  }
+};
+var REWORK_TEAMS = [
+  "laminating",
+  "cutting",
+  "auto_line",
+  "frame_architrave",
+  "packing"
+];
+function mayPerformReworkAction(staffRoles, targetTeam) {
+  if (staffRoles.includes("admin") || staffRoles.includes("production_manager")) {
+    return true;
+  }
+  return staffRoles.includes(targetTeam);
+}
+function generateReworkTicketNumber(woNumberOrPrefix, seq) {
+  const cleanWo = String(woNumberOrPrefix || "WO").replace(/^WO-?/i, "");
+  return `RWK-${cleanWo}-${String(seq).padStart(2, "0")}`;
+}
+async function createReworkTicket(dbOrTx, input, ticketSeq = 1) {
+  if (!REWORK_TEAMS.includes(input.responsibleTeam)) {
+    throw new ReworkDomainError(
+      "BAD_REQUEST",
+      `\u0641\u0631\u064A\u0642 \u0627\u0644\u0639\u0645\u0644 \u0627\u0644\u0645\u0633\u0646\u062F \u0625\u0644\u064A\u0647 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D: ${input.responsibleTeam}`
+    );
+  }
+  if (!input.defectType?.trim()) {
+    throw new ReworkDomainError("BAD_REQUEST", "\u0646\u0648\u0639 \u0627\u0644\u0639\u064A\u0628 \u0645\u0637\u0644\u0648\u0628 \u0644\u0625\u0646\u0634\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644");
+  }
+  if (!input.defectDescription?.trim()) {
+    throw new ReworkDomainError("BAD_REQUEST", "\u0648\u0635\u0641 \u0627\u0644\u0639\u064A\u0628 \u0645\u0637\u0644\u0648\u0628 \u0644\u0625\u0646\u0634\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644");
+  }
+  if (input.orderDoorId != null) {
+    let doorRow;
+    if (typeof dbOrTx.select === "function") {
+      const rows = await dbOrTx.select().from(schema_exports.orderDoors).where(eq21(schema_exports.orderDoors.id, input.orderDoorId)).limit(1);
+      doorRow = rows[0];
+    } else if (dbOrTx.query?.orderDoors) {
+      const rows = await dbOrTx.query.orderDoors.findMany({
+        where: eq21(schema_exports.orderDoors.id, input.orderDoorId),
+        limit: 1
+      });
+      doorRow = rows[0];
+    }
+    if (!doorRow) {
+      throw new ReworkDomainError(
+        "BAD_REQUEST",
+        `\u0627\u0644\u0628\u0627\u0628 \u0627\u0644\u0645\u062D\u062F\u062F \u0628\u0631\u0642\u0645 ${input.orderDoorId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F`
+      );
+    }
+    if (doorRow.orderId !== input.orderId) {
+      throw new ReworkDomainError(
+        "BAD_REQUEST",
+        `\u0627\u0644\u0628\u0627\u0628 \u0627\u0644\u0645\u062D\u062F\u062F \u0628\u0631\u0642\u0645 ${input.orderDoorId} \u0644\u0627 \u064A\u0646\u062A\u0645\u064A \u0644\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u0631\u0642\u0645 ${input.orderId}`
+      );
+    }
+  }
+  const now = Date.now();
+  const ticketNumber = generateReworkTicketNumber(
+    `ORD${input.orderId}-WO${input.workOrderId}`,
+    ticketSeq
+  );
+  const insertTarget = dbOrTx.insert ? dbOrTx : db;
+  const [res] = await insertTarget.insert(schema_exports.reworkTickets).values({
+    ticketNumber,
+    orderId: input.orderId,
+    workOrderId: input.workOrderId,
+    qcInspectionId: input.qcInspectionId,
+    orderDoorId: input.orderDoorId ?? null,
+    responsibleTeam: input.responsibleTeam,
+    defectType: input.defectType.trim(),
+    defectDescription: input.defectDescription.trim(),
+    status: "assigned",
+    assignedByStaffUserId: input.assignedByStaffUserId,
+    assignedAt: now,
+    startedAt: null,
+    completedAt: null,
+    resolutionNotes: null,
+    verifiedAt: null,
+    verifiedByStaffUserId: null,
+    verificationQcInspectionId: null,
+    createdAt: now,
+    updatedAt: now
+  });
+  const insertedId = res?.insertId;
+  return {
+    id: insertedId,
+    ticketNumber,
+    orderId: input.orderId,
+    workOrderId: input.workOrderId,
+    qcInspectionId: input.qcInspectionId,
+    orderDoorId: input.orderDoorId ?? null,
+    responsibleTeam: input.responsibleTeam,
+    defectType: input.defectType.trim(),
+    defectDescription: input.defectDescription.trim(),
+    status: "assigned",
+    assignedByStaffUserId: input.assignedByStaffUserId,
+    assignedAt: now
+  };
+}
+async function startTicketRepair(dbOrTx, input) {
+  let ticket;
+  if (typeof dbOrTx.select === "function") {
+    const rows = await dbOrTx.select().from(schema_exports.reworkTickets).where(eq21(schema_exports.reworkTickets.id, input.ticketId)).for?.("update")?.limit(1) ?? await dbOrTx.select().from(schema_exports.reworkTickets).where(eq21(schema_exports.reworkTickets.id, input.ticketId)).limit(1);
+    ticket = rows[0];
+  } else if (dbOrTx.query?.reworkTickets) {
+    const rows = await dbOrTx.query.reworkTickets.findMany({
+      where: eq21(schema_exports.reworkTickets.id, input.ticketId),
+      limit: 1
     });
-    return rows;
+    ticket = rows[0];
+  }
+  if (!ticket) {
+    throw new ReworkDomainError("NOT_FOUND", "\u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  }
+  if (!mayPerformReworkAction(input.staffUser.roles, ticket.responsibleTeam)) {
+    throw new ReworkDomainError(
+      "FORBIDDEN",
+      `\u0644\u064A\u0633\u062A \u0644\u062F\u064A\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0628\u062F\u0621 \u0645\u0647\u0627\u0645 \u0641\u0631\u064A\u0642 ${ticket.responsibleTeam}`
+    );
+  }
+  if (ticket.status !== "assigned") {
+    throw new ReworkDomainError(
+      "CONFLICT",
+      `\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0627\u0644\u0625\u0635\u0644\u0627\u062D \u0644\u0644\u062A\u0630\u0643\u0631\u0629 ${ticket.ticketNumber} \u0644\u0623\u0646 \u062D\u0627\u0644\u062A\u0647\u0627 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0647\u064A (${ticket.status}) \u0648\u0644\u064A\u0633\u062A assigned`
+    );
+  }
+  const now = Date.now();
+  const updateTarget = dbOrTx.update ? dbOrTx : db;
+  await updateTarget.update(schema_exports.reworkTickets).set({
+    status: "in_progress",
+    startedAt: now,
+    updatedAt: now
+  }).where(eq21(schema_exports.reworkTickets.id, input.ticketId));
+  return {
+    ...ticket,
+    status: "in_progress",
+    startedAt: now,
+    updatedAt: now
+  };
+}
+async function completeTicketRepair(dbOrTx, input) {
+  if (!input.resolutionNotes?.trim()) {
+    throw new ReworkDomainError(
+      "BAD_REQUEST",
+      "\u0645\u0644\u0627\u062D\u0638\u0627\u062A \u0627\u0644\u0625\u0635\u0644\u0627\u062D \u0648\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u0639\u0645\u0644 \u0627\u0644\u0645\u0646\u062C\u0632 \u0645\u0637\u0644\u0648\u0628\u0629 \u0639\u0646\u062F \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u062A\u0630\u0643\u0631\u0629"
+    );
+  }
+  let ticket;
+  if (typeof dbOrTx.select === "function") {
+    const rows = await dbOrTx.select().from(schema_exports.reworkTickets).where(eq21(schema_exports.reworkTickets.id, input.ticketId)).for?.("update")?.limit(1) ?? await dbOrTx.select().from(schema_exports.reworkTickets).where(eq21(schema_exports.reworkTickets.id, input.ticketId)).limit(1);
+    ticket = rows[0];
+  } else if (dbOrTx.query?.reworkTickets) {
+    const rows = await dbOrTx.query.reworkTickets.findMany({
+      where: eq21(schema_exports.reworkTickets.id, input.ticketId),
+      limit: 1
+    });
+    ticket = rows[0];
+  }
+  if (!ticket) {
+    throw new ReworkDomainError("NOT_FOUND", "\u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  }
+  if (!mayPerformReworkAction(input.staffUser.roles, ticket.responsibleTeam)) {
+    throw new ReworkDomainError(
+      "FORBIDDEN",
+      `\u0644\u064A\u0633\u062A \u0644\u062F\u064A\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0625\u062A\u0645\u0627\u0645 \u0645\u0647\u0627\u0645 \u0641\u0631\u064A\u0642 ${ticket.responsibleTeam}`
+    );
+  }
+  if (ticket.status !== "in_progress") {
+    throw new ReworkDomainError(
+      "CONFLICT",
+      `\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0625\u0635\u0644\u0627\u062D \u0644\u0644\u062A\u0630\u0643\u0631\u0629 ${ticket.ticketNumber} \u0644\u0623\u0646 \u062D\u0627\u0644\u062A\u0647\u0627 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0647\u064A (${ticket.status}) \u0648\u0644\u064A\u0633\u062A in_progress`
+    );
+  }
+  const now = Date.now();
+  const updateTarget = dbOrTx.update ? dbOrTx : db;
+  await updateTarget.update(schema_exports.reworkTickets).set({
+    status: "completed",
+    completedAt: now,
+    resolutionNotes: input.resolutionNotes.trim(),
+    updatedAt: now
+  }).where(eq21(schema_exports.reworkTickets.id, input.ticketId));
+  return {
+    ...ticket,
+    status: "completed",
+    completedAt: now,
+    resolutionNotes: input.resolutionNotes.trim(),
+    updatedAt: now
+  };
+}
+async function cancelTicketRepair(dbOrTx, input) {
+  if (!input.staffUser.roles.includes("production_manager")) {
+    throw new ReworkDomainError(
+      "FORBIDDEN",
+      "\u0625\u0644\u063A\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 \u0645\u062A\u0627\u062D \u0641\u0642\u0637 \u0644\u0645\u062F\u064A\u0631 \u0627\u0644\u0625\u0646\u062A\u0627\u062C \u0648\u0641\u0642 \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0627\u0644\u0641\u0646\u064A\u0629 \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u0641\u064A \u0648\u062B\u0627\u0626\u0642 \u0627\u0644\u0645\u0635\u0646\u0639"
+    );
+  }
+  if (!input.reason?.trim() || input.reason.trim().length < 5) {
+    throw new ReworkDomainError(
+      "BAD_REQUEST",
+      "\u0633\u0628\u0628 \u0625\u0644\u063A\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 \u0645\u0637\u0644\u0648\u0628 \u0648\u064A\u062C\u0628 \u0623\u0644\u0627 \u064A\u0642\u0644 \u0639\u0646 5 \u0623\u062D\u0631\u0641 \u0644\u062A\u0648\u0636\u064A\u062D \u0627\u0644\u0645\u0628\u0631\u0631 \u0627\u0644\u0641\u0646\u064A"
+    );
+  }
+  let ticket;
+  if (typeof dbOrTx.select === "function") {
+    const rows = await dbOrTx.select().from(schema_exports.reworkTickets).where(eq21(schema_exports.reworkTickets.id, input.ticketId)).limit(1);
+    ticket = rows[0];
+  } else if (dbOrTx.query?.reworkTickets) {
+    const rows = await dbOrTx.query.reworkTickets.findMany({
+      where: eq21(schema_exports.reworkTickets.id, input.ticketId),
+      limit: 1
+    });
+    ticket = rows[0];
+  }
+  if (!ticket) {
+    throw new ReworkDomainError("NOT_FOUND", "\u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
+  }
+  if (ticket.status === "verified") {
+    throw new ReworkDomainError(
+      "CONFLICT",
+      "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0644\u063A\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0645\u0639\u062A\u0645\u062F\u0629 \u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646\u0647\u0627 \u0628\u0641\u062D\u0635 \u062C\u0648\u062F\u0629 \u0646\u0627\u062C\u062D"
+    );
+  }
+  if (ticket.status === "cancelled") {
+    throw new ReworkDomainError("CONFLICT", "\u0627\u0644\u062A\u0630\u0643\u0631\u0629 \u0645\u0644\u063A\u0627\u0629 \u0628\u0627\u0644\u0641\u0639\u0644");
+  }
+  const now = Date.now();
+  const cancellationAudit = `[\u0645\u0644\u063A\u0627\u0629 \u0628\u0648\u0627\u0633\u0637\u0629 \u0645\u062F\u064A\u0631 \u0627\u0644\u0625\u0646\u062A\u0627\u062C (\u0645\u0633\u062A\u062E\u062F\u0645 \u0631\u0642\u0645 ${input.staffUser.id}) \u0628\u062A\u0627\u0631\u064A\u062E ${new Date(now).toISOString()}]: ${input.reason.trim()}`;
+  const updatedNotes = [ticket.resolutionNotes, cancellationAudit].filter(Boolean).join("\n");
+  const updateTarget = dbOrTx.update ? dbOrTx : db;
+  await updateTarget.update(schema_exports.reworkTickets).set({
+    status: "cancelled",
+    resolutionNotes: updatedNotes,
+    updatedAt: now
+  }).where(eq21(schema_exports.reworkTickets.id, input.ticketId));
+  return {
+    ...ticket,
+    status: "cancelled",
+    resolutionNotes: updatedNotes,
+    updatedAt: now
+  };
+}
+async function verifyCompletedTicketsForWorkOrder(dbOrTx, input) {
+  const now = Date.now();
+  let completedTickets = [];
+  if (typeof dbOrTx.select === "function") {
+    completedTickets = await dbOrTx.select().from(schema_exports.reworkTickets).where(
+      and17(
+        eq21(schema_exports.reworkTickets.workOrderId, input.workOrderId),
+        eq21(schema_exports.reworkTickets.status, "completed")
+      )
+    );
+  } else if (dbOrTx.query?.reworkTickets) {
+    completedTickets = await dbOrTx.query.reworkTickets.findMany({
+      where: and17(
+        eq21(schema_exports.reworkTickets.workOrderId, input.workOrderId),
+        eq21(schema_exports.reworkTickets.status, "completed")
+      )
+    });
+  }
+  if (completedTickets.length === 0) {
+    return { verifiedCount: 0, ticketIds: [] };
+  }
+  const updateTarget = dbOrTx.update ? dbOrTx : db;
+  const ticketIds = completedTickets.map((t2) => t2.id);
+  for (const tid of ticketIds) {
+    await updateTarget.update(schema_exports.reworkTickets).set({
+      status: "verified",
+      verifiedAt: now,
+      verifiedByStaffUserId: input.verifiedByStaffUserId,
+      verificationQcInspectionId: input.verificationQcInspectionId,
+      updatedAt: now
+    }).where(eq21(schema_exports.reworkTickets.id, tid));
+  }
+  return { verifiedCount: ticketIds.length, ticketIds };
+}
+async function getWorkOrderReworkSummary(dbOrTx, workOrderId) {
+  let tickets = [];
+  if (typeof dbOrTx.select === "function") {
+    tickets = await dbOrTx.select().from(schema_exports.reworkTickets).where(eq21(schema_exports.reworkTickets.workOrderId, workOrderId));
+  } else if (dbOrTx.query?.reworkTickets) {
+    tickets = await dbOrTx.query.reworkTickets.findMany({
+      where: eq21(schema_exports.reworkTickets.workOrderId, workOrderId)
+    });
+  }
+  const assigned = tickets.filter((t2) => t2.status === "assigned").length;
+  const inProgress = tickets.filter((t2) => t2.status === "in_progress").length;
+  const completed = tickets.filter((t2) => t2.status === "completed").length;
+  const verified = tickets.filter((t2) => t2.status === "verified").length;
+  const cancelled = tickets.filter((t2) => t2.status === "cancelled").length;
+  const unresolvedCount = assigned + inProgress + completed + cancelled;
+  const isCleanForQcPass = assigned === 0 && inProgress === 0 && cancelled === 0;
+  return {
+    totalTickets: tickets.length,
+    assigned,
+    inProgress,
+    completed,
+    verified,
+    cancelled,
+    unresolvedCount,
+    isCleanForQcPass,
+    tickets
+  };
+}
+
+// server/qc.router.ts
+var qcRouter = router({
+  // ── طابور فحص الجودة النهائي (أوامر التشغيل المؤهلة للفحص) ───────────
+  deskQueue: requireAnyStaffRole(["admin", "production_manager", "packing"]).input(
+    z16.object({
+      status: z16.enum(["all", "pending", "failed", "passed", "not_ready"]).optional().default("all"),
+      search: z16.string().optional()
+    }).optional()
+  ).query(async ({ input }) => {
+    const statusFilter = input?.status ?? "all";
+    const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+    const workOrders2 = await db.query.workOrders.findMany({
+      where: ne2(schema_exports.workOrders.status, "cancelled"),
+      orderBy: [desc13(schema_exports.workOrders.createdAt)]
+    });
+    const allInspections = await db.query.qcInspections.findMany({
+      where: eq22(schema_exports.qcInspections.qcType, "final"),
+      orderBy: [desc13(schema_exports.qcInspections.createdAt), desc13(schema_exports.qcInspections.id)]
+    });
+    const queue = [];
+    for (const wo of workOrders2) {
+      if (searchQuery) {
+        const matches = wo.woNumber.toLowerCase().includes(searchQuery) || wo.poNumber.toLowerCase().includes(searchQuery) || wo.distributorName.toLowerCase().includes(searchQuery);
+        if (!matches) continue;
+      }
+      const tasks = Array.isArray(wo.deptTasks) ? wo.deptTasks : [];
+      const packingTask = tasks.find((t2) => t2.deptId === "packing" || t2.deptId === "qc");
+      const isStageReady = wo.status === "completed" || packingTask && (packingTask.status === "in_progress" || packingTask.status === "completed") || wo.progressPercent >= 75;
+      const woInspections = allInspections.filter(
+        (insp) => insp.orderNumber === wo.woNumber || insp.sourceId === wo.id
+      );
+      const latestInspection = woInspections[0] ?? null;
+      let qcStatus = "not_ready";
+      if (latestInspection) {
+        qcStatus = latestInspection.result === "pass" ? "passed" : latestInspection.result === "fail" ? "failed" : "pending";
+      } else if (isStageReady) {
+        qcStatus = "pending";
+      }
+      if (statusFilter !== "all" && qcStatus !== statusFilter) {
+        continue;
+      }
+      let commercialOrder = null;
+      if (wo.orderId) {
+        const [co] = await db.query.doorOrders.findMany({
+          where: eq22(schema_exports.doorOrders.id, wo.orderId),
+          limit: 1
+        });
+        if (co) {
+          commercialOrder = {
+            id: co.id,
+            customerName: co.customerName,
+            customerPhone: co.customerPhone,
+            productName: co.productName
+          };
+        }
+      }
+      queue.push({
+        id: wo.id,
+        woNumber: wo.woNumber,
+        poNumber: wo.poNumber,
+        orderId: wo.orderId,
+        distributorName: wo.distributorName,
+        distributorPhone: wo.distributorPhone,
+        totalDoors: wo.totalDoors,
+        priority: wo.priority,
+        workOrderStatus: wo.status,
+        progressPercent: wo.progressPercent,
+        startDate: wo.startDate,
+        dueDate: wo.dueDate,
+        doors: Array.isArray(wo.doors) ? wo.doors : [],
+        tasks,
+        isStageReady,
+        qcStatus,
+        inspectionCount: woInspections.length,
+        latestInspection: latestInspection ? {
+          id: latestInspection.id,
+          result: latestInspection.result,
+          inspector: latestInspection.inspector,
+          inspectedAt: latestInspection.inspectedAt,
+          notes: latestInspection.notes,
+          issues: Array.isArray(latestInspection.issues) ? latestInspection.issues : []
+        } : null,
+        commercialOrder
+      });
+    }
+    return { queue };
   }),
-  // ── إنشاء فحص جديد ───────────────────────────────────────────
-  create: adminProcedure.input(
-    z14.object({
-      orderNumber: z14.string().min(1),
-      orderSource: z14.enum(["door_order", "distributor_order", "manual"]).default("manual"),
-      sourceId: z14.number().optional(),
-      distributorName: z14.string().min(1),
-      totalDoors: z14.number().int().min(1).default(1),
-      qcType: z14.enum(["incoming", "final", "po_matching"]),
-      inspector: z14.string().default(""),
-      checkItems: z14.record(z14.string(), z14.union([z14.boolean(), z14.null()])).optional(),
-      issues: z14.array(z14.string()).default([]),
-      photos: z14.number().int().min(0).default(0),
-      notes: z14.string().optional()
+  // ── سجل الفحوصات لأمر تشغيل محدد ─────────────────────────────────────
+  orderInspections: requireAnyStaffRole(["admin", "production_manager", "packing"]).input(z16.object({ workOrderId: z16.number().int().positive() }).strict()).query(async ({ input }) => {
+    const [wo] = await db.query.workOrders.findMany({
+      where: eq22(schema_exports.workOrders.id, input.workOrderId),
+      limit: 1
+    });
+    if (!wo) {
+      throw new TRPCError15({ code: "NOT_FOUND", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+    }
+    const rows = await db.query.qcInspections.findMany({
+      where: or3(
+        eq22(schema_exports.qcInspections.sourceId, wo.id),
+        eq22(schema_exports.qcInspections.orderNumber, wo.woNumber)
+      ),
+      orderBy: [desc13(schema_exports.qcInspections.createdAt), desc13(schema_exports.qcInspections.id)]
+    });
+    return {
+      workOrderId: wo.id,
+      woNumber: wo.woNumber,
+      inspections: rows.map((r) => ({
+        id: r.id,
+        orderNumber: r.orderNumber,
+        qcType: r.qcType,
+        result: r.result,
+        inspector: r.inspector,
+        checkItems: r.checkItems,
+        issues: Array.isArray(r.issues) ? r.issues : [],
+        notes: r.notes,
+        inspectedAt: r.inspectedAt,
+        createdAt: r.createdAt
+      }))
+    };
+  }),
+  // ── تسجيل فحص جودة نهائي (اعتماد أو رفض) ──────────────────────────────
+  recordFinalInspection: requireStaffRole("production_manager").input(
+    z16.object({
+      workOrderId: z16.number().int().positive(),
+      result: z16.enum(["pass", "fail"]),
+      checkItems: z16.record(z16.string(), z16.boolean().nullable()).optional(),
+      issues: z16.array(z16.string()).default([]),
+      notes: z16.string().optional(),
+      photos: z16.number().int().min(0).default(0),
+      defects: z16.array(
+        z16.object({
+          responsibleTeam: z16.enum([
+            "laminating",
+            "cutting",
+            "auto_line",
+            "frame_architrave",
+            "packing"
+          ]),
+          defectType: z16.string().min(1, "\u0646\u0648\u0639 \u0627\u0644\u0639\u064A\u0628 \u0645\u0637\u0644\u0648\u0628"),
+          defectDescription: z16.string().min(1, "\u0648\u0635\u0641 \u0627\u0644\u0639\u064A\u0628 \u0645\u0637\u0644\u0648\u0628"),
+          orderDoorId: z16.number().int().positive().optional()
+        }).strict()
+      ).default([])
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb) => cb(db);
+    return await runTx(async (tx) => {
+      let wo;
+      if (typeof tx.select === "function") {
+        const rows = await tx.select().from(schema_exports.workOrders).where(eq22(schema_exports.workOrders.id, input.workOrderId)).for("update").limit(1);
+        wo = rows[0];
+      } else if (tx.query?.workOrders) {
+        const rows = await tx.query.workOrders.findMany({
+          where: eq22(schema_exports.workOrders.id, input.workOrderId),
+          limit: 1
+        });
+        wo = rows[0];
+      } else {
+        const rows = await db.query.workOrders.findMany({
+          where: eq22(schema_exports.workOrders.id, input.workOrderId),
+          limit: 1
+        });
+        wo = rows[0];
+      }
+      if (!wo) {
+        throw new TRPCError15({ code: "NOT_FOUND", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+      }
+      if (wo.status === "cancelled") {
+        throw new TRPCError15({ code: "CONFLICT", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0645\u0644\u063A\u0649 \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u0641\u062D\u0635\u0647" });
+      }
+      const tasks = Array.isArray(wo.deptTasks) ? wo.deptTasks : [];
+      const packingTask = tasks.find((t2) => t2.deptId === "packing" || t2.deptId === "qc");
+      const isStageReady = wo.status === "completed" || packingTask && (packingTask.status === "in_progress" || packingTask.status === "completed") || wo.progressPercent >= 75;
+      if (!isStageReady) {
+        throw new TRPCError15({
+          code: "PRECONDITION_FAILED",
+          message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0644\u0645 \u064A\u0635\u0644 \u0625\u0644\u0649 \u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0628\u0639\u062F (\u064A\u0644\u0632\u0645 \u0648\u0635\u0648\u0644\u0647 \u0625\u0644\u0649 \u062E\u0637 \u0627\u0644\u062A\u063A\u0644\u064A\u0641 \u0648\u0627\u0644\u0641\u062D\u0635)"
+        });
+      }
+      for (const defect of input.defects) {
+        if (defect.orderDoorId != null) {
+          let doorRow;
+          if (typeof tx.select === "function") {
+            const rows = await tx.select().from(schema_exports.orderDoors).where(eq22(schema_exports.orderDoors.id, defect.orderDoorId)).limit(1);
+            doorRow = rows[0];
+          } else if (tx.query?.orderDoors) {
+            const rows = await tx.query.orderDoors.findMany({
+              where: eq22(schema_exports.orderDoors.id, defect.orderDoorId),
+              limit: 1
+            });
+            doorRow = rows[0];
+          } else if (db.query?.orderDoors) {
+            const rows = await db.query.orderDoors.findMany({
+              where: eq22(schema_exports.orderDoors.id, defect.orderDoorId),
+              limit: 1
+            });
+            doorRow = rows[0];
+          }
+          if (!doorRow) {
+            throw new TRPCError15({
+              code: "BAD_REQUEST",
+              message: `\u0627\u0644\u0628\u0627\u0628 \u0628\u0631\u0642\u0645 ${defect.orderDoorId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F`
+            });
+          }
+          if (doorRow.orderId !== wo.orderId) {
+            throw new TRPCError15({
+              code: "BAD_REQUEST",
+              message: `\u0627\u0644\u0628\u0627\u0628 \u0628\u0631\u0642\u0645 ${defect.orderDoorId} \u0644\u0627 \u064A\u0646\u062A\u0645\u064A \u0644\u0646\u0641\u0633 \u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u0631\u0642\u0645 ${wo.orderId}`
+            });
+          }
+        }
+      }
+      let existingTickets = [];
+      if (typeof tx.select === "function") {
+        existingTickets = await tx.select().from(schema_exports.reworkTickets).where(eq22(schema_exports.reworkTickets.workOrderId, wo.id));
+      } else if (tx.query?.reworkTickets) {
+        existingTickets = await tx.query.reworkTickets.findMany({
+          where: eq22(schema_exports.reworkTickets.workOrderId, wo.id)
+        });
+      } else if (db.query?.reworkTickets) {
+        existingTickets = await db.query.reworkTickets.findMany({
+          where: eq22(schema_exports.reworkTickets.workOrderId, wo.id)
+        });
+      }
+      if (input.result === "fail") {
+        if (!input.defects || input.defects.length === 0) {
+          throw new TRPCError15({
+            code: "BAD_REQUEST",
+            message: "\u0639\u0646\u062F \u0639\u062F\u0645 \u0627\u062C\u062A\u064A\u0627\u0632 \u0641\u062D\u0635 \u0627\u0644\u062C\u0648\u062F\u0629 (Fail)\u060C \u064A\u0644\u0632\u0645 \u062A\u0648\u062B\u064A\u0642 \u0639\u064A\u0628 \u0648\u0627\u062D\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644 \u0648\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0641\u0631\u064A\u0642 \u0627\u0644\u0645\u0633\u0624\u0648\u0644 \u0644\u0625\u0646\u0634\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 (Rework Ticket)"
+          });
+        }
+      }
+      if (input.result === "pass") {
+        const uncompleted = existingTickets.filter(
+          (t2) => t2.status === "assigned" || t2.status === "in_progress"
+        );
+        if (uncompleted.length > 0) {
+          throw new TRPCError15({
+            code: "PRECONDITION_FAILED",
+            message: `\u0644\u0627 \u064A\u0645\u0643\u0646 \u0627\u0639\u062A\u0645\u0627\u062F \u0646\u062C\u0627\u062D \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A: \u062A\u0648\u062C\u062F ${uncompleted.length} \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0639\u0645\u0644 \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F (\u0642\u064A\u062F \u0627\u0644\u062A\u0639\u064A\u064A\u0646 \u0623\u0648 \u0642\u064A\u062F \u0627\u0644\u062A\u0646\u0641\u064A\u0630)`
+          });
+        }
+        const cancelledTickets = existingTickets.filter((t2) => t2.status === "cancelled");
+        if (cancelledTickets.length > 0) {
+          throw new TRPCError15({
+            code: "PRECONDITION_FAILED",
+            message: `\u0644\u0627 \u064A\u0645\u0643\u0646 \u0627\u0639\u062A\u0645\u0627\u062F \u0646\u062C\u0627\u062D \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A: \u062A\u0648\u062C\u062F ${cancelledTickets.length} \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0639\u0645\u0644 \u0645\u0644\u063A\u0627\u0629 \u063A\u064A\u0631 \u0645\u062D\u0633\u0648\u0645\u0629\u061B \u0644\u0627 \u064A\u064F\u0633\u0645\u062D \u0628\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u0639\u064A\u0648\u0628 \u0627\u0644\u0645\u0644\u063A\u0627\u0629 \u062D\u062A\u0649 \u0627\u0639\u062A\u0645\u0627\u062F \u0645\u0633\u0627\u0631 \u062A\u0633\u0648\u064A\u0629 \u0641\u0646\u064A\u0629 \u0631\u0633\u0645\u064A \u0648\u0645\u0648\u062B\u0642 \u0628\u0646\u064A\u0648\u064A\u0627\u064B`
+          });
+        }
+        let previousQc;
+        if (typeof tx.select === "function") {
+          const rows = await tx.select().from(schema_exports.qcInspections).where(
+            and18(
+              eq22(schema_exports.qcInspections.sourceId, wo.id),
+              eq22(schema_exports.qcInspections.qcType, "final")
+            )
+          ).orderBy(desc13(schema_exports.qcInspections.id)).limit(1);
+          previousQc = rows[0];
+        } else if (tx.query?.qcInspections) {
+          const rows = await tx.query.qcInspections.findMany({
+            where: and18(
+              eq22(schema_exports.qcInspections.sourceId, wo.id),
+              eq22(schema_exports.qcInspections.qcType, "final")
+            ),
+            orderBy: [desc13(schema_exports.qcInspections.id)],
+            limit: 1
+          });
+          previousQc = rows[0];
+        } else if (db.query?.qcInspections) {
+          const rows = await db.query.qcInspections.findMany({
+            where: and18(
+              eq22(schema_exports.qcInspections.sourceId, wo.id),
+              eq22(schema_exports.qcInspections.qcType, "final")
+            ),
+            orderBy: [desc13(schema_exports.qcInspections.id)],
+            limit: 1
+          });
+          previousQc = rows[0];
+        }
+        if (previousQc && previousQc.result === "fail" && existingTickets.length === 0) {
+          if (!input.notes || !input.notes.trim()) {
+            throw new TRPCError15({
+              code: "BAD_REQUEST",
+              message: "\u064A\u0648\u062C\u062F \u0641\u062D\u0635 \u062C\u0648\u062F\u0629 \u0641\u0627\u0634\u0644 \u0633\u0627\u0628\u0642 \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0628\u062F\u0648\u0646 \u062A\u0630\u0627\u0643\u0631 \u0625\u0635\u0644\u0627\u062D \u0645\u0633\u062C\u0644\u0629\u061B \u064A\u0644\u0632\u0645 \u062A\u062F\u0648\u064A\u0646 \u0645\u0644\u0627\u062D\u0638\u0627\u062A \u0645\u0631\u0627\u062C\u0639\u0629 \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0633\u0627\u0628\u0642 \u0648\u0623\u0633\u0628\u0627\u0628 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F"
+            });
+          }
+        }
+      }
+      const now = Date.now();
+      const inspectorName = ctx.staff?.name || "\u0645\u062F\u064A\u0631 \u0627\u0644\u0625\u0646\u062A\u0627\u062C";
+      const combinedIssues = [...input.issues];
+      for (const d of input.defects) {
+        const label = `[${d.responsibleTeam}] ${d.defectType}: ${d.defectDescription}`;
+        if (!combinedIssues.includes(label)) {
+          combinedIssues.push(label);
+        }
+      }
+      const insertTarget = tx.insert ? tx : db;
+      const [res] = await insertTarget.insert(schema_exports.qcInspections).values({
+        orderNumber: wo.woNumber,
+        orderSource: "door_order",
+        sourceId: wo.id,
+        distributorName: wo.distributorName,
+        totalDoors: wo.totalDoors,
+        qcType: "final",
+        result: input.result,
+        inspector: inspectorName,
+        checkItems: input.checkItems ?? null,
+        issues: combinedIssues,
+        photos: input.photos,
+        notes: input.notes?.trim() || null,
+        inspectedAt: now,
+        createdAt: now,
+        updatedAt: now
+      });
+      const newQcId = res?.insertId;
+      let createdTicketsCount = 0;
+      if (input.result === "fail" && input.defects.length > 0) {
+        for (let idx = 0; idx < input.defects.length; idx++) {
+          const defect = input.defects[idx];
+          await createReworkTicket(
+            tx,
+            {
+              orderId: wo.orderId,
+              workOrderId: wo.id,
+              qcInspectionId: newQcId,
+              orderDoorId: defect.orderDoorId,
+              responsibleTeam: defect.responsibleTeam,
+              defectType: defect.defectType,
+              defectDescription: defect.defectDescription,
+              assignedByStaffUserId: ctx.staff?.userId ?? 0
+            },
+            existingTickets.length + idx + 1
+          );
+        }
+        createdTicketsCount = input.defects.length;
+      }
+      let verifiedTicketsCount = 0;
+      if (input.result === "pass") {
+        const verifyRes = await verifyCompletedTicketsForWorkOrder(tx, {
+          workOrderId: wo.id,
+          verificationQcInspectionId: newQcId,
+          verifiedByStaffUserId: ctx.staff?.userId ?? 0
+        });
+        verifiedTicketsCount = verifyRes.verifiedCount;
+      }
+      return {
+        id: newQcId,
+        result: input.result,
+        qcStatus: input.result === "pass" ? "passed" : "failed",
+        inspector: inspectorName,
+        inspectedAt: now,
+        createdTicketsCount,
+        verifiedTicketsCount
+      };
+    });
+  }),
+  // ── جلب كل الفحوصات (متاح للإدارة وفريق الجودة) ──────────────────────
+  list: requireAnyStaffRole(["admin", "production_manager", "packing"]).query(async () => {
+    return db.query.qcInspections.findMany({
+      orderBy: [desc13(schema_exports.qcInspections.createdAt)]
+    });
+  }),
+  // ── تحديث نتيجة فحص قديم (لأغراض استثنائية من مدير الإنتاج) ───────────
+  updateResult: requireStaffRole("production_manager").input(
+    z16.object({
+      id: z16.number(),
+      result: z16.enum(["pass", "fail"]),
+      notes: z16.string().optional()
     })
   ).mutation(async ({ input }) => {
+    const [existing] = await db.query.qcInspections.findMany({
+      where: eq22(schema_exports.qcInspections.id, input.id),
+      limit: 1
+    });
+    if (!existing) {
+      throw new TRPCError15({ code: "NOT_FOUND", message: "\u0633\u062C\u0644 \u0627\u0644\u0641\u062D\u0635 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+    }
+    if (existing.qcType === "final") {
+      throw new TRPCError15({
+        code: "BAD_REQUEST",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u062F\u064A\u0644 \u0646\u062A\u064A\u062C\u0629 \u0641\u062D\u0635 \u062C\u0648\u062F\u0629 \u0646\u0647\u0627\u0626\u064A \u0645\u062D\u0641\u0648\u0638\u061B \u064A\u062C\u0628 \u062A\u0633\u062C\u064A\u0644 \u0641\u062D\u0635 \u062C\u0648\u062F\u0629 \u062C\u062F\u064A\u062F \u0644\u062D\u0641\u0638 \u0633\u062C\u0644 \u0627\u0644\u062A\u062F\u0642\u064A\u0642"
+      });
+    }
+    await db.update(schema_exports.qcInspections).set({
+      result: input.result,
+      notes: input.notes,
+      updatedAt: Date.now()
+    }).where(eq22(schema_exports.qcInspections.id, input.id));
+    return { success: true };
+  }),
+  // ── إنشاء فحص يدوي للمواد الداخلة أو الشراء (Incoming / PO Matching) ────
+  create: requireAnyStaffRole(["admin", "production_manager"]).input(
+    z16.object({
+      orderNumber: z16.string().min(1),
+      orderSource: z16.enum(["door_order", "distributor_order", "manual"]).default("manual"),
+      sourceId: z16.number().optional(),
+      distributorName: z16.string().min(1),
+      totalDoors: z16.number().int().min(1).default(1),
+      qcType: z16.enum(["incoming", "final", "po_matching"]),
+      inspector: z16.string().default(""),
+      checkItems: z16.record(z16.string(), z16.union([z16.boolean(), z16.null()])).optional(),
+      issues: z16.array(z16.string()).default([]),
+      photos: z16.number().int().min(0).default(0),
+      notes: z16.string().optional()
+    })
+  ).mutation(async ({ input, ctx }) => {
+    if (input.qcType === "final") {
+      throw new TRPCError15({
+        code: "BAD_REQUEST",
+        message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0646\u0634\u0627\u0621 \u0641\u062D\u0635 \u0646\u0647\u0627\u0626\u064A \u0639\u0628\u0631 \u0647\u0630\u0627 \u0627\u0644\u0625\u062C\u0631\u0627\u0621\u061B \u0627\u0633\u062A\u062E\u062F\u0645 recordFinalInspection \u0644\u0642\u0641\u0644 \u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0648\u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u062C\u0627\u0647\u0632\u064A\u0629"
+      });
+    }
     const now = Date.now();
     let result = "pending";
     if (input.checkItems) {
@@ -5348,6 +10372,7 @@ var qcRouter = router({
       }
     }
     if (input.issues && input.issues.length > 0) result = "fail";
+    const inspectorName = input.inspector || ctx.staff?.name || "\u0627\u0644\u0645\u0641\u062A\u0634";
     const [res] = await db.insert(schema_exports.qcInspections).values({
       orderNumber: input.orderNumber,
       orderSource: input.orderSource,
@@ -5356,7 +10381,7 @@ var qcRouter = router({
       totalDoors: input.totalDoors,
       qcType: input.qcType,
       result,
-      inspector: input.inspector,
+      inspector: inspectorName,
       checkItems: input.checkItems ?? null,
       issues: input.issues,
       photos: input.photos,
@@ -5367,147 +10392,45 @@ var qcRouter = router({
     });
     return { id: res.insertId, result };
   }),
-  // ── تحديث نتيجة الفحص (اعتماد / عزل) ─────────────────────────
-  updateResult: adminProcedure.input(
-    z14.object({
-      id: z14.number(),
-      result: z14.enum(["pass", "fail"]),
-      notes: z14.string().optional()
-    })
-  ).mutation(async ({ input }) => {
-    await db.update(schema_exports.qcInspections).set({
-      result: input.result,
-      notes: input.notes,
-      updatedAt: Date.now()
-    }).where(eq15(schema_exports.qcInspections.id, input.id));
-    return { success: true };
-  }),
-  // ── بيانات تجريبية ────────────────────────────────────────────
+  // ── بذر بيانات تجريبية (موقوف في بيئة العمل الحقيقية) ─────────────────
   seed: adminProcedure.mutation(async () => {
-    const now = Date.now();
-    const seeds = [
-      {
-        orderNumber: "ORD-2026-0452",
-        orderSource: "door_order",
-        distributorName: "\u0645\u0624\u0633\u0633\u0629 \u0627\u0644\u0646\u062E\u0628\u0629 \u0644\u0644\u062A\u0648\u0631\u064A\u062F\u0627\u062A",
-        totalDoors: 24,
-        qcType: "incoming",
-        result: "pass",
-        inspector: "\u0645. \u0633\u0627\u0644\u0645 \u0627\u0644\u0639\u0645\u0631\u064A",
-        checkItems: {
-          color: true,
-          thickness: true,
-          straightness: true,
-          defects: true
-        },
-        issues: [],
-        photos: 8,
-        notes: "\u062F\u0641\u0639\u0629 \u0633\u0644\u064A\u0645\u0629 - \u0644\u0627 \u0645\u0644\u0627\u062D\u0638\u0627\u062A",
-        inspectedAt: now - 1e3 * 60 * 60 * 48,
-        createdAt: now - 1e3 * 60 * 60 * 48,
-        updatedAt: now - 1e3 * 60 * 60 * 48
-      },
-      {
-        orderNumber: "ORD-2026-0453",
-        orderSource: "distributor_order",
-        distributorName: "\u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0631\u0627\u0634\u062F \u0627\u0644\u0639\u0642\u0627\u0631\u064A\u0629",
-        totalDoors: 120,
-        qcType: "final",
-        result: "pending",
-        inspector: "\u0645. \u0641\u0647\u062F \u0627\u0644\u0632\u0647\u0631\u0627\u0646\u064A",
-        checkItems: {
-          dimensions: true,
-          color: true,
-          direction: null,
-          lockPosition: null,
-          defects: false,
-          functional: null
-        },
-        issues: ["3 \u0623\u0628\u0648\u0627\u0628 \u0628\u0647\u0627 \u062E\u062F\u0634 \u0637\u0641\u064A\u0641 \u0641\u064A \u0627\u0644\u062D\u0627\u0641\u0629", "\u0628\u0627\u0628 \u0648\u0627\u062D\u062F \u0628\u0645\u0642\u0627\u0633 \u0645\u062E\u062A\u0644\u0641"],
-        photos: 24,
-        notes: null,
-        inspectedAt: now - 1e3 * 60 * 60 * 24,
-        createdAt: now - 1e3 * 60 * 60 * 24,
-        updatedAt: now - 1e3 * 60 * 60 * 24
-      },
-      {
-        orderNumber: "ORD-2026-0451",
-        orderSource: "door_order",
-        distributorName: "\u0634\u0631\u0643\u0629 \u0627\u0644\u0623\u0641\u0642 \u0644\u0644\u0645\u0642\u0627\u0648\u0644\u0627\u062A",
-        totalDoors: 48,
-        qcType: "incoming",
-        result: "fail",
-        inspector: "\u0645. \u062E\u0627\u0644\u062F \u0627\u0644\u0645\u0637\u064A\u0631\u064A",
-        checkItems: {
-          color: false,
-          thickness: true,
-          straightness: true,
-          defects: true
-        },
-        issues: ["\u062F\u0641\u0639\u0629 \u0627\u0644\u0625\u0637\u0627\u0631\u0627\u062A \u0644\u0627 \u062A\u0637\u0627\u0628\u0642 \u0627\u0644\u0645\u0648\u0627\u0635\u0641\u0627\u062A - \u0627\u0644\u0644\u0648\u0646 \u0645\u062E\u062A\u0644\u0641"],
-        photos: 12,
-        notes: "\u062A\u0645 \u0639\u0632\u0644 \u0627\u0644\u062F\u0641\u0639\u0629 - \u0625\u0634\u0639\u0627\u0631 \u0627\u0644\u0645\u0648\u0631\u062F",
-        inspectedAt: now - 1e3 * 60 * 60 * 72,
-        createdAt: now - 1e3 * 60 * 60 * 72,
-        updatedAt: now - 1e3 * 60 * 60 * 72
-      },
-      {
-        orderNumber: "ORD-2026-0455",
-        orderSource: "distributor_order",
-        distributorName: "\u0645\u0624\u0633\u0633\u0629 \u0627\u0644\u0625\u062A\u0642\u0627\u0646 \u0644\u0644\u0645\u0642\u0627\u0648\u0644\u0627\u062A",
-        totalDoors: 60,
-        qcType: "po_matching",
-        result: "pass",
-        inspector: "\u0645. \u0623\u062D\u0645\u062F \u0627\u0644\u0634\u0645\u0631\u064A",
-        checkItems: { qtyMatch: true, allItems: true, defects: true },
-        issues: [],
-        photos: 6,
-        notes: null,
-        inspectedAt: now - 1e3 * 60 * 60 * 36,
-        createdAt: now - 1e3 * 60 * 60 * 36,
-        updatedAt: now - 1e3 * 60 * 60 * 36
-      }
-    ];
-    for (const s of seeds) {
-      await db.insert(schema_exports.qcInspections).values(s);
-    }
-    return { seeded: seeds.length };
+    return { seeded: 0, message: "\u0627\u0644\u0628\u0630\u0631 \u0645\u062A\u0648\u0642\u0641 \u0644\u0644\u062D\u0641\u0627\u0638 \u0639\u0644\u0649 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629" };
   })
 });
 
 // server/packing.router.ts
-import { z as z15 } from "zod/v4";
-import { eq as eq16, desc as desc11 } from "drizzle-orm";
+import { z as z17 } from "zod/v4";
+import { eq as eq23, desc as desc14 } from "drizzle-orm";
 var packingRouter = router({
   // ── جلب كل طلبات التغليف ─────────────────────────────────────
   list: adminProcedure.query(async () => {
     const rows = await db.query.packingOrders.findMany({
-      orderBy: [desc11(schema_exports.packingOrders.createdAt)]
+      orderBy: [desc14(schema_exports.packingOrders.createdAt)]
     });
     return rows;
   }),
   // ── تحديث مرحلة (تغليف / تسليم / محاسبة) ────────────────────
   updateStage: adminProcedure.input(
-    z15.object({
-      id: z15.number(),
-      stage: z15.enum(["packing", "delivery", "accounting"]),
-      status: z15.enum(["pending", "in_progress", "done"])
+    z17.object({
+      id: z17.number(),
+      stage: z17.enum(["packing", "delivery", "accounting"]),
+      status: z17.enum(["pending", "in_progress", "done"])
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
     if (input.stage === "packing") {
-      await db.update(schema_exports.packingOrders).set({ packingStatus: input.status, updatedAt: now }).where(eq16(schema_exports.packingOrders.id, input.id));
+      await db.update(schema_exports.packingOrders).set({ packingStatus: input.status, updatedAt: now }).where(eq23(schema_exports.packingOrders.id, input.id));
     } else if (input.stage === "delivery") {
-      await db.update(schema_exports.packingOrders).set({ deliveryStatus: input.status, updatedAt: now }).where(eq16(schema_exports.packingOrders.id, input.id));
+      await db.update(schema_exports.packingOrders).set({ deliveryStatus: input.status, updatedAt: now }).where(eq23(schema_exports.packingOrders.id, input.id));
     } else {
-      await db.update(schema_exports.packingOrders).set({ accountingStatus: input.status, updatedAt: now }).where(eq16(schema_exports.packingOrders.id, input.id));
+      await db.update(schema_exports.packingOrders).set({ accountingStatus: input.status, updatedAt: now }).where(eq23(schema_exports.packingOrders.id, input.id));
     }
     return { success: true };
   }),
   // ── إقفال الحساب (تسجيل الدفعة الكاملة) ─────────────────────
-  closeAccounting: adminProcedure.input(z15.object({ id: z15.number() })).mutation(async ({ input }) => {
+  closeAccounting: adminProcedure.input(z17.object({ id: z17.number() })).mutation(async ({ input }) => {
     const [order] = await db.query.packingOrders.findMany({
-      where: eq16(schema_exports.packingOrders.id, input.id),
+      where: eq23(schema_exports.packingOrders.id, input.id),
       limit: 1
     });
     if (!order) throw new Error("Packing order not found");
@@ -5515,7 +10438,7 @@ var packingRouter = router({
       paidAmount: order.totalValue,
       accountingStatus: "done",
       updatedAt: Date.now()
-    }).where(eq16(schema_exports.packingOrders.id, input.id));
+    }).where(eq23(schema_exports.packingOrders.id, input.id));
     return { success: true };
   }),
   // ── بيانات تجريبية ───────────────────────────────────────────
@@ -5608,9 +10531,394 @@ var packingRouter = router({
 });
 
 // server/workOrders.router.ts
-import { z as z16 } from "zod/v4";
-import { eq as eq17, desc as desc12 } from "drizzle-orm";
-var woStatusEnum = z16.enum([
+import { TRPCError as TRPCError16 } from "@trpc/server";
+import { z as z18 } from "zod/v4";
+import { eq as eq25, desc as desc15, ne as ne3 } from "drizzle-orm";
+
+// server/order-doors.ts
+import { asc as asc4, eq as eq24 } from "drizzle-orm";
+var OrderDoorDomainError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "OrderDoorDomainError";
+    this.code = code;
+  }
+};
+function normalizeDirection(dir) {
+  if (dir === "right" || dir === "left" || dir === "universal" || dir === "none") {
+    return dir;
+  }
+  if (dir === "\u064A\u0645\u064A\u0646") return "right";
+  if (dir === "\u064A\u0633\u0627\u0631") return "left";
+  return "none";
+}
+function expandDoorSpecifications(orderId7, canonicalNumber, specs, startingDoorNumber = 1, now = Date.now()) {
+  if (!specs || !Array.isArray(specs) || specs.length === 0) {
+    throw new OrderDoorDomainError("BAD_REQUEST", "\u0642\u0627\u0626\u0645\u0629 \u0645\u0648\u0627\u0635\u0641\u0627\u062A \u0627\u0644\u0623\u0628\u0648\u0627\u0628 \u0641\u0627\u0631\u063A\u0629");
+  }
+  const result = [];
+  let currentDoorNum = startingDoorNumber;
+  for (let i = 0; i < specs.length; i++) {
+    const item = specs[i];
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const width = Math.round(Number(item.width));
+    const height = Math.round(Number(item.height));
+    if (!Number.isFinite(width) || width <= 0) {
+      throw new OrderDoorDomainError(
+        "BAD_REQUEST",
+        `\u0639\u0631\u0636 \u0627\u0644\u0628\u0627\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0641\u064A \u0627\u0644\u0628\u0646\u062F \u0631\u0642\u0645 ${i + 1}`
+      );
+    }
+    if (!Number.isFinite(height) || height <= 0) {
+      throw new OrderDoorDomainError(
+        "BAD_REQUEST",
+        `\u0627\u0631\u062A\u0641\u0627\u0639 \u0627\u0644\u0628\u0627\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0641\u064A \u0627\u0644\u0628\u0646\u062F \u0631\u0642\u0645 ${i + 1}`
+      );
+    }
+    const model = item.model && item.model.trim() || "WPC";
+    const direction = normalizeDirection(item.direction);
+    const doorColor = item.doorColor?.trim() || null;
+    const frameColor = item.frameColor?.trim() || null;
+    const frameType = item.frameType?.trim() || null;
+    const edgeType = item.edgeType?.trim() || null;
+    const lockType = item.lockType?.trim() || null;
+    const hingeType = item.hingeType?.trim() || null;
+    const location = (item.location || item.room)?.trim() || null;
+    const specialReqs = (item.specialReqs || item.notes)?.trim() || null;
+    for (let q = 0; q < qty; q++) {
+      const doorNum = currentDoorNum++;
+      const doorCode = `${canonicalNumber}-D${String(doorNum).padStart(2, "0")}`;
+      result.push({
+        orderId: orderId7,
+        doorNumber: doorNum,
+        doorCode,
+        model,
+        width,
+        height,
+        direction,
+        doorColor,
+        frameColor,
+        frameType,
+        edgeType,
+        lockType,
+        hingeType,
+        location,
+        specialReqs,
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+  }
+  return result;
+}
+async function ensureOrderDoors(tx, orderId7, specs, options) {
+  const now = options?.now ?? Date.now();
+  let order = options?.lockedOrder;
+  if (!order) {
+    const [fetched] = await tx.select({
+      id: doorOrders.id,
+      canonicalNumber: doorOrders.canonicalNumber,
+      commercialStatus: doorOrders.commercialStatus,
+      status: doorOrders.status,
+      totalDoors: doorOrders.totalDoors
+    }).from(doorOrders).where(eq24(doorOrders.id, orderId7)).for("update").limit(1);
+    order = fetched;
+  }
+  if (!order) {
+    throw new OrderDoorDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  if (order.commercialStatus === "cancelled" || order.status === "cancelled") {
+    throw new OrderDoorDomainError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u0623\u0648 \u0625\u0646\u0634\u0627\u0621 \u0623\u0628\u0648\u0627\u0628 \u0644\u0637\u0644\u0628 \u0645\u0644\u063A\u0649");
+  }
+  if (order.commercialStatus === "rejected") {
+    throw new OrderDoorDomainError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u0623\u0648 \u0625\u0646\u0634\u0627\u0621 \u0623\u0628\u0648\u0627\u0628 \u0644\u0637\u0644\u0628 \u0645\u0631\u0641\u0648\u0636");
+  }
+  const canonical = options?.canonicalNumber || order.canonicalNumber || `SND-${order.id}`;
+  const existingDoors = await tx.select().from(orderDoors).where(eq24(orderDoors.orderId, orderId7)).for("update") || [];
+  if (Array.isArray(existingDoors)) {
+    existingDoors.sort((a, b) => a.doorNumber - b.doorNumber);
+  }
+  if (existingDoors.length > 0) {
+    return {
+      orderId: orderId7,
+      doors: existingDoors,
+      isExisting: true
+    };
+  }
+  const expanded = expandDoorSpecifications(orderId7, canonical, specs, 1, now);
+  if (expanded.length === 0) {
+    throw new OrderDoorDomainError(
+      "BAD_REQUEST",
+      "\u0644\u0645 \u064A\u0646\u062A\u062C \u0639\u0646 \u0627\u0644\u0645\u0648\u0627\u0635\u0641\u0627\u062A \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u0623\u064A \u0623\u0628\u0648\u0627\u0628 \u0635\u0627\u0644\u062D\u0629 \u0644\u0644\u0625\u0646\u0634\u0627\u0621"
+    );
+  }
+  const approvedTotal = order.totalDoors;
+  if (approvedTotal != null && approvedTotal > 0 && expanded.length !== approvedTotal) {
+    throw new OrderDoorDomainError(
+      "BAD_REQUEST",
+      `\u0639\u062F\u062F \u0627\u0644\u0623\u0628\u0648\u0627\u0628 \u0641\u064A \u0627\u0644\u0645\u0648\u0627\u0635\u0641\u0627\u062A (${expanded.length}) \u0644\u0627 \u064A\u0637\u0627\u0628\u0642 \u0627\u0644\u0639\u062F\u062F \u0627\u0644\u0645\u0639\u062A\u0645\u062F \u0644\u0644\u0637\u0644\u0628 (${approvedTotal})`
+    );
+  }
+  for (const door of expanded) {
+    await tx.insert(orderDoors).values({
+      orderId: door.orderId,
+      doorNumber: door.doorNumber,
+      doorCode: door.doorCode,
+      model: door.model,
+      width: door.width,
+      height: door.height,
+      direction: door.direction,
+      doorColor: door.doorColor,
+      frameColor: door.frameColor,
+      frameType: door.frameType,
+      edgeType: door.edgeType,
+      lockType: door.lockType,
+      hingeType: door.hingeType,
+      location: door.location,
+      specialReqs: door.specialReqs,
+      createdAt: door.createdAt,
+      updatedAt: door.updatedAt
+    });
+  }
+  const createdDoors = await tx.select().from(orderDoors).where(eq24(orderDoors.orderId, orderId7)) || [];
+  if (Array.isArray(createdDoors)) {
+    createdDoors.sort((a, b) => a.doorNumber - b.doorNumber);
+  }
+  await tx.insert(auditEvents).values({
+    eventType: "order.doors.registered",
+    entityType: "door_order",
+    entityId: orderId7,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId: options?.actorStaffUserId || null,
+    occurredAt: now,
+    beforeJson: null,
+    afterJson: {
+      totalDoors: createdDoors.length,
+      doors: createdDoors.map((d) => ({
+        id: d.id,
+        doorNumber: d.doorNumber,
+        doorCode: d.doorCode,
+        width: d.width,
+        height: d.height,
+        direction: d.direction
+      }))
+    }
+  });
+  return {
+    orderId: orderId7,
+    doors: createdDoors,
+    isExisting: false
+  };
+}
+async function listOrderDoors(reader, orderId7) {
+  return await reader.select().from(orderDoors).where(eq24(orderDoors.orderId, orderId7)).orderBy(asc4(orderDoors.doorNumber));
+}
+async function inspectHistoricalOrderDoors(reader, orderId7) {
+  const [order] = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    totalDoors: doorOrders.totalDoors,
+    dimensions: doorOrders.dimensions,
+    selections: doorOrders.selections,
+    commercialStatus: doorOrders.commercialStatus,
+    status: doorOrders.status
+  }).from(doorOrders).where(eq24(doorOrders.id, orderId7)).limit(1);
+  if (!order) {
+    throw new OrderDoorDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const existing = await listOrderDoors(reader, orderId7);
+  const issues = [];
+  const wos = await reader.select({
+    id: workOrders.id,
+    woNumber: workOrders.woNumber,
+    doors: workOrders.doors,
+    totalDoors: workOrders.totalDoors,
+    status: workOrders.status
+  }).from(workOrders).where(eq24(workOrders.orderId, orderId7));
+  const candidateSpecs = [];
+  let calculatedQty = 0;
+  let hasWoDoors = false;
+  for (const wo of wos) {
+    if (Array.isArray(wo.doors) && wo.doors.length > 0) {
+      hasWoDoors = true;
+      for (const item of wo.doors) {
+        const qty = Number(item.quantity) || 1;
+        calculatedQty += qty;
+        candidateSpecs.push({
+          model: item.model,
+          width: item.width,
+          height: item.height,
+          direction: item.direction,
+          doorColor: item.doorColor,
+          frameColor: item.frameColor,
+          frameType: item.frameType,
+          edgeType: item.edgeType,
+          lockType: item.lockType,
+          hingeType: item.hingeType,
+          location: item.room || item.location,
+          quantity: qty,
+          specialReqs: item.specialReqs
+        });
+      }
+    }
+  }
+  if (existing.length > 0) {
+    issues.push(`\u062A\u0645 \u062A\u0633\u062C\u064A\u0644 ${existing.length} \u0628\u0627\u0628 \u0628\u0627\u0644\u0641\u0639\u0644 \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628`);
+  }
+  if (!hasWoDoors) {
+    issues.push("\u0644\u0627 \u062A\u0648\u062C\u062F \u0645\u0635\u0641\u0648\u0641\u0629 \u0623\u0628\u0648\u0627\u0628 \u0645\u0639\u0631\u0641\u0629 \u0641\u064A \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629");
+  } else if (order.totalDoors != null && calculatedQty !== order.totalDoors) {
+    issues.push(
+      `\u0639\u062F\u0645 \u062A\u0637\u0627\u0628\u0642 \u0641\u064A \u0627\u0644\u0643\u0645\u064A\u0627\u062A: \u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0637\u0644\u0628 (${order.totalDoors}) \u0644\u0627 \u064A\u0633\u0627\u0648\u064A \u0645\u062C\u0645\u0648\u0639 \u0623\u0628\u0648\u0627\u0628 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 (${calculatedQty})`
+    );
+  }
+  const isConsistent = issues.length === 0 && candidateSpecs.length > 0;
+  const canSafelyRegister = isConsistent && existing.length === 0;
+  return {
+    orderId: orderId7,
+    canonicalNumber: order.canonicalNumber,
+    totalDoors: order.totalDoors,
+    existingRegisteredDoors: existing.length,
+    hasWorkOrderDoors: hasWoDoors,
+    workOrderDoorItemsCount: candidateSpecs.length,
+    calculatedDoorQuantity: calculatedQty,
+    isConsistent,
+    canSafelyRegister,
+    candidateSpecs,
+    issues
+  };
+}
+
+// server/workOrders.router.ts
+var WORK_ORDER_LINK_MESSAGES = {
+  missing: { code: "NOT_FOUND", message: "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" },
+  cancelled: { code: "CONFLICT", message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0631\u0628\u0637 \u0623\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0628\u0637\u0644\u0628 \u0645\u0644\u063A\u0649" },
+  rejected: {
+    code: "CONFLICT",
+    message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0631\u0628\u0637 \u0623\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0628\u0637\u0644\u0628 \u062A\u062C\u0627\u0631\u064A \u0645\u0631\u0641\u0648\u0636"
+  }
+};
+function workOrderLinkRefusal(order) {
+  if (!order) return "missing";
+  if (order.status === "cancelled" || order.commercialStatus === "cancelled") {
+    return "cancelled";
+  }
+  if (order.commercialStatus === "rejected") return "rejected";
+  return null;
+}
+function isUnlinkedOrderInsertError(error) {
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    if (record.errno === 1452 || record.code === "ER_NO_REFERENCED_ROW_2") return true;
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return false;
+}
+function refusalError(refusal) {
+  const failure = WORK_ORDER_LINK_MESSAGES[refusal];
+  return new TRPCError16({ code: failure.code, message: failure.message });
+}
+function mapDeptToTeam(deptId) {
+  switch (deptId) {
+    case "laminating":
+      return "laminating";
+    case "cutting":
+      return "cutting";
+    case "auto_line":
+      return "auto_line";
+    case "frame_architrave":
+    case "frame_line":
+      return "frame_architrave";
+    case "packing":
+    case "qc":
+      return "packing";
+    case "door_line":
+      return "laminating";
+    case "accessories":
+      return "auto_line";
+    default:
+      return deptId;
+  }
+}
+function mayPerformTeamAction(staffRoles, targetDeptId) {
+  if (staffRoles.includes("admin") || staffRoles.includes("production_manager")) {
+    return true;
+  }
+  if (staffRoles.includes(targetDeptId)) {
+    return true;
+  }
+  const mapped = mapDeptToTeam(targetDeptId);
+  if (staffRoles.includes(mapped)) {
+    return true;
+  }
+  if (targetDeptId === "door_line" && (staffRoles.includes("laminating") || staffRoles.includes("cutting") || staffRoles.includes("auto_line"))) {
+    return true;
+  }
+  if (targetDeptId === "accessories" && (staffRoles.includes("auto_line") || staffRoles.includes("frame_architrave"))) {
+    return true;
+  }
+  if (targetDeptId === "qc" && (staffRoles.includes("packing") || staffRoles.includes("production_manager"))) {
+    return true;
+  }
+  return false;
+}
+function evaluatePredecessors(targetDeptId, tasks) {
+  const mappedTeam = mapDeptToTeam(targetDeptId);
+  const getStatus = (teamId) => tasks.find((t2) => t2.deptId === teamId || mapDeptToTeam(t2.deptId) === teamId)?.status;
+  if (mappedTeam === "cutting") {
+    const lamStatus = getStatus("laminating");
+    if (lamStatus && lamStatus !== "completed") {
+      return {
+        ok: false,
+        reason: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0623\u0648 \u0625\u062A\u0645\u0627\u0645 \u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u0642\u0635 \u0642\u0628\u0644 \u0627\u0643\u062A\u0645\u0627\u0644 \u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u062A\u0644\u0628\u064A\u0633"
+      };
+    }
+  }
+  if (mappedTeam === "auto_line") {
+    const cutStatus = getStatus("cutting");
+    if (cutStatus && cutStatus !== "completed") {
+      return {
+        ok: false,
+        reason: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0623\u0648 \u0625\u062A\u0645\u0627\u0645 \u062E\u0637 \u0627\u0644\u0633\u064A \u0625\u0646 \u0633\u064A \u0642\u0628\u0644 \u0627\u0643\u062A\u0645\u0627\u0644 \u0645\u0631\u062D\u0644\u0629 \u0627\u0644\u0642\u0635"
+      };
+    }
+  }
+  if (mappedTeam === "frame_architrave") {
+    return { ok: true };
+  }
+  if (mappedTeam === "packing") {
+    const autoStatus = getStatus("auto_line");
+    const frameStatus = getStatus("frame_architrave");
+    const autoMissingOrDone = !autoStatus || autoStatus === "completed";
+    const frameMissingOrDone = !frameStatus || frameStatus === "completed";
+    if (!autoMissingOrDone && !frameMissingOrDone) {
+      return {
+        ok: false,
+        reason: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0623\u0648 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u062A\u063A\u0644\u064A\u0641 \u0642\u0628\u0644 \u0627\u0643\u062A\u0645\u0627\u0644 \u0645\u0633\u0627\u0631\u064A \u0627\u0644\u0633\u064A \u0625\u0646 \u0633\u064A \u0648\u0627\u0644\u062D\u0644\u0642 \u0648\u0627\u0644\u0628\u0631\u0648\u0631"
+      };
+    }
+    if (!autoMissingOrDone) {
+      return {
+        ok: false,
+        reason: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0623\u0648 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u062A\u063A\u0644\u064A\u0641 \u0642\u0628\u0644 \u0627\u0643\u062A\u0645\u0627\u0644 \u0645\u0633\u0627\u0631 \u0627\u0644\u0633\u064A \u0625\u0646 \u0633\u064A (Auto Line)"
+      };
+    }
+    if (!frameMissingOrDone) {
+      return {
+        ok: false,
+        reason: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0623\u0648 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u062A\u063A\u0644\u064A\u0641 \u0642\u0628\u0644 \u0627\u0643\u062A\u0645\u0627\u0644 \u0645\u0633\u0627\u0631 \u0627\u0644\u062D\u0644\u0642 \u0648\u0627\u0644\u0628\u0631\u0648\u0631"
+      };
+    }
+  }
+  return { ok: true };
+}
+var DEMO_WORK_ORDER_SEED_DISABLED = "\u0628\u0630\u0631 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0645\u062A\u0648\u0642\u0641. \u0644\u0627 \u064A\u0648\u062C\u062F \u0637\u0644\u0628 \u062A\u062C\u0631\u064A\u0628\u064A \u064A\u0645\u0643\u0646 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646\u0647 \u062F\u0648\u0646 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0639\u0645\u0644\u0627\u0621";
+var woStatusEnum = z18.enum([
   "draft",
   "issued",
   "in_progress",
@@ -5618,68 +10926,109 @@ var woStatusEnum = z16.enum([
   "on_hold",
   "cancelled"
 ]);
-var woPriorityEnum = z16.enum(["normal", "urgent", "vip"]);
+var woPriorityEnum = z18.enum(["normal", "urgent", "vip"]);
 var workOrdersRouter = router({
   // ── جلب كل أوامر التشغيل ──────────────────────────────────
   list: adminProcedure.query(async () => {
     return db.query.workOrders.findMany({
-      orderBy: [desc12(schema_exports.workOrders.createdAt)]
+      orderBy: [desc15(schema_exports.workOrders.createdAt)]
     });
   }),
   // ── إنشاء أمر تشغيل جديد ────────────────────────────────
   create: adminProcedure.input(
-    z16.object({
-      woNumber: z16.string().min(1),
-      poNumber: z16.string().min(1),
-      orderId: z16.number().int(),
-      distributorName: z16.string().min(1),
-      distributorPhone: z16.string().default(""),
-      issuedAt: z16.number(),
-      startDate: z16.string(),
-      dueDate: z16.string(),
+    z18.object({
+      orderId: z18.number().int().positive(),
+      woNumber: z18.string().min(1),
+      poNumber: z18.string().min(1),
+      distributorName: z18.string().min(1),
+      distributorPhone: z18.string().default(""),
+      issuedAt: z18.number(),
+      startDate: z18.string(),
+      dueDate: z18.string(),
       status: woStatusEnum,
       priority: woPriorityEnum,
-      orderType: z16.enum(["standard", "custom"]),
-      totalDoors: z16.number().int().min(1),
-      totalValue: z16.number().min(0),
-      doors: z16.any(),
-      deptTasks: z16.any(),
-      supervisorName: z16.string().default(""),
-      notes: z16.string().optional(),
-      progressPercent: z16.number().int().min(0).max(100).default(0)
+      orderType: z18.enum(["standard", "custom"]),
+      totalDoors: z18.number().int().min(1),
+      totalValue: z18.number().min(0),
+      doors: z18.any(),
+      deptTasks: z18.any(),
+      supervisorName: z18.string().default(""),
+      notes: z18.string().optional(),
+      progressPercent: z18.number().int().min(0).max(100).default(0)
     })
-  ).mutation(async ({ input }) => {
+  ).mutation(async ({ input, ctx }) => {
     const now = Date.now();
-    await db.insert(schema_exports.workOrders).values({
-      woNumber: input.woNumber,
-      poNumber: input.poNumber,
-      orderId: input.orderId,
-      distributorName: input.distributorName,
-      distributorPhone: input.distributorPhone,
-      issuedAt: input.issuedAt,
-      startDate: input.startDate,
-      dueDate: input.dueDate,
-      status: input.status,
-      priority: input.priority,
-      orderType: input.orderType,
-      totalDoors: input.totalDoors,
-      totalValue: input.totalValue,
-      doors: input.doors,
-      deptTasks: input.deptTasks,
-      supervisorName: input.supervisorName,
-      notes: input.notes ?? null,
-      progressPercent: input.progressPercent,
-      createdAt: now,
-      updatedAt: now
-    });
+    try {
+      await db.transaction(async (tx) => {
+        const [order] = await tx.select({
+          id: schema_exports.doorOrders.id,
+          canonicalNumber: schema_exports.doorOrders.canonicalNumber,
+          status: schema_exports.doorOrders.status,
+          totalDoors: schema_exports.doorOrders.totalDoors,
+          commercialStatus: schema_exports.doorOrders.commercialStatus
+        }).from(schema_exports.doorOrders).where(eq25(schema_exports.doorOrders.id, input.orderId)).for("update").limit(1);
+        const refusal = workOrderLinkRefusal(order ?? null);
+        if (refusal) throw refusalError(refusal);
+        const [existingRelease] = await tx.select({ id: schema_exports.commercialReleases.id }).from(schema_exports.commercialReleases).where(eq25(schema_exports.commercialReleases.doorOrderId, input.orderId)).for("update").limit(1);
+        if (existingRelease) {
+          throw new TRPCError16({
+            code: "CONFLICT",
+            message: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0646\u0634\u0627\u0621 \u0623\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u062C\u062F\u064A\u062F \u0644\u0637\u0644\u0628 \u0635\u062F\u0631 \u0644\u0647 \u0625\u0630\u0646 \u0635\u0631\u0641 \u062A\u062C\u0627\u0631\u064A"
+          });
+        }
+        await tx.insert(schema_exports.workOrders).values({
+          orderId: input.orderId,
+          woNumber: input.woNumber,
+          poNumber: input.poNumber,
+          distributorName: input.distributorName,
+          distributorPhone: input.distributorPhone,
+          issuedAt: input.issuedAt,
+          startDate: input.startDate,
+          dueDate: input.dueDate,
+          status: input.status,
+          priority: input.priority,
+          orderType: input.orderType,
+          totalDoors: input.totalDoors,
+          totalValue: input.totalValue,
+          doors: input.doors,
+          deptTasks: input.deptTasks,
+          supervisorName: input.supervisorName,
+          notes: input.notes ?? null,
+          progressPercent: input.progressPercent,
+          createdAt: now,
+          updatedAt: now
+        });
+        if (Array.isArray(input.doors) && input.doors.length > 0) {
+          await ensureOrderDoors(tx, input.orderId, input.doors, {
+            actorStaffUserId: ctx?.staff?.userId,
+            canonicalNumber: order?.canonicalNumber || void 0,
+            now,
+            lockedOrder: order ? {
+              id: order.id,
+              canonicalNumber: order.canonicalNumber,
+              commercialStatus: order.commercialStatus,
+              status: order.status,
+              totalDoors: input.totalDoors
+            } : void 0
+          });
+        }
+      });
+    } catch (error) {
+      if (error instanceof TRPCError16) throw error;
+      if (error instanceof OrderDoorDomainError) {
+        throw new TRPCError16({ code: error.code, message: error.message });
+      }
+      if (isUnlinkedOrderInsertError(error)) throw refusalError("missing");
+      throw error;
+    }
     return { success: true };
   }),
   // ── تحديث تقدم الأقسام ───────────────────────────────────
   updateProgress: adminProcedure.input(
-    z16.object({
-      id: z16.number(),
-      deptTasks: z16.any(),
-      progressPercent: z16.number().int().min(0).max(100),
+    z18.object({
+      id: z18.number(),
+      deptTasks: z18.any(),
+      progressPercent: z18.number().int().min(0).max(100),
       status: woStatusEnum
     })
   ).mutation(async ({ input }) => {
@@ -5688,20 +11037,246 @@ var workOrdersRouter = router({
       progressPercent: input.progressPercent,
       status: input.status,
       updatedAt: Date.now()
-    }).where(eq17(schema_exports.workOrders.id, input.id));
+    }).where(eq25(schema_exports.workOrders.id, input.id));
     return { success: true };
   }),
   // ── تحديث الحالة فقط ─────────────────────────────────────
-  updateStatus: adminProcedure.input(z16.object({ id: z16.number(), status: woStatusEnum })).mutation(async ({ input }) => {
-    await db.update(schema_exports.workOrders).set({ status: input.status, updatedAt: Date.now() }).where(eq17(schema_exports.workOrders.id, input.id));
+  updateStatus: adminProcedure.input(z18.object({ id: z18.number(), status: woStatusEnum })).mutation(async ({ input }) => {
+    await db.update(schema_exports.workOrders).set({ status: input.status, updatedAt: Date.now() }).where(eq25(schema_exports.workOrders.id, input.id));
     return { success: true };
   }),
   // ── إلغاء أمر التشغيل مع تسجيل السبب والقائم بالإلغاء ووقتها ────
+  // ── طابور أرضية المصنع (الفرق الخمسة) ─────────────────────────
+  floorQueue: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z18.object({
+      teamId: z18.enum([
+        "all",
+        "laminating",
+        "cutting",
+        "auto_line",
+        "frame_architrave",
+        "packing"
+      ]).optional().default("all"),
+      status: z18.enum(["all", "issued", "in_progress", "completed"]).optional().default("all"),
+      search: z18.string().optional()
+    }).optional()
+  ).query(async ({ input, ctx }) => {
+    const rows = await db.query.workOrders.findMany({
+      where: ne3(schema_exports.workOrders.status, "cancelled"),
+      orderBy: [desc15(schema_exports.workOrders.createdAt)]
+    });
+    const userRoles = ctx.staff.roles;
+    const requestedTeam = input?.teamId ?? "all";
+    const statusFilter = input?.status ?? "all";
+    const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+    const ordersResult = [];
+    for (const wo of rows) {
+      if (searchQuery) {
+        const matches = wo.woNumber.toLowerCase().includes(searchQuery) || wo.poNumber.toLowerCase().includes(searchQuery) || wo.distributorName.toLowerCase().includes(searchQuery);
+        if (!matches) continue;
+      }
+      const tasksRaw = Array.isArray(wo.deptTasks) ? wo.deptTasks : [];
+      if (tasksRaw.length === 0) continue;
+      const allDeptTasks = tasksRaw.map((t2) => ({ deptId: t2.deptId, status: t2.status }));
+      const matchedTasks = [];
+      for (const t2 of tasksRaw) {
+        const mappedTeam = mapDeptToTeam(t2.deptId);
+        if (requestedTeam !== "all" && mappedTeam !== requestedTeam && t2.deptId !== requestedTeam) {
+          continue;
+        }
+        if (statusFilter !== "all" && t2.status !== statusFilter) {
+          continue;
+        }
+        const canAct = mayPerformTeamAction(userRoles, t2.deptId);
+        matchedTasks.push({
+          deptId: t2.deptId,
+          teamId: mappedTeam,
+          status: t2.status,
+          quantity: t2.quantity ?? wo.totalDoors,
+          completedQty: t2.completedQty ?? 0,
+          unit: t2.unit ?? "\u0628\u0627\u0628",
+          specs: t2.specs ?? "",
+          assignedTo: t2.assignedTo ?? "",
+          startDate: t2.startDate ?? wo.startDate,
+          dueDate: t2.dueDate ?? wo.dueDate,
+          notes: t2.notes ?? "",
+          canAct
+        });
+      }
+      if (matchedTasks.length > 0) {
+        ordersResult.push({
+          id: wo.id,
+          orderId: wo.orderId,
+          woNumber: wo.woNumber,
+          poNumber: wo.poNumber,
+          distributorName: wo.distributorName,
+          distributorPhone: wo.distributorPhone,
+          priority: wo.priority,
+          status: wo.status,
+          totalDoors: wo.totalDoors,
+          progressPercent: wo.progressPercent,
+          startDate: wo.startDate,
+          dueDate: wo.dueDate,
+          doors: Array.isArray(wo.doors) ? wo.doors : [],
+          allDeptTasks,
+          tasks: matchedTasks,
+          createdAt: Number(wo.createdAt)
+        });
+      }
+    }
+    return { orders: ordersResult };
+  }),
+  // ── بدء مهمة فريق في أرضية المصنع ───────────────────────────
+  startTask: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z18.object({
+      workOrderId: z18.number().int().positive(),
+      deptId: z18.string().min(1)
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    if (!mayPerformTeamAction(ctx.staff.roles, input.deptId)) {
+      throw new TRPCError16({
+        code: "FORBIDDEN",
+        message: "\u0644\u064A\u0633\u062A \u0644\u062F\u064A\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0628\u062F\u0621 \u0645\u0647\u0627\u0645 \u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u064A\u0642"
+      });
+    }
+    return await db.transaction(async (tx) => {
+      const [wo] = await tx.select().from(schema_exports.workOrders).where(eq25(schema_exports.workOrders.id, input.workOrderId)).for("update").limit(1);
+      if (!wo) {
+        throw new TRPCError16({ code: "NOT_FOUND", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+      }
+      if (wo.status === "cancelled") {
+        throw new TRPCError16({ code: "CONFLICT", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0645\u0644\u063A\u0649" });
+      }
+      const tasks = Array.isArray(wo.deptTasks) ? [...wo.deptTasks] : [];
+      const taskIndex = tasks.findIndex((t2) => t2.deptId === input.deptId);
+      if (taskIndex === -1) {
+        throw new TRPCError16({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0647\u0645\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644" });
+      }
+      const targetTask = { ...tasks[taskIndex] };
+      if (targetTask.status === "completed") {
+        throw new TRPCError16({
+          code: "CONFLICT",
+          message: "\u0627\u0644\u0645\u0647\u0645\u0629 \u0645\u0643\u062A\u0645\u0644\u0629 \u0628\u0627\u0644\u0641\u0639\u0644 \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u0628\u062F\u0621 \u0627\u0644\u0639\u0645\u0644 \u0639\u0644\u064A\u0647\u0627 \u0645\u062C\u062F\u062F\u0627\u064B"
+        });
+      }
+      if (targetTask.status === "cancelled") {
+        throw new TRPCError16({ code: "CONFLICT", message: "\u0627\u0644\u0645\u0647\u0645\u0629 \u0645\u0644\u063A\u0627\u0629" });
+      }
+      const predecessor = evaluatePredecessors(targetTask.deptId, tasks);
+      if (!predecessor.ok) {
+        throw new TRPCError16({
+          code: "PRECONDITION_FAILED",
+          message: predecessor.reason
+        });
+      }
+      targetTask.status = "in_progress";
+      tasks[taskIndex] = targetTask;
+      const completedCount = tasks.filter((t2) => t2.status === "completed").length;
+      const inProgressCount = tasks.filter((t2) => t2.status === "in_progress").length;
+      const progressPercent = Math.min(
+        100,
+        Math.round((completedCount + inProgressCount * 0.3) / tasks.length * 100)
+      );
+      const nextWoStatus = wo.status === "issued" || wo.status === "draft" ? "in_progress" : wo.status;
+      await tx.update(schema_exports.workOrders).set({
+        deptTasks: tasks,
+        progressPercent,
+        status: nextWoStatus,
+        updatedAt: Date.now()
+      }).where(eq25(schema_exports.workOrders.id, input.workOrderId));
+      return { success: true, status: "in_progress", progressPercent };
+    });
+  }),
+  // ── إتمام مهمة فريق في أرضية المصنع ─────────────────────────
+  completeTask: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z18.object({
+      workOrderId: z18.number().int().positive(),
+      deptId: z18.string().min(1),
+      completedQty: z18.number().int().min(0).optional(),
+      notes: z18.string().optional()
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    if (!mayPerformTeamAction(ctx.staff.roles, input.deptId)) {
+      throw new TRPCError16({
+        code: "FORBIDDEN",
+        message: "\u0644\u064A\u0633\u062A \u0644\u062F\u064A\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0625\u062A\u0645\u0627\u0645 \u0645\u0647\u0627\u0645 \u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u064A\u0642"
+      });
+    }
+    return await db.transaction(async (tx) => {
+      const [wo] = await tx.select().from(schema_exports.workOrders).where(eq25(schema_exports.workOrders.id, input.workOrderId)).for("update").limit(1);
+      if (!wo) {
+        throw new TRPCError16({ code: "NOT_FOUND", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+      }
+      if (wo.status === "cancelled") {
+        throw new TRPCError16({ code: "CONFLICT", message: "\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0645\u0644\u063A\u0649" });
+      }
+      const tasks = Array.isArray(wo.deptTasks) ? [...wo.deptTasks] : [];
+      const taskIndex = tasks.findIndex((t2) => t2.deptId === input.deptId);
+      if (taskIndex === -1) {
+        throw new TRPCError16({ code: "NOT_FOUND", message: "\u0627\u0644\u0645\u0647\u0645\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644" });
+      }
+      const targetTask = { ...tasks[taskIndex] };
+      if (targetTask.status === "completed") {
+        throw new TRPCError16({ code: "CONFLICT", message: "\u0627\u0644\u0645\u0647\u0645\u0629 \u0645\u0643\u062A\u0645\u0644\u0629 \u0628\u0627\u0644\u0641\u0639\u0644" });
+      }
+      if (targetTask.status === "cancelled") {
+        throw new TRPCError16({ code: "CONFLICT", message: "\u0627\u0644\u0645\u0647\u0645\u0629 \u0645\u0644\u063A\u0627\u0629" });
+      }
+      const predecessor = evaluatePredecessors(targetTask.deptId, tasks);
+      if (!predecessor.ok) {
+        throw new TRPCError16({
+          code: "PRECONDITION_FAILED",
+          message: predecessor.reason
+        });
+      }
+      targetTask.status = "completed";
+      targetTask.completedQty = input.completedQty ?? targetTask.quantity ?? wo.totalDoors;
+      if (input.notes && input.notes.trim()) {
+        targetTask.notes = targetTask.notes ? `${targetTask.notes} | ${input.notes.trim()}` : input.notes.trim();
+      }
+      tasks[taskIndex] = targetTask;
+      const completedCount = tasks.filter((t2) => t2.status === "completed").length;
+      const allCompleted = completedCount === tasks.length;
+      const progressPercent = allCompleted ? 100 : Math.round(completedCount / tasks.length * 100);
+      const nextWoStatus = allCompleted ? "completed" : "in_progress";
+      await tx.update(schema_exports.workOrders).set({
+        deptTasks: tasks,
+        progressPercent,
+        status: nextWoStatus,
+        updatedAt: Date.now()
+      }).where(eq25(schema_exports.workOrders.id, input.workOrderId));
+      return { success: true, status: "completed", progressPercent, allCompleted };
+    });
+  }),
   cancel: adminProcedure.input(
-    z16.object({
-      id: z16.number(),
-      cancelReason: z16.string().min(1, "\u0633\u0628\u0628 \u0627\u0644\u0625\u0644\u063A\u0627\u0621 \u0645\u0637\u0644\u0648\u0628"),
-      cancelledBy: z16.string().min(1, "\u0627\u0633\u0645 \u0627\u0644\u0642\u0627\u0626\u0645 \u0628\u0627\u0644\u0625\u0644\u063A\u0627\u0621 \u0645\u0637\u0644\u0648\u0628")
+    z18.object({
+      id: z18.number(),
+      cancelReason: z18.string().min(1, "\u0633\u0628\u0628 \u0627\u0644\u0625\u0644\u063A\u0627\u0621 \u0645\u0637\u0644\u0648\u0628"),
+      cancelledBy: z18.string().min(1, "\u0627\u0633\u0645 \u0627\u0644\u0642\u0627\u0626\u0645 \u0628\u0627\u0644\u0625\u0644\u063A\u0627\u0621 \u0645\u0637\u0644\u0648\u0628")
     })
   ).mutation(async ({ input }) => {
     await db.update(schema_exports.workOrders).set({
@@ -5710,144 +11285,56 @@ var workOrdersRouter = router({
       cancelledBy: input.cancelledBy,
       cancelledAt: Date.now(),
       updatedAt: Date.now()
-    }).where(eq17(schema_exports.workOrders.id, input.id));
+    }).where(eq25(schema_exports.workOrders.id, input.id));
     return { success: true };
   }),
-  // ── بيانات تجريبية ───────────────────────────────────────
-  seed: adminProcedure.mutation(async () => {
-    const now = Date.now();
-    const d = (days) => new Date(now + days * 864e5).toISOString().split("T")[0];
-    let orderId;
-    const existingOrders = await db.select({ id: schema_exports.doorOrders.id }).from(schema_exports.doorOrders).limit(1);
-    if (existingOrders.length > 0) {
-      orderId = existingOrders[0].id;
-    } else {
-      const [insertResult] = await db.insert(schema_exports.doorOrders).values({
-        customerName: "\u0639\u0645\u064A\u0644 \u062A\u062C\u0631\u064A\u0628\u064A",
-        customerPhone: "0500000000",
-        productId: "DOOR-001",
-        productName: "\u0628\u0627\u0628 \u062E\u0634\u0628\u064A \u0633\u0648\u064A\u062F\u064A",
-        selections: {},
-        subSelections: {},
-        dimensions: {},
-        createdAt: now,
-        updatedAt: now
+  // Demonstration rows are refused. There is no verifiable demo-order marker,
+  // so this procedure must not read or write customer orders.
+  seed: adminProcedure.input(
+    z18.object({
+      testOrderId: z18.number().int().positive()
+    }).strict().optional()
+  ).mutation(() => {
+    if (process.env.NODE_ENV === "production") {
+      throw new TRPCError16({
+        code: "FORBIDDEN",
+        message: "\u0628\u0630\u0631 \u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u0641\u064A \u0628\u064A\u0626\u0629 \u0627\u0644\u0625\u0646\u062A\u0627\u062C"
       });
-      orderId = insertResult.insertId;
     }
-    const makeTasks = (qty, status, pct, start, due) => ["door_line", "frame_line", "accessories", "qc", "packing"].map(
-      (deptId) => ({
-        deptId,
-        quantity: qty,
-        unit: deptId === "frame_line" ? "\u0625\u0637\u0627\u0631" : deptId === "accessories" ? "\u0637\u0642\u0645" : "\u0628\u0627\u0628",
-        specs: "\u062D\u0633\u0628 \u0627\u0644\u0637\u0644\u0628",
-        assignedTo: deptId === "qc" ? "\u0645. \u0633\u0627\u0631\u0629" : deptId === "packing" ? "\u0641\u0631\u064A\u0642 \u0627\u0644\u062A\u063A\u0644\u064A\u0641" : "\u0641\u0631\u064A\u0642 \u062E\u0637 A",
-        startDate: start,
-        dueDate: due,
-        status,
-        completedQty: Math.round(qty * pct / 100),
-        notes: ""
-      })
-    );
-    await db.insert(schema_exports.workOrders).values([
-      {
-        woNumber: "WO-2026-0001",
-        poNumber: "SND-0453",
-        orderId,
-        distributorName: "\u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0631\u0627\u0634\u062F \u0627\u0644\u0639\u0642\u0627\u0631\u064A\u0629",
-        distributorPhone: "0501234567",
-        issuedAt: now - 8 * 864e5,
-        startDate: d(-8),
-        dueDate: d(6),
-        status: "in_progress",
-        priority: "urgent",
-        orderType: "standard",
-        totalDoors: 120,
-        totalValue: 216e3,
-        doors: [],
-        deptTasks: makeTasks(120, "in_progress", 60, d(-8), d(6)),
-        supervisorName: "\u0645. \u062E\u0627\u0644\u062F \u0627\u0644\u0639\u062A\u064A\u0628\u064A",
-        notes: "\u0623\u0648\u0644\u0648\u064A\u0629 \u0642\u0635\u0648\u0649 - \u0645\u0634\u0631\u0648\u0639 \u0633\u0643\u0646\u064A",
-        progressPercent: 60,
-        createdAt: now - 8 * 864e5,
-        updatedAt: now - 1 * 864e5
-      },
-      {
-        woNumber: "WO-2026-0002",
-        poNumber: "SND-0455",
-        orderId,
-        distributorName: "\u0645\u0624\u0633\u0633\u0629 \u0627\u0644\u0625\u062A\u0642\u0627\u0646 \u0644\u0644\u0645\u0642\u0627\u0648\u0644\u0627\u062A",
-        distributorPhone: "0507654321",
-        issuedAt: now - 5 * 864e5,
-        startDate: d(-5),
-        dueDate: d(9),
-        status: "issued",
-        priority: "normal",
-        orderType: "standard",
-        totalDoors: 60,
-        totalValue: 108e3,
-        doors: [],
-        deptTasks: makeTasks(60, "issued", 0, d(-5), d(9)),
-        supervisorName: "\u0645. \u0633\u0639\u062F \u0627\u0644\u063A\u0627\u0645\u062F\u064A",
-        notes: "",
-        progressPercent: 0,
-        createdAt: now - 5 * 864e5,
-        updatedAt: now - 5 * 864e5
-      },
-      {
-        woNumber: "WO-2026-0003",
-        poNumber: "SND-0449",
-        orderId,
-        distributorName: "\u0634\u0631\u0643\u0629 \u0627\u0644\u062F\u064A\u0627\u0631 \u0644\u0644\u062A\u0637\u0648\u064A\u0631",
-        distributorPhone: "0551112233",
-        issuedAt: now - 18 * 864e5,
-        startDate: d(-18),
-        dueDate: d(-4),
-        status: "completed",
-        priority: "vip",
-        orderType: "custom",
-        totalDoors: 80,
-        totalValue: 18e4,
-        doors: [],
-        deptTasks: makeTasks(80, "completed", 100, d(-18), d(-4)),
-        supervisorName: "\u0645. \u0641\u0647\u062F \u0627\u0644\u062D\u0631\u0628\u064A",
-        notes: "\u062A\u0635\u0645\u064A\u0645 \u0645\u062E\u0635\u0635 VIP",
-        progressPercent: 100,
-        createdAt: now - 18 * 864e5,
-        updatedAt: now - 4 * 864e5
-      }
-    ]);
-    return { success: true };
+    throw new TRPCError16({
+      code: "PRECONDITION_FAILED",
+      message: DEMO_WORK_ORDER_SEED_DISABLED
+    });
   })
 });
 
 // server/decisionLog.router.ts
-import { z as z17 } from "zod/v4";
-import { desc as desc13, eq as eq18 } from "drizzle-orm";
-var decisionEnum = z17.enum(["approved", "rejected", "revision_requested"]);
+import { z as z19 } from "zod/v4";
+import { desc as desc16, eq as eq26 } from "drizzle-orm";
+var decisionEnum = z19.enum(["approved", "rejected", "revision_requested"]);
 var decisionLogRouter = router({
   // ── جلب كل سجلات القرارات ─────────────────────────────────
   list: adminProcedure.query(async () => {
     return db.query.decisionLog.findMany({
-      orderBy: [desc13(schema_exports.decisionLog.createdAt)]
+      orderBy: [desc16(schema_exports.decisionLog.createdAt)]
     });
   }),
   // ── إضافة سجل قرار جديد ──────────────────────────────────
   add: adminProcedure.input(
-    z17.object({
-      orderNumber: z17.string().min(1),
-      distributor: z17.string().min(1),
-      company: z17.string().min(1),
-      city: z17.string().default(""),
-      orderTotal: z17.number().int().min(0),
+    z19.object({
+      orderNumber: z19.string().min(1),
+      distributor: z19.string().min(1),
+      company: z19.string().min(1),
+      city: z19.string().default(""),
+      orderTotal: z19.number().int().min(0),
       decision: decisionEnum,
-      reason: z17.string().optional(),
-      decidedBy: z17.string().min(1),
-      decidedAt: z17.string().min(1),
-      responseTime: z17.number().int().min(0),
-      items: z17.any(),
-      notified: z17.boolean().default(false),
-      followUp: z17.string().optional()
+      reason: z19.string().optional(),
+      decidedBy: z19.string().min(1),
+      decidedAt: z19.string().min(1),
+      responseTime: z19.number().int().min(0),
+      items: z19.any(),
+      notified: z19.boolean().default(false),
+      followUp: z19.string().optional()
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
@@ -5871,8 +11358,8 @@ var decisionLogRouter = router({
     return { success: true };
   }),
   // ── تحديث حقل الإشعار ────────────────────────────────────
-  markNotified: adminProcedure.input(z17.object({ id: z17.number() })).mutation(async ({ input }) => {
-    await db.update(schema_exports.decisionLog).set({ notified: true, updatedAt: Date.now() }).where(eq18(schema_exports.decisionLog.id, input.id));
+  markNotified: adminProcedure.input(z19.object({ id: z19.number() })).mutation(async ({ input }) => {
+    await db.update(schema_exports.decisionLog).set({ notified: true, updatedAt: Date.now() }).where(eq26(schema_exports.decisionLog.id, input.id));
     return { success: true };
   }),
   // ── بيانات تجريبية ───────────────────────────────────────
@@ -6053,33 +11540,33 @@ var decisionLogRouter = router({
 });
 
 // server/postOrderReview.router.ts
-import { z as z18 } from "zod/v4";
-import { eq as eq19, desc as desc14 } from "drizzle-orm";
-import { TRPCError as TRPCError11 } from "@trpc/server";
-var porStatusEnum = z18.enum(["pending_review", "reviewed", "closed"]);
+import { z as z20 } from "zod/v4";
+import { eq as eq27, desc as desc17 } from "drizzle-orm";
+import { TRPCError as TRPCError17 } from "@trpc/server";
+var porStatusEnum = z20.enum(["pending_review", "reviewed", "closed"]);
 var postOrderReviewRouter = router({
   // ── جلب كل المراجعات ─────────────────────────────────────
   list: adminProcedure.query(async () => {
     return db.query.postOrderReviews.findMany({
-      orderBy: [desc14(schema_exports.postOrderReviews.createdAt)]
+      orderBy: [desc17(schema_exports.postOrderReviews.createdAt)]
     });
   }),
   // ── تحديث حالة المراجعة ──────────────────────────────────
-  updateStatus: adminProcedure.input(z18.object({ id: z18.number(), status: porStatusEnum })).mutation(async ({ input }) => {
-    await db.update(schema_exports.postOrderReviews).set({ status: input.status, updatedAt: Date.now() }).where(eq19(schema_exports.postOrderReviews.id, input.id));
+  updateStatus: adminProcedure.input(z20.object({ id: z20.number(), status: porStatusEnum })).mutation(async ({ input }) => {
+    await db.update(schema_exports.postOrderReviews).set({ status: input.status, updatedAt: Date.now() }).where(eq27(schema_exports.postOrderReviews.id, input.id));
     return { success: true };
   }),
   // ── إضافة مقترح تحسين ────────────────────────────────────
-  addImprovement: adminProcedure.input(z18.object({ id: z18.number(), improvement: z18.string().min(1) })).mutation(async ({ input }) => {
+  addImprovement: adminProcedure.input(z20.object({ id: z20.number(), improvement: z20.string().min(1) })).mutation(async ({ input }) => {
     const existing = await db.query.postOrderReviews.findFirst({
-      where: eq19(schema_exports.postOrderReviews.id, input.id)
+      where: eq27(schema_exports.postOrderReviews.id, input.id)
     });
-    if (!existing) throw new TRPCError11({ code: "NOT_FOUND" });
+    if (!existing) throw new TRPCError17({ code: "NOT_FOUND" });
     const current = Array.isArray(existing.improvements) ? existing.improvements : [];
     await db.update(schema_exports.postOrderReviews).set({
       improvements: [...current, input.improvement],
       updatedAt: Date.now()
-    }).where(eq19(schema_exports.postOrderReviews.id, input.id));
+    }).where(eq27(schema_exports.postOrderReviews.id, input.id));
     return { success: true };
   }),
   // ── بيانات تجريبية ───────────────────────────────────────
@@ -6168,8 +11655,8 @@ var postOrderReviewRouter = router({
 });
 
 // server/dailySummary.router.ts
-import { z as z19 } from "zod/v4";
-import { eq as eq20, desc as desc15 } from "drizzle-orm";
+import { z as z21 } from "zod/v4";
+import { eq as eq28, desc as desc18 } from "drizzle-orm";
 var DEFAULT_SCHEDULE = {
   sendTime: "20:00",
   activeDays: ["sun", "mon", "tue", "wed", "thu"],
@@ -6179,16 +11666,16 @@ var dailySummaryRouter = router({
   // ─── Recipients ──────────────────────────────────────────────────────────────
   getRecipients: adminProcedure.query(async () => {
     return db.query.summaryRecipients.findMany({
-      orderBy: [desc15(schema_exports.summaryRecipients.createdAt)]
+      orderBy: [desc18(schema_exports.summaryRecipients.createdAt)]
     });
   }),
   addRecipient: adminProcedure.input(
-    z19.object({
-      name: z19.string().min(1),
-      role: z19.string().default(""),
-      phone: z19.string().default(""),
-      email: z19.string().default(""),
-      channels: z19.array(z19.enum(["whatsapp", "email"]))
+    z21.object({
+      name: z21.string().min(1),
+      role: z21.string().default(""),
+      phone: z21.string().default(""),
+      email: z21.string().default(""),
+      channels: z21.array(z21.enum(["whatsapp", "email"]))
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
@@ -6204,12 +11691,12 @@ var dailySummaryRouter = router({
     });
     return { success: true };
   }),
-  toggleRecipient: adminProcedure.input(z19.object({ id: z19.number().int(), active: z19.boolean() })).mutation(async ({ input }) => {
-    await db.update(schema_exports.summaryRecipients).set({ active: input.active, updatedAt: Date.now() }).where(eq20(schema_exports.summaryRecipients.id, input.id));
+  toggleRecipient: adminProcedure.input(z21.object({ id: z21.number().int(), active: z21.boolean() })).mutation(async ({ input }) => {
+    await db.update(schema_exports.summaryRecipients).set({ active: input.active, updatedAt: Date.now() }).where(eq28(schema_exports.summaryRecipients.id, input.id));
     return { success: true };
   }),
-  deleteRecipient: adminProcedure.input(z19.object({ id: z19.number().int() })).mutation(async ({ input }) => {
-    await db.delete(schema_exports.summaryRecipients).where(eq20(schema_exports.summaryRecipients.id, input.id));
+  deleteRecipient: adminProcedure.input(z21.object({ id: z21.number().int() })).mutation(async ({ input }) => {
+    await db.delete(schema_exports.summaryRecipients).where(eq28(schema_exports.summaryRecipients.id, input.id));
     return { success: true };
   }),
   // ─── Schedule ─────────────────────────────────────────────────────────────────
@@ -6223,10 +11710,10 @@ var dailySummaryRouter = router({
     };
   }),
   saveSchedule: adminProcedure.input(
-    z19.object({
-      sendTime: z19.string().regex(/^\d{2}:\d{2}$/),
-      activeDays: z19.array(z19.string()),
-      enabledSections: z19.array(z19.string())
+    z21.object({
+      sendTime: z21.string().regex(/^\d{2}:\d{2}$/),
+      activeDays: z21.array(z21.string()),
+      enabledSections: z21.array(z21.string())
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
@@ -6237,7 +11724,7 @@ var dailySummaryRouter = router({
         activeDays: input.activeDays,
         enabledSections: input.enabledSections,
         updatedAt: now
-      }).where(eq20(schema_exports.summarySchedule.id, existing.id));
+      }).where(eq28(schema_exports.summarySchedule.id, existing.id));
     } else {
       await db.insert(schema_exports.summarySchedule).values({
         sendTime: input.sendTime,
@@ -6251,16 +11738,16 @@ var dailySummaryRouter = router({
   // ─── Send History ─────────────────────────────────────────────────────────────
   getHistory: adminProcedure.query(async () => {
     return db.query.summarySendHistory.findMany({
-      orderBy: [desc15(schema_exports.summarySendHistory.sentAt)],
+      orderBy: [desc18(schema_exports.summarySendHistory.sentAt)],
       limit: 10
     });
   }),
   recordSend: adminProcedure.input(
-    z19.object({
-      recipientsCount: z19.number().int(),
-      channels: z19.string(),
-      status: z19.enum(["success", "partial", "skipped", "failed"]),
-      snapshotStats: z19.record(z19.string(), z19.unknown()).optional()
+    z21.object({
+      recipientsCount: z21.number().int(),
+      channels: z21.string(),
+      status: z21.enum(["success", "partial", "skipped", "failed"]),
+      snapshotStats: z21.record(z21.string(), z21.unknown()).optional()
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
@@ -6358,8 +11845,8 @@ var dailySummaryRouter = router({
 });
 
 // server/accounting.router.ts
-import { z as z20 } from "zod/v4";
-import { eq as eq21, desc as desc16, gte, lte, and as and10, sql as sql3 } from "drizzle-orm";
+import { z as z22 } from "zod/v4";
+import { eq as eq29, desc as desc19, gte, lte, and as and20, sql as sql6 } from "drizzle-orm";
 var fromHalala2 = (h) => (h / 100).toFixed(2);
 var toHalala2 = (r) => Math.round(r * 100);
 function formatEntryNumber(counter, year) {
@@ -6596,13 +12083,13 @@ var accountingRouter = router({
     return { success: true, count: DEFAULT_ACCOUNTS.length };
   }),
   createAccount: adminProcedure.input(
-    z20.object({
-      code: z20.string().min(2).max(10),
-      name: z20.string().min(1),
-      nameEn: z20.string().default(""),
-      type: z20.enum(["asset", "liability", "equity", "revenue", "expense"]),
-      normalBalance: z20.enum(["debit", "credit"]),
-      parentCode: z20.string().optional()
+    z22.object({
+      code: z22.string().min(2).max(10),
+      name: z22.string().min(1),
+      nameEn: z22.string().default(""),
+      type: z22.enum(["asset", "liability", "equity", "revenue", "expense"]),
+      normalBalance: z22.enum(["debit", "credit"]),
+      parentCode: z22.string().optional()
     })
   ).mutation(async ({ input }) => {
     await db.insert(schema_exports.accounts).values({
@@ -6613,27 +12100,27 @@ var accountingRouter = router({
     });
     return { success: true };
   }),
-  toggleAccount: adminProcedure.input(z20.object({ id: z20.number().int(), isActive: z20.boolean() })).mutation(async ({ input }) => {
-    await db.update(schema_exports.accounts).set({ isActive: input.isActive }).where(eq21(schema_exports.accounts.id, input.id));
+  toggleAccount: adminProcedure.input(z22.object({ id: z22.number().int(), isActive: z22.boolean() })).mutation(async ({ input }) => {
+    await db.update(schema_exports.accounts).set({ isActive: input.isActive }).where(eq29(schema_exports.accounts.id, input.id));
     return { success: true };
   }),
   // ── القيود اليومية ─────────────────────────────────────────────────────────
   getJournalEntries: adminProcedure.input(
-    z20.object({
-      sourceType: z20.enum(["invoice", "payment", "manual", "vat_settlement"]).optional(),
-      limit: z20.number().int().max(100).default(50)
+    z22.object({
+      sourceType: z22.enum(["invoice", "payment", "manual", "vat_settlement"]).optional(),
+      limit: z22.number().int().max(100).default(50)
     }).optional()
   ).query(async ({ input }) => {
     const entries = await db.query.journalEntries.findMany({
-      orderBy: [desc16(schema_exports.journalEntries.createdAt)],
+      orderBy: [desc19(schema_exports.journalEntries.createdAt)],
       limit: input?.limit ?? 50
     });
     const ids = entries.map((e) => e.id);
     if (ids.length === 0) return [];
     const lines = await db.query.journalLines.findMany({
-      where: (t3) => sql3`${t3.journalEntryId} IN (${sql3.join(
-        ids.map((id) => sql3`${id}`),
-        sql3`, `
+      where: (t2) => sql6`${t2.journalEntryId} IN (${sql6.join(
+        ids.map((id) => sql6`${id}`),
+        sql6`, `
       )})`,
       orderBy: [schema_exports.journalLines.sequence]
     });
@@ -6650,16 +12137,16 @@ var accountingRouter = router({
   }),
   // ── إنشاء قيد يدوي ─────────────────────────────────────────────────────────
   createManualEntry: adminProcedure.input(
-    z20.object({
-      entryDate: z20.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      description: z20.string().min(1),
-      lines: z20.array(
-        z20.object({
-          accountCode: z20.string().min(2),
-          accountName: z20.string().min(1),
-          debitRiyals: z20.number().nonnegative().default(0),
-          creditRiyals: z20.number().nonnegative().default(0),
-          description: z20.string().default("")
+    z22.object({
+      entryDate: z22.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      description: z22.string().min(1),
+      lines: z22.array(
+        z22.object({
+          accountCode: z22.string().min(2),
+          accountName: z22.string().min(1),
+          debitRiyals: z22.number().nonnegative().default(0),
+          creditRiyals: z22.number().nonnegative().default(0),
+          description: z22.string().default("")
         })
       ).min(2)
     })
@@ -6673,7 +12160,7 @@ var accountingRouter = router({
     }
     const now = Date.now();
     const year = (/* @__PURE__ */ new Date()).getFullYear();
-    const countResult = await db.select({ cnt: sql3`COUNT(*)` }).from(schema_exports.journalEntries);
+    const countResult = await db.select({ cnt: sql6`COUNT(*)` }).from(schema_exports.journalEntries);
     const counter = (countResult[0]?.cnt ?? 0) + 1;
     const entryNumber = formatEntryNumber(counter, year);
     const totalDebitHalala = toHalala2(totalDebit);
@@ -6704,20 +12191,20 @@ var accountingRouter = router({
     return { success: true, entryNumber };
   }),
   // ── تسجيل قيد الفاتورة الضريبية (Invoice → Journal Entry) ─────────────────
-  postInvoiceEntry: adminProcedure.input(z20.object({ invoiceId: z20.number().int() })).mutation(async ({ input }) => {
+  postInvoiceEntry: adminProcedure.input(z22.object({ invoiceId: z22.number().int() })).mutation(async ({ input }) => {
     const existing = await db.query.journalEntries.findFirst({
-      where: (t3) => and10(eq21(t3.sourceType, "invoice"), eq21(t3.sourceId, input.invoiceId))
+      where: (t2) => and20(eq29(t2.sourceType, "invoice"), eq29(t2.sourceId, input.invoiceId))
     });
     if (existing) throw new Error("\u062A\u0645 \u062A\u0633\u062C\u064A\u0644 \u0642\u064A\u062F \u0644\u0647\u0630\u0647 \u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u0645\u0633\u0628\u0642\u0627\u064B");
     const inv = await db.query.taxInvoices.findFirst({
-      where: (t3) => eq21(t3.id, input.invoiceId)
+      where: (t2) => eq29(t2.id, input.invoiceId)
     });
     if (!inv) throw new Error("\u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
     if (inv.status === "cancelled")
       throw new Error("\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u0642\u064A\u062F \u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u0645\u0644\u063A\u0627\u0629");
     const now = Date.now();
     const year = (/* @__PURE__ */ new Date()).getFullYear();
-    const countResult = await db.select({ cnt: sql3`COUNT(*)` }).from(schema_exports.journalEntries);
+    const countResult = await db.select({ cnt: sql6`COUNT(*)` }).from(schema_exports.journalEntries);
     const counter = (countResult[0]?.cnt ?? 0) + 1;
     const entryNumber = formatEntryNumber(counter, year);
     const [result] = await db.insert(schema_exports.journalEntries).values({
@@ -6765,20 +12252,20 @@ var accountingRouter = router({
     return { success: true, entryNumber };
   }),
   // ── تسجيل قيد استلام دفعة (Payment Received) ──────────────────────────────
-  postPaymentEntry: adminProcedure.input(z20.object({ invoiceId: z20.number().int() })).mutation(async ({ input }) => {
+  postPaymentEntry: adminProcedure.input(z22.object({ invoiceId: z22.number().int() })).mutation(async ({ input }) => {
     const existing = await db.query.journalEntries.findFirst({
-      where: (t3) => and10(eq21(t3.sourceType, "payment"), eq21(t3.sourceId, input.invoiceId))
+      where: (t2) => and20(eq29(t2.sourceType, "payment"), eq29(t2.sourceId, input.invoiceId))
     });
     if (existing) throw new Error("\u062A\u0645 \u062A\u0633\u062C\u064A\u0644 \u0642\u064A\u062F \u0627\u0644\u062F\u0641\u0639 \u0644\u0647\u0630\u0647 \u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u0645\u0633\u0628\u0642\u0627\u064B");
     const inv = await db.query.taxInvoices.findFirst({
-      where: (t3) => eq21(t3.id, input.invoiceId)
+      where: (t2) => eq29(t2.id, input.invoiceId)
     });
     if (!inv) throw new Error("\u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
     if (inv.paymentStatus !== "paid")
       throw new Error("\u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u0644\u0645 \u062A\u064F\u062F\u0641\u0639 \u0628\u0639\u062F");
     const now = Date.now();
     const year = (/* @__PURE__ */ new Date()).getFullYear();
-    const countResult = await db.select({ cnt: sql3`COUNT(*)` }).from(schema_exports.journalEntries);
+    const countResult = await db.select({ cnt: sql6`COUNT(*)` }).from(schema_exports.journalEntries);
     const counter = (countResult[0]?.cnt ?? 0) + 1;
     const entryNumber = formatEntryNumber(counter, year);
     const [result] = await db.insert(schema_exports.journalEntries).values({
@@ -6818,16 +12305,16 @@ var accountingRouter = router({
   }),
   // ── تقرير ضريبة القيمة المضافة ─────────────────────────────────────────────
   getVatReport: adminProcedure.input(
-    z20.object({
-      startDate: z20.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    z22.object({
+      startDate: z22.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       // YYYY-MM-DD
-      endDate: z20.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+      endDate: z22.string().regex(/^\d{4}-\d{2}-\d{2}$/)
     })
   ).query(async ({ input }) => {
     const invoices = await db.query.taxInvoices.findMany({
-      where: (t3) => and10(
-        gte(t3.issueDate, input.startDate),
-        lte(t3.issueDate, input.endDate)
+      where: (t2) => and20(
+        gte(t2.issueDate, input.startDate),
+        lte(t2.issueDate, input.endDate)
       )
     });
     const issued = invoices.filter((i) => i.status !== "cancelled");
@@ -6840,7 +12327,7 @@ var accountingRouter = router({
       0
     );
     const purchaseRows = await db.query.purchaseInvoices.findMany({
-      where: (p) => and10(
+      where: (p) => and20(
         gte(p.issueDate, input.startDate),
         lte(p.issueDate, input.endDate)
       )
@@ -6933,8 +12420,8 @@ var accountingRouter = router({
 });
 
 // server/purchases.router.ts
-import { z as z21 } from "zod/v4";
-import { eq as eq22, desc as desc17, sql as sql4 } from "drizzle-orm";
+import { z as z23 } from "zod/v4";
+import { eq as eq30, desc as desc20, sql as sql7 } from "drizzle-orm";
 var fromHalala3 = (h) => (h / 100).toFixed(2);
 var toHalala3 = (r) => Math.round(r * 100);
 var CATEGORY_LABELS = {
@@ -6947,14 +12434,14 @@ var CATEGORY_LABELS = {
 var purchasesRouter = router({
   // ── قائمة فواتير المشتريات ─────────────────────────────────────────────────
   list: adminProcedure.input(
-    z21.object({
-      startDate: z21.string().optional(),
-      endDate: z21.string().optional(),
-      paymentStatus: z21.enum(["unpaid", "paid"]).optional(),
-      category: z21.enum(["materials", "equipment", "services", "utilities", "other"]).optional()
+    z23.object({
+      startDate: z23.string().optional(),
+      endDate: z23.string().optional(),
+      paymentStatus: z23.enum(["unpaid", "paid"]).optional(),
+      category: z23.enum(["materials", "equipment", "services", "utilities", "other"]).optional()
     }).optional()
   ).query(async ({ input }) => {
-    const rows = await db.select().from(purchaseInvoices).orderBy(desc17(purchaseInvoices.issueDate));
+    const rows = await db.select().from(purchaseInvoices).orderBy(desc20(purchaseInvoices.issueDate));
     let result = rows;
     if (input?.startDate)
       result = result.filter((r) => r.issueDate >= input.startDate);
@@ -6973,8 +12460,8 @@ var purchasesRouter = router({
     }));
   }),
   // ── جلب فاتورة واحدة ─────────────────────────────────────────────────────
-  getById: adminProcedure.input(z21.object({ id: z21.number() })).query(async ({ input }) => {
-    const rows = await db.select().from(purchaseInvoices).where(eq22(purchaseInvoices.id, input.id));
+  getById: adminProcedure.input(z23.object({ id: z23.number() })).query(async ({ input }) => {
+    const rows = await db.select().from(purchaseInvoices).where(eq30(purchaseInvoices.id, input.id));
     if (!rows[0]) throw new Error("\u0641\u0627\u062A\u0648\u0631\u0629 \u0627\u0644\u0634\u0631\u0627\u0621 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629");
     const r = rows[0];
     return {
@@ -6986,17 +12473,17 @@ var purchasesRouter = router({
   }),
   // ── إضافة فاتورة شراء جديدة ───────────────────────────────────────────────
   create: adminProcedure.input(
-    z21.object({
-      invoiceNumber: z21.string().min(1),
-      supplierName: z21.string().min(1),
-      supplierVatNumber: z21.string().length(15).optional(),
-      issueDate: z21.string().min(10).max(10),
+    z23.object({
+      invoiceNumber: z23.string().min(1),
+      supplierName: z23.string().min(1),
+      supplierVatNumber: z23.string().length(15).optional(),
+      issueDate: z23.string().min(10).max(10),
       // YYYY-MM-DD
-      subtotalRiyals: z21.number().nonnegative(),
-      vatAmountRiyals: z21.number().nonnegative(),
-      category: z21.enum(["materials", "equipment", "services", "utilities", "other"]).default("materials"),
-      description: z21.string().min(1),
-      notes: z21.string().optional()
+      subtotalRiyals: z23.number().nonnegative(),
+      vatAmountRiyals: z23.number().nonnegative(),
+      category: z23.enum(["materials", "equipment", "services", "utilities", "other"]).default("materials"),
+      description: z23.string().min(1),
+      notes: z23.string().optional()
     })
   ).mutation(async ({ input }) => {
     const subtotalHalala = toHalala3(input.subtotalRiyals);
@@ -7021,7 +12508,7 @@ var purchasesRouter = router({
     const purchaseId = Number(result.insertId);
     try {
       const year = (/* @__PURE__ */ new Date()).getFullYear();
-      const jeCountResult = await db.select({ cnt: sql4`COUNT(*)` }).from(journalEntries);
+      const jeCountResult = await db.select({ cnt: sql7`COUNT(*)` }).from(journalEntries);
       const jeCounter = (jeCountResult[0]?.cnt ?? 0) + 1;
       const jeNumber = `JE-${year}-${String(jeCounter).padStart(6, "0")}`;
       const expenseAccountMap = {
@@ -7085,16 +12572,16 @@ var purchasesRouter = router({
   }),
   // ── تحديث حالة الدفع ─────────────────────────────────────────────────────
   updatePaymentStatus: adminProcedure.input(
-    z21.object({ id: z21.number(), paymentStatus: z21.enum(["unpaid", "paid"]) })
+    z23.object({ id: z23.number(), paymentStatus: z23.enum(["unpaid", "paid"]) })
   ).mutation(async ({ input }) => {
-    await db.update(purchaseInvoices).set({ paymentStatus: input.paymentStatus, updatedAt: Date.now() }).where(eq22(purchaseInvoices.id, input.id));
+    await db.update(purchaseInvoices).set({ paymentStatus: input.paymentStatus, updatedAt: Date.now() }).where(eq30(purchaseInvoices.id, input.id));
     if (input.paymentStatus === "paid") {
       try {
-        const rows = await db.select().from(purchaseInvoices).where(eq22(purchaseInvoices.id, input.id));
+        const rows = await db.select().from(purchaseInvoices).where(eq30(purchaseInvoices.id, input.id));
         const inv = rows[0];
         if (inv) {
           const year = (/* @__PURE__ */ new Date()).getFullYear();
-          const jeCountResult = await db.select({ cnt: sql4`COUNT(*)` }).from(journalEntries);
+          const jeCountResult = await db.select({ cnt: sql7`COUNT(*)` }).from(journalEntries);
           const jeCounter = (jeCountResult[0]?.cnt ?? 0) + 1;
           const jeNumber = `JE-${year}-${String(jeCounter).padStart(6, "0")}`;
           const now = Date.now();
@@ -7138,12 +12625,12 @@ var purchasesRouter = router({
     return { success: true };
   }),
   // ── حذف فاتورة ───────────────────────────────────────────────────────────
-  delete: adminProcedure.input(z21.object({ id: z21.number() })).mutation(async ({ input }) => {
-    await db.delete(purchaseInvoices).where(eq22(purchaseInvoices.id, input.id));
+  delete: adminProcedure.input(z23.object({ id: z23.number() })).mutation(async ({ input }) => {
+    await db.delete(purchaseInvoices).where(eq30(purchaseInvoices.id, input.id));
     return { success: true };
   }),
   // ── ملخص ضريبة المدخلات (للـ VAT Report) ────────────────────────────────
-  getInputVatSummary: adminProcedure.input(z21.object({ startDate: z21.string(), endDate: z21.string() })).query(async ({ input }) => {
+  getInputVatSummary: adminProcedure.input(z23.object({ startDate: z23.string(), endDate: z23.string() })).query(async ({ input }) => {
     const rows = await db.select().from(purchaseInvoices);
     const filtered = rows.filter(
       (r) => r.issueDate >= input.startDate && r.issueDate <= input.endDate
@@ -7177,8 +12664,8 @@ var purchasesRouter = router({
 });
 
 // server/products.router.ts
-import { z as z22 } from "zod/v4";
-import { eq as eq23, asc, desc as desc18 } from "drizzle-orm";
+import { z as z24 } from "zod/v4";
+import { eq as eq31, asc as asc5, desc as desc21 } from "drizzle-orm";
 var CDN = "https://d2xsxph8kpxj0f.cloudfront.net/310419663029533510/SRrXkzo3YQ7qW8GU5VPaHC";
 var CLASSIC_DOOR = `${CDN}/product-classic-door-BVsWk2zwi8AhwPnCA2bPST.webp`;
 var MODERN_DOOR = `${CDN}/product-modern-door-ZUHyARH6878fCSEmyEDhqJ.webp`;
@@ -7772,38 +13259,38 @@ var SEED_PRODUCTS = [
     warranty: "5 \u0633\u0646\u0648\u0627\u062A"
   }
 ];
-var ProductCreateInput = z22.object({
-  sku: z22.string().min(1),
-  name: z22.string().min(1),
-  nameEn: z22.string().default(""),
-  category: z22.string().min(1),
-  subcategory: z22.string().default(""),
-  woodType: z22.string().default("oak"),
-  basePrice: z22.number().int().min(0),
-  distributorPrice: z22.number().int().min(0),
-  stock: z22.number().int().min(0).default(0),
-  description: z22.string().default(""),
-  image: z22.string().default(""),
-  sizes: z22.array(z22.string()).default([]),
-  colors: z22.array(z22.string()).default([]),
-  tiers: z22.any().optional(),
-  images: z22.array(z22.string()).optional(),
-  badge: z22.string().optional(),
-  badgeColor: z22.string().optional(),
-  features: z22.array(z22.string()).optional(),
-  specs: z22.any().optional(),
-  dimensions: z22.string().optional(),
-  inStock: z22.boolean().default(true),
-  isNew: z22.boolean().default(false),
-  isBestseller: z22.boolean().default(false),
-  isCertified: z22.boolean().default(false),
-  tags: z22.array(z22.string()).optional(),
-  weight: z22.string().optional(),
-  warranty: z22.string().optional(),
-  options: z22.any().optional()
+var ProductCreateInput = z24.object({
+  sku: z24.string().min(1),
+  name: z24.string().min(1),
+  nameEn: z24.string().default(""),
+  category: z24.string().min(1),
+  subcategory: z24.string().default(""),
+  woodType: z24.string().default("oak"),
+  basePrice: z24.number().int().min(0),
+  distributorPrice: z24.number().int().min(0),
+  stock: z24.number().int().min(0).default(0),
+  description: z24.string().default(""),
+  image: z24.string().default(""),
+  sizes: z24.array(z24.string()).default([]),
+  colors: z24.array(z24.string()).default([]),
+  tiers: z24.any().optional(),
+  images: z24.array(z24.string()).optional(),
+  badge: z24.string().optional(),
+  badgeColor: z24.string().optional(),
+  features: z24.array(z24.string()).optional(),
+  specs: z24.any().optional(),
+  dimensions: z24.string().optional(),
+  inStock: z24.boolean().default(true),
+  isNew: z24.boolean().default(false),
+  isBestseller: z24.boolean().default(false),
+  isCertified: z24.boolean().default(false),
+  tags: z24.array(z24.string()).optional(),
+  weight: z24.string().optional(),
+  warranty: z24.string().optional(),
+  options: z24.any().optional()
 });
 var ProductUpdateInput = ProductCreateInput.partial().extend({
-  id: z22.number().int()
+  id: z24.number().int()
 });
 function parseJson(val, fallback) {
   if (val === null || val === void 0) return fallback;
@@ -7859,19 +13346,19 @@ function mapRow(row) {
 var productsRouter = router({
   // ── Public: list all active products ──────────────────────────────────────
   list: publicProcedure.query(async () => {
-    const rows = await db.select().from(schema_exports.products).where(eq23(schema_exports.products.status, "active")).orderBy(asc(schema_exports.products.id));
+    const rows = await db.select().from(schema_exports.products).where(eq31(schema_exports.products.status, "active")).orderBy(asc5(schema_exports.products.id));
     return rows.map(mapRow);
   }),
   // ── Public: get single product by numeric ID or SKU ───────────────────────
-  getById: publicProcedure.input(z22.object({ id: z22.string() })).query(async ({ input }) => {
+  getById: publicProcedure.input(z24.object({ id: z24.string() })).query(async ({ input }) => {
     const numericId = parseInt(input.id, 10);
-    const rows = isNaN(numericId) ? await db.select().from(schema_exports.products).where(eq23(schema_exports.products.sku, input.id)) : await db.select().from(schema_exports.products).where(eq23(schema_exports.products.id, numericId));
+    const rows = isNaN(numericId) ? await db.select().from(schema_exports.products).where(eq31(schema_exports.products.sku, input.id)) : await db.select().from(schema_exports.products).where(eq31(schema_exports.products.id, numericId));
     if (!rows.length) return null;
     return mapRow(rows[0]);
   }),
   // ── Admin: list all products (active + archived) ──────────────────────────
   adminList: adminProcedure.query(async () => {
-    const rows = await db.select().from(schema_exports.products).orderBy(desc18(schema_exports.products.updatedAt));
+    const rows = await db.select().from(schema_exports.products).orderBy(desc21(schema_exports.products.updatedAt));
     return rows.map(mapRow);
   }),
   // ── Admin: create product ─────────────────────────────────────────────────
@@ -7928,7 +13415,7 @@ var productsRouter = router({
       updatedAt: now
     });
     const id = result.insertId;
-    const [row] = await db.select().from(schema_exports.products).where(eq23(schema_exports.products.id, id));
+    const [row] = await db.select().from(schema_exports.products).where(eq31(schema_exports.products.id, id));
     return mapRow(row);
   }),
   // ── Admin: update product ─────────────────────────────────────────────────
@@ -7948,15 +13435,15 @@ var productsRouter = router({
     if (rest.basePrice !== void 0) {
       updateData.basePrice = rest.basePrice;
       if (rest.tiers === void 0) {
-        const [existing] = await db.select().from(schema_exports.products).where(eq23(schema_exports.products.id, id));
+        const [existing] = await db.select().from(schema_exports.products).where(eq31(schema_exports.products.id, id));
         if (existing) {
           const oldTiers = parseJson(existing.tiers, []);
           const oldBase = existing.basePrice || rest.basePrice;
           const ratio = rest.basePrice / oldBase;
           if (oldTiers.length > 0) {
-            updateData.tiers = oldTiers.map((t3) => ({
-              ...t3,
-              price: Math.round(t3.price * ratio)
+            updateData.tiers = oldTiers.map((t2) => ({
+              ...t2,
+              price: Math.round(t2.price * ratio)
             }));
           } else {
             updateData.tiers = [
@@ -8000,26 +13487,26 @@ var productsRouter = router({
     if (rest.weight !== void 0) updateData.weight = rest.weight;
     if (rest.warranty !== void 0) updateData.warranty = rest.warranty;
     if (rest.options !== void 0) updateData.options = rest.options;
-    await db.update(schema_exports.products).set(updateData).where(eq23(schema_exports.products.id, id));
-    const [row] = await db.select().from(schema_exports.products).where(eq23(schema_exports.products.id, id));
+    await db.update(schema_exports.products).set(updateData).where(eq31(schema_exports.products.id, id));
+    const [row] = await db.select().from(schema_exports.products).where(eq31(schema_exports.products.id, id));
     return mapRow(row);
   }),
   // ── Admin: update status (archive / activate) ─────────────────────────────
   updateStatus: adminProcedure.input(
-    z22.object({ id: z22.number().int(), status: z22.enum(["active", "archived"]) })
+    z24.object({ id: z24.number().int(), status: z24.enum(["active", "archived"]) })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.products).set({ status: input.status, updatedAt: Date.now() }).where(eq23(schema_exports.products.id, input.id));
+    await db.update(schema_exports.products).set({ status: input.status, updatedAt: Date.now() }).where(eq31(schema_exports.products.id, input.id));
     return { success: true };
   }),
   // ── Admin: duplicate product ───────────────────────────────────────────────
   duplicate: adminProcedure.input(
-    z22.object({
-      id: z22.number().int(),
-      name: z22.string().min(1),
-      sku: z22.string().min(1)
+    z24.object({
+      id: z24.number().int(),
+      name: z24.string().min(1),
+      sku: z24.string().min(1)
     })
   ).mutation(async ({ input }) => {
-    const [src] = await db.select().from(schema_exports.products).where(eq23(schema_exports.products.id, input.id));
+    const [src] = await db.select().from(schema_exports.products).where(eq31(schema_exports.products.id, input.id));
     if (!src) throw new Error("Product not found");
     const now = Date.now();
     const [result] = await db.insert(schema_exports.products).values({
@@ -8035,7 +13522,7 @@ var productsRouter = router({
       updatedAt: now
     });
     const newId = result.insertId;
-    const [row] = await db.select().from(schema_exports.products).where(eq23(schema_exports.products.id, newId));
+    const [row] = await db.select().from(schema_exports.products).where(eq31(schema_exports.products.id, newId));
     return mapRow(row);
   }),
   // ── Admin: seed 12 products from static data ──────────────────────────────
@@ -8088,8 +13575,8 @@ var productsRouter = router({
 });
 
 // server/production.router.ts
-import { z as z23 } from "zod/v4";
-import { eq as eq24, desc as desc19 } from "drizzle-orm";
+import { z as z25 } from "zod/v4";
+import { eq as eq32, desc as desc22 } from "drizzle-orm";
 var DEFAULT_LINES = [
   {
     lineId: "door_line",
@@ -8141,23 +13628,23 @@ var productionRouter = router({
   }),
   // ── تحديث طاقة خط معين ──────────────────────────────────────
   upsertLine: adminProcedure.input(
-    z23.object({
-      lineId: z23.string().min(1),
-      nameAr: z23.string().min(1),
-      nameEn: z23.string().default(""),
-      dailyCapacity: z23.number().int().min(1).max(999),
-      workDaysPerWeek: z23.number().int().min(1).max(7).default(6),
-      shiftHours: z23.number().int().min(1).max(24).default(8),
-      isActive: z23.boolean().default(true),
-      notes: z23.string().optional()
+    z25.object({
+      lineId: z25.string().min(1),
+      nameAr: z25.string().min(1),
+      nameEn: z25.string().default(""),
+      dailyCapacity: z25.number().int().min(1).max(999),
+      workDaysPerWeek: z25.number().int().min(1).max(7).default(6),
+      shiftHours: z25.number().int().min(1).max(24).default(8),
+      isActive: z25.boolean().default(true),
+      notes: z25.string().optional()
     })
   ).mutation(async ({ input }) => {
     const now = Date.now();
     const existing = await db.query.productionLines.findFirst({
-      where: eq24(schema_exports.productionLines.lineId, input.lineId)
+      where: eq32(schema_exports.productionLines.lineId, input.lineId)
     });
     if (existing) {
-      await db.update(schema_exports.productionLines).set({ ...input, notes: input.notes ?? null, updatedAt: now }).where(eq24(schema_exports.productionLines.lineId, input.lineId));
+      await db.update(schema_exports.productionLines).set({ ...input, notes: input.notes ?? null, updatedAt: now }).where(eq32(schema_exports.productionLines.lineId, input.lineId));
     } else {
       await db.insert(schema_exports.productionLines).values({
         ...input,
@@ -8170,10 +13657,10 @@ var productionRouter = router({
   // ── حساب موعد التسليم المتوقع ────────────────────────────────
   // الأداة الرئيسية: بناءً على عدد الأبواب والأولوية والطاقة المتاحة
   estimateDelivery: adminProcedure.input(
-    z23.object({
-      totalDoors: z23.number().int().min(1),
-      priority: z23.enum(["normal", "urgent", "vip"]).default("normal"),
-      startDate: z23.string().optional()
+    z25.object({
+      totalDoors: z25.number().int().min(1),
+      priority: z25.enum(["normal", "urgent", "vip"]).default("normal"),
+      startDate: z25.string().optional()
       // YYYY-MM-DD، الافتراضي اليوم
     })
   ).query(async ({ input }) => {
@@ -8191,9 +13678,9 @@ var productionRouter = router({
     const lineLoad = {};
     for (const wo of inProgressOrders) {
       const tasks = Array.isArray(wo.deptTasks) ? wo.deptTasks : [];
-      for (const t3 of tasks) {
-        if (t3.deptId) {
-          lineLoad[t3.deptId] = (lineLoad[t3.deptId] ?? 0) + (t3.quantity - t3.completedQty);
+      for (const t2 of tasks) {
+        if (t2.deptId) {
+          lineLoad[t2.deptId] = (lineLoad[t2.deptId] ?? 0) + (t2.quantity - t2.completedQty);
         }
       }
     }
@@ -8240,7 +13727,7 @@ var productionRouter = router({
   // ── بيانات مخطط غانت ──────────────────────────────────────
   ganttData: adminProcedure.query(async () => {
     const orders = await db.query.workOrders.findMany({
-      orderBy: [desc19(schema_exports.workOrders.issuedAt)]
+      orderBy: [desc22(schema_exports.workOrders.issuedAt)]
     });
     const relevant = orders.filter((o) => o.status !== "cancelled" && o.status !== "completed").slice(0, 30);
     const today = /* @__PURE__ */ new Date();
@@ -8285,9 +13772,9 @@ var productionRouter = router({
     const lineLoad = {};
     for (const o of active) {
       const tasks = Array.isArray(o.deptTasks) ? o.deptTasks : [];
-      for (const t3 of tasks) {
-        if (t3.deptId && t3.status !== "completed") {
-          lineLoad[t3.deptId] = (lineLoad[t3.deptId] ?? 0) + (t3.quantity - (t3.completedQty ?? 0));
+      for (const t2 of tasks) {
+        if (t2.deptId && t2.status !== "completed") {
+          lineLoad[t2.deptId] = (lineLoad[t2.deptId] ?? 0) + (t2.quantity - (t2.completedQty ?? 0));
         }
       }
     }
@@ -8305,8 +13792,8 @@ var productionRouter = router({
 });
 
 // server/analytics.router.ts
-import { z as z24 } from "zod/v4";
-import { and as and12, gte as gte3, lte as lte3 } from "drizzle-orm";
+import { z as z26 } from "zod/v4";
+import { and as and22, gte as gte3, lte as lte3 } from "drizzle-orm";
 var halalaToRiyals = (h) => Math.round(h / 100);
 function tsToYM(ts) {
   const d = new Date(ts);
@@ -8419,7 +13906,7 @@ var analyticsRouter = router({
     };
   }),
   // ── 2. اتجاه الإيرادات — آخر 12 شهراً ──────────────────────────────────────
-  revenueTrend: adminProcedure.input(z24.object({ months: z24.number().int().min(3).max(24).default(12) })).query(async ({ input }) => {
+  revenueTrend: adminProcedure.input(z26.object({ months: z26.number().int().min(3).max(24).default(12) })).query(async ({ input }) => {
     const [invoices, distOrders, doorOrders2] = await Promise.all([
       db.query.taxInvoices.findMany({
         columns: { subtotalHalala: true, status: true, issueDate: true }
@@ -8465,9 +13952,9 @@ var analyticsRouter = router({
   }),
   // ── 3. تقارير المبيعات حسب الفترة ──────────────────────────────────────────
   salesByPeriod: adminProcedure.input(
-    z24.object({
-      period: z24.enum(["monthly", "quarterly", "yearly"]).default("monthly"),
-      year: z24.number().int().min(2020).max(2030).default((/* @__PURE__ */ new Date()).getFullYear())
+    z26.object({
+      period: z26.enum(["monthly", "quarterly", "yearly"]).default("monthly"),
+      year: z26.number().int().min(2020).max(2030).default((/* @__PURE__ */ new Date()).getFullYear())
     })
   ).query(async ({ input }) => {
     const [invoices, distOrders] = await Promise.all([
@@ -8639,7 +14126,7 @@ var analyticsRouter = router({
     };
   }),
   // ── 5. نسبة الالتزام بالمواعيد (On-Time Delivery) ───────────────────────────
-  onTimeDelivery: adminProcedure.input(z24.object({ months: z24.number().int().min(1).max(24).default(12) })).query(async ({ input }) => {
+  onTimeDelivery: adminProcedure.input(z26.object({ months: z26.number().int().min(1).max(24).default(12) })).query(async ({ input }) => {
     const cutoff = Date.now() - input.months * 30 * 24 * 36e5;
     const workOrders2 = await db.query.workOrders.findMany({
       columns: {
@@ -8726,16 +14213,16 @@ var analyticsRouter = router({
   }),
   // ── 6. مقارنة الإيرادات والمصروفات (P&L Overview) ───────────────────────────
   profitLoss: adminProcedure.input(
-    z24.object({
-      startDate: z24.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      endDate: z24.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+    z26.object({
+      startDate: z26.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      endDate: z26.string().regex(/^\d{4}-\d{2}-\d{2}$/)
     })
   ).query(async ({ input }) => {
     const [invoices, purchases] = await Promise.all([
       db.query.taxInvoices.findMany({
-        where: (t3) => and12(
-          gte3(t3.issueDate, input.startDate),
-          lte3(t3.issueDate, input.endDate)
+        where: (t2) => and22(
+          gte3(t2.issueDate, input.startDate),
+          lte3(t2.issueDate, input.endDate)
         ),
         columns: {
           subtotalHalala: true,
@@ -8979,32 +14466,32 @@ var analyticsRouter = router({
 });
 
 // server/customer-portal.router.ts
-import { TRPCError as TRPCError12 } from "@trpc/server";
-import { z as z25 } from "zod/v4";
-import { eq as eq25, desc as desc21, and as and13, gt as gt5 } from "drizzle-orm";
+import { TRPCError as TRPCError18 } from "@trpc/server";
+import { z as z27 } from "zod/v4";
+import { eq as eq33, and as and23, gt as gt5 } from "drizzle-orm";
 var userProcedure2 = t.procedure.use(async ({ ctx, next }) => {
   const token = ctx.userToken;
   if (!token)
-    throw new TRPCError12({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
+    throw new TRPCError18({ code: "UNAUTHORIZED", message: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644" });
   const now = Date.now();
   const session = await db.query.userSessions.findFirst({
-    where: and13(
-      eq25(schema_exports.userSessions.token, token),
+    where: and23(
+      eq33(schema_exports.userSessions.token, token),
       gt5(schema_exports.userSessions.expiresAt, now)
     )
   });
   if (!session)
-    throw new TRPCError12({
+    throw new TRPCError18({
       code: "UNAUTHORIZED",
       message: "\u0627\u0646\u062A\u0647\u062A \u0627\u0644\u062C\u0644\u0633\u0629\u060C \u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B"
     });
   const user = await db.query.users.findFirst({
-    where: eq25(schema_exports.users.id, session.userId)
+    where: eq33(schema_exports.users.id, session.userId)
   });
-  if (!user) throw new TRPCError12({ code: "UNAUTHORIZED" });
+  if (!user) throw new TRPCError18({ code: "UNAUTHORIZED" });
   return next({ ctx: { ...ctx, user } });
 });
-var complaintTypeEnum2 = z25.enum([
+var complaintTypeEnum2 = z27.enum([
   "size",
   "color",
   "damage",
@@ -9013,77 +14500,30 @@ var complaintTypeEnum2 = z25.enum([
   "quality",
   "other"
 ]);
+var CUSTOMER_RECORD_FORBIDDEN = "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D";
+function customerRecordsClosed() {
+  throw new TRPCError18({ code: "FORBIDDEN", message: CUSTOMER_RECORD_FORBIDDEN });
+}
 var customerPortalRouter = router({
-  // ── طلباتي — قائمة الطلبات المرتبطة بالبريد الإلكتروني ─────────────────
-  myOrders: userProcedure2.query(async ({ ctx }) => {
-    const user = ctx.user;
-    if (!user.email) return [];
-    const orders = await db.query.doorOrders.findMany({
-      where: eq25(schema_exports.doorOrders.customerEmail, user.email),
-      orderBy: [desc21(schema_exports.doorOrders.createdAt)]
-    });
-    return orders;
+  // No verified account-to-order link exists. Do not match customer_email.
+  myOrders: userProcedure2.query(async () => {
+    return [];
   }),
-  // ── الفاتورة الضريبية لطلب معين ─────────────────────────────────────────
-  orderInvoice: userProcedure2.input(z25.object({ orderId: z25.number().int().positive() })).query(async ({ ctx, input }) => {
-    const user = ctx.user;
-    const order = await db.query.doorOrders.findFirst({
-      where: and13(
-        eq25(schema_exports.doorOrders.id, input.orderId),
-        eq25(schema_exports.doorOrders.customerEmail, user.email)
-      )
-    });
-    if (!order)
-      throw new TRPCError12({ code: "NOT_FOUND", message: "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
-    const invoice = await db.query.taxInvoices.findFirst({
-      where: and13(
-        eq25(schema_exports.taxInvoices.sourceType, "door_order"),
-        eq25(schema_exports.taxInvoices.sourceId, input.orderId)
-      )
-    });
-    if (!invoice) return null;
-    return {
-      id: invoice.id,
-      invoiceNumber: invoice.invoiceNumber,
-      issueDate: invoice.issueDate,
-      issueTime: invoice.issueTime,
-      buyerName: invoice.buyerName,
-      buyerPhone: invoice.buyerPhone,
-      sellerName: invoice.sellerName,
-      sellerVatNumber: invoice.sellerVatNumber,
-      lineItems: invoice.lineItems,
-      subtotalHalala: invoice.subtotalHalala,
-      vatAmountHalala: invoice.vatAmountHalala,
-      totalHalala: invoice.totalHalala,
-      vatRate: invoice.vatRate,
-      qrCodeData: invoice.qrCodeData,
-      invoiceHash: invoice.invoiceHash,
-      status: invoice.status,
-      zatcaStatus: invoice.zatcaStatus
-    };
+  // Same refusal for every id. The body does not say whether an order exists.
+  orderInvoice: userProcedure2.input(z27.object({ orderId: z27.number().int().positive() })).query(async () => {
+    customerRecordsClosed();
   }),
-  // ── شكاواي — قائمة الشكاوى المسجلة بنفس البريد الإلكتروني ──────────────
-  myComplaints: userProcedure2.query(async ({ ctx }) => {
-    const user = ctx.user;
-    const complaints2 = await db.query.complaints.findMany({
-      where: eq25(schema_exports.complaints.distributorName, user.email),
-      orderBy: [desc21(schema_exports.complaints.createdAt)]
-    });
-    const messages = await db.query.complaintMessages.findMany({
-      orderBy: [desc21(schema_exports.complaintMessages.createdAt)]
-    });
-    return complaints2.map((c) => ({
-      ...c,
-      messages: messages.filter((m) => m.complaintId === c.id)
-    }));
+  // Complaints are stored against an email string, not a user id.
+  myComplaints: userProcedure2.query(async () => {
+    return [];
   }),
   // ── تقديم شكوى جديدة ────────────────────────────────────────────────────
   submitComplaint: userProcedure2.input(
-    z25.object({
-      orderNumber: z25.string().min(1, "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u0645\u0637\u0644\u0648\u0628"),
-      product: z25.string().min(1, "\u0627\u0633\u0645 \u0627\u0644\u0645\u0646\u062A\u062C \u0645\u0637\u0644\u0648\u0628"),
+    z27.object({
+      orderNumber: z27.string().min(1, "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u0645\u0637\u0644\u0648\u0628"),
+      product: z27.string().min(1, "\u0627\u0633\u0645 \u0627\u0644\u0645\u0646\u062A\u062C \u0645\u0637\u0644\u0648\u0628"),
       type: complaintTypeEnum2,
-      description: z25.string().min(10, "\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u062A\u0641\u0635\u064A\u0644\u064A (10 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644)")
+      description: z27.string().min(10, "\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u062A\u0641\u0635\u064A\u0644\u064A (10 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644)")
     })
   ).mutation(async ({ ctx, input }) => {
     const user = ctx.user;
@@ -9116,30 +14556,17 @@ var customerPortalRouter = router({
     });
     return { id, ticketNumber, success: true };
   }),
-  // ── تتبع طلب بدون تسجيل دخول (بالجوال أو البريد) ──────────────────────
+  // Disabled until Phase 16. Phone or email is not authentication, and
+  // door_orders has no reliable customer user id yet.
   trackOrder: publicProcedure.input(
-    z25.object({
-      identifier: z25.string().min(3, "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0631\u0642\u0645 \u0627\u0644\u062C\u0648\u0627\u0644 \u0623\u0648 \u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A")
+    z27.object({
+      identifier: z27.string().min(3, "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0631\u0642\u0645 \u0627\u0644\u062C\u0648\u0627\u0644 \u0623\u0648 \u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A")
     })
-  ).query(async ({ input }) => {
-    const { identifier } = input;
-    const isEmail = identifier.includes("@");
-    const orders = await db.query.doorOrders.findMany({
-      where: isEmail ? eq25(schema_exports.doorOrders.customerEmail, identifier) : eq25(schema_exports.doorOrders.customerPhone, identifier),
-      orderBy: [desc21(schema_exports.doorOrders.createdAt)]
+  ).query(() => {
+    throw new TRPCError18({
+      code: "UNAUTHORIZED",
+      message: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D"
     });
-    return orders.map((o) => ({
-      id: o.id,
-      productName: o.productName,
-      status: o.status,
-      workflowStage: o.workflowStage,
-      priority: o.priority,
-      expectedDelivery: o.expectedDelivery,
-      totalPrice: o.totalPrice,
-      paymentStatus: o.paymentStatus,
-      createdAt: o.createdAt,
-      updatedAt: o.updatedAt
-    }));
   })
 });
 
@@ -9271,125 +14698,141 @@ async function sendOrderConfirmation(data) {
 }
 
 // server/bom.router.ts
-import { z as z26 } from "zod/v4";
-import { eq as eq26, and as and14, desc as desc22, sql as sql5 } from "drizzle-orm";
-import { TRPCError as TRPCError13 } from "@trpc/server";
-var createBOMSchema = z26.object({
-  productId: z26.number().int(),
-  description: z26.string().optional(),
-  laborCost: z26.number().min(0).default(0),
-  wastagePercentage: z26.number().min(0).max(100).default(5),
-  items: z26.array(
-    z26.object({
-      itemId: z26.number().int(),
-      // references inventoryItems.id
-      quantity: z26.number().min(1e-3),
-      notes: z26.string().optional()
-    })
-  ).min(1, "\u064A\u062C\u0628 \u0625\u0636\u0627\u0641\u0629 \u0645\u0627\u062F\u0629 \u0648\u0627\u062D\u062F\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644"),
-  notes: z26.string().optional()
+import { z as z28 } from "zod/v4";
+import { eq as eq34, and as and24, desc as desc24, sql as sql8 } from "drizzle-orm";
+import { TRPCError as TRPCError19 } from "@trpc/server";
+var bomLineSchema = z28.object({
+  itemId: z28.number().int(),
+  quantity: z28.number().min(1e-3),
+  notes: z28.string().optional(),
+  expectedUnit: z28.string().min(1).max(50)
 });
-var updateBOMSchema = z26.object({
-  bomId: z26.number().int(),
-  description: z26.string().optional(),
-  laborCost: z26.number().min(0).optional(),
-  wastagePercentage: z26.number().min(0).max(100).optional(),
-  items: z26.array(
-    z26.object({
-      itemId: z26.number().int(),
-      quantity: z26.number().min(1e-3),
-      notes: z26.string().optional()
-    })
-  ).optional(),
-  notes: z26.string().optional()
+var createBOMSchema = z28.object({
+  productId: z28.number().int(),
+  description: z28.string().optional(),
+  laborCost: z28.number().min(0).default(0),
+  wastagePercentage: z28.number().min(0).max(100).default(5),
+  items: z28.array(bomLineSchema).min(1, "\u064A\u062C\u0628 \u0625\u0636\u0627\u0641\u0629 \u0645\u0627\u062F\u0629 \u0648\u0627\u062D\u062F\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644"),
+  notes: z28.string().optional()
 });
+var updateBOMSchema = z28.object({
+  bomId: z28.number().int(),
+  description: z28.string().optional(),
+  laborCost: z28.number().min(0).optional(),
+  wastagePercentage: z28.number().min(0).max(100).optional(),
+  items: z28.array(bomLineSchema).optional(),
+  notes: z28.string().optional()
+});
+var STALE_CAPTURED_UNIT = "\u0648\u062D\u062F\u0629 \u0627\u0644\u0645\u0627\u062F\u0629 \u062A\u063A\u064A\u0631\u062A \u0628\u0639\u062F \u0625\u062F\u062E\u0627\u0644 \u0627\u0644\u0643\u0645\u064A\u0629. \u0631\u0627\u062C\u0639 \u0627\u0644\u0643\u0645\u064A\u0629 \u0648\u0623\u0639\u062F \u0625\u062F\u062E\u0627\u0644\u0647\u0627";
+async function lockInventoryForCostSheet(tx, itemIds) {
+  const unique2 = [...new Set(itemIds)].sort((left, right) => left - right);
+  const locked = /* @__PURE__ */ new Map();
+  for (const itemId of unique2) {
+    const [row] = await tx.select({
+      id: schema_exports.inventoryItems.id,
+      unit: schema_exports.inventoryItems.unit,
+      unitCost: schema_exports.inventoryItems.unitCost
+    }).from(schema_exports.inventoryItems).where(eq34(schema_exports.inventoryItems.id, itemId)).for("update").limit(1);
+    if (!row) {
+      throw new TRPCError19({
+        code: "NOT_FOUND",
+        message: `\u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062E\u0627\u0645 \u0630\u0627\u062A \u0627\u0644\u0645\u0639\u0631\u0641 ${itemId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0646`
+      });
+    }
+    locked.set(row.id, row);
+  }
+  return locked;
+}
+function assertCapturedUnits(lines, locked) {
+  for (const line of lines) {
+    if (locked.get(line.itemId)?.unit !== line.expectedUnit) {
+      throw new TRPCError19({ code: "CONFLICT", message: STALE_CAPTURED_UNIT });
+    }
+  }
+}
 var bomRouter = router({
   // ── إنشاء قائمة مواد جديدة ────────────────────────────────
   create: adminProcedure.input(createBOMSchema).mutation(async ({ input }) => {
-    const product = await db.query.products.findFirst({
-      where: eq26(schema_exports.products.id, input.productId)
-    });
-    if (!product) {
-      throw new TRPCError13({
-        code: "NOT_FOUND",
-        message: "\u0627\u0644\u0645\u0646\u062A\u062C \u0627\u0644\u0645\u062D\u062F\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0627\u0644\u0646\u0638\u0627\u0645"
-      });
-    }
-    let totalItemsCost = 0;
-    const resolvedItems = [];
-    for (let i = 0; i < input.items.length; i++) {
-      const item = input.items[i];
-      const invItem = await db.query.inventoryItems.findFirst({
-        where: eq26(schema_exports.inventoryItems.id, item.itemId)
-      });
-      if (!invItem) {
-        throw new TRPCError13({
+    return db.transaction(async (tx) => {
+      const [product] = await tx.select({ id: schema_exports.products.id }).from(schema_exports.products).where(eq34(schema_exports.products.id, input.productId)).limit(1);
+      if (!product) {
+        throw new TRPCError19({
           code: "NOT_FOUND",
-          message: `\u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062E\u0627\u0645 \u0630\u0627\u062A \u0627\u0644\u0645\u0639\u0631\u0641 ${item.itemId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0646`
+          message: "\u0627\u0644\u0645\u0646\u062A\u062C \u0627\u0644\u0645\u062D\u062F\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0627\u0644\u0646\u0638\u0627\u0645"
         });
       }
-      const itemCost = invItem.unitCost * item.quantity;
-      totalItemsCost += itemCost;
-      resolvedItems.push({
-        itemId: item.itemId,
-        quantity: item.quantity,
-        unitCost: invItem.unitCost,
-        totalCost: itemCost,
-        notes: item.notes || null,
-        lineNumber: i + 1
+      const locked = await lockInventoryForCostSheet(
+        tx,
+        input.items.map((item) => item.itemId)
+      );
+      assertCapturedUnits(input.items, locked);
+      let totalItemsCost = 0;
+      const resolvedItems = input.items.map((item, index2) => {
+        const invItem = locked.get(item.itemId);
+        const itemCost = invItem.unitCost * item.quantity;
+        totalItemsCost += itemCost;
+        return {
+          itemId: item.itemId,
+          quantity: item.quantity,
+          unit: invItem.unit,
+          unitCost: invItem.unitCost,
+          totalCost: itemCost,
+          notes: item.notes || null,
+          lineNumber: index2 + 1
+        };
       });
-    }
-    const wastageAmount = totalItemsCost * (input.wastagePercentage / 100);
-    const totalCost = totalItemsCost + wastageAmount + input.laborCost;
-    const now = Date.now();
-    const [bomResult] = await db.insert(schema_exports.bom).values({
-      productId: input.productId,
-      version: 1,
-      description: input.description || null,
-      totalCost,
-      laborCost: input.laborCost,
-      wastagePercentage: input.wastagePercentage,
-      status: "draft",
-      createdBy: 1,
-      // معرف افتراضي للأدمن
-      notes: input.notes || null,
-      createdAt: now,
-      updatedAt: now
-    });
-    const bomId = bomResult.insertId;
-    for (const item of resolvedItems) {
-      await db.insert(schema_exports.bomItems).values({
-        bomId,
-        itemId: item.itemId,
-        quantity: item.quantity,
-        unitCost: item.unitCost,
-        totalCost: item.totalCost,
-        notes: item.notes,
-        lineNumber: item.lineNumber,
+      const wastageAmount = totalItemsCost * (input.wastagePercentage / 100);
+      const totalCost = totalItemsCost + wastageAmount + input.laborCost;
+      const now = Date.now();
+      const [bomResult] = await tx.insert(schema_exports.bom).values({
+        productId: input.productId,
+        version: 1,
+        description: input.description || null,
+        totalCost,
+        laborCost: input.laborCost,
+        wastagePercentage: input.wastagePercentage,
+        status: "draft",
+        createdBy: 1,
+        notes: input.notes || null,
         createdAt: now,
         updatedAt: now
       });
-    }
-    await db.insert(schema_exports.bomHistory).values({
-      bomId,
-      changeType: "created",
-      changedBy: 1,
-      newData: {
-        productId: input.productId,
-        laborCost: input.laborCost,
-        wastagePercentage: input.wastagePercentage,
-        totalCost,
-        itemsCount: resolvedItems.length
-      },
-      changedAt: now
+      const bomId = bomResult.insertId;
+      for (const item of resolvedItems) {
+        await tx.insert(schema_exports.bomItems).values({
+          bomId,
+          itemId: item.itemId,
+          quantity: item.quantity,
+          unitCost: item.unitCost,
+          totalCost: item.totalCost,
+          notes: item.notes,
+          lineNumber: item.lineNumber,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+      await tx.insert(schema_exports.bomHistory).values({
+        bomId,
+        changeType: "created",
+        changedBy: 1,
+        newData: {
+          productId: input.productId,
+          laborCost: input.laborCost,
+          wastagePercentage: input.wastagePercentage,
+          totalCost,
+          itemsCount: resolvedItems.length,
+          units: resolvedItems.map((item) => item.unit)
+        },
+        changedAt: now
+      });
+      return { bomId, totalCost };
     });
-    return { bomId, totalCost };
   }),
   // ── جلب كل قوائم المواد ────────────────────────────────────
   list: adminProcedure.input(
-    z26.object({
-      status: z26.enum(["draft", "active", "archived"]).optional(),
-      search: z26.string().optional()
+    z28.object({
+      status: z28.enum(["draft", "active", "archived"]).optional(),
+      search: z28.string().optional()
     }).optional()
   ).query(async ({ input }) => {
     let query = db.select({
@@ -9403,23 +14846,23 @@ var bomRouter = router({
       wastagePercentage: schema_exports.bom.wastagePercentage,
       status: schema_exports.bom.status,
       createdAt: schema_exports.bom.createdAt
-    }).from(schema_exports.bom).innerJoin(schema_exports.products, eq26(schema_exports.bom.productId, schema_exports.products.id));
+    }).from(schema_exports.bom).innerJoin(schema_exports.products, eq34(schema_exports.bom.productId, schema_exports.products.id));
     const conditions = [];
     if (input?.status) {
-      conditions.push(eq26(schema_exports.bom.status, input.status));
+      conditions.push(eq34(schema_exports.bom.status, input.status));
     }
     if (input?.search) {
       conditions.push(
-        sql5`${schema_exports.products.name} LIKE ${`%${input.search}%`} OR ${schema_exports.products.sku} LIKE ${`%${input.search}%`}`
+        sql8`${schema_exports.products.name} LIKE ${`%${input.search}%`} OR ${schema_exports.products.sku} LIKE ${`%${input.search}%`}`
       );
     }
     if (conditions.length > 0) {
-      query = query.where(and14(...conditions));
+      query = query.where(and24(...conditions));
     }
-    return query.orderBy(desc22(schema_exports.bom.createdAt));
+    return query.orderBy(desc24(schema_exports.bom.createdAt));
   }),
   // ── الحصول على BOM مفصل مع بنوده ──────────────────────────
-  get: adminProcedure.input(z26.object({ bomId: z26.number().int() })).query(async ({ input }) => {
+  get: adminProcedure.input(z28.object({ bomId: z28.number().int() })).query(async ({ input }) => {
     const bomData = await db.select({
       id: schema_exports.bom.id,
       productId: schema_exports.bom.productId,
@@ -9437,9 +14880,9 @@ var bomRouter = router({
       notes: schema_exports.bom.notes,
       createdAt: schema_exports.bom.createdAt,
       updatedAt: schema_exports.bom.updatedAt
-    }).from(schema_exports.bom).innerJoin(schema_exports.products, eq26(schema_exports.bom.productId, schema_exports.products.id)).where(eq26(schema_exports.bom.id, input.bomId)).limit(1);
+    }).from(schema_exports.bom).innerJoin(schema_exports.products, eq34(schema_exports.bom.productId, schema_exports.products.id)).where(eq34(schema_exports.bom.id, input.bomId)).limit(1);
     if (!bomData.length) {
-      throw new TRPCError13({
+      throw new TRPCError19({
         code: "NOT_FOUND",
         message: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629"
       });
@@ -9458,7 +14901,7 @@ var bomRouter = router({
       itemUnit: schema_exports.inventoryItems.unit,
       itemCategory: schema_exports.inventoryItems.category,
       currentStock: schema_exports.inventoryItems.currentQty
-    }).from(schema_exports.bomItems).innerJoin(schema_exports.inventoryItems, eq26(schema_exports.bomItems.itemId, schema_exports.inventoryItems.id)).where(eq26(schema_exports.bomItems.bomId, input.bomId)).orderBy(schema_exports.bomItems.lineNumber);
+    }).from(schema_exports.bomItems).innerJoin(schema_exports.inventoryItems, eq34(schema_exports.bomItems.itemId, schema_exports.inventoryItems.id)).where(eq34(schema_exports.bomItems.bomId, input.bomId)).orderBy(schema_exports.bomItems.lineNumber);
     return {
       ...bomData[0],
       items
@@ -9466,93 +14909,86 @@ var bomRouter = router({
   }),
   // ── تحديث قائمة مواد موجودة ──────────────────────────────
   update: adminProcedure.input(updateBOMSchema).mutation(async ({ input }) => {
-    const current = await db.query.bom.findFirst({
-      where: eq26(schema_exports.bom.id, input.bomId)
-    });
-    if (!current) {
-      throw new TRPCError13({
-        code: "NOT_FOUND",
-        message: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629"
-      });
-    }
-    const now = Date.now();
-    const updateData = {
-      updatedAt: now
-    };
-    if (input.description !== void 0) updateData.description = input.description;
-    if (input.notes !== void 0) updateData.notes = input.notes;
-    if (input.laborCost !== void 0) updateData.laborCost = input.laborCost;
-    if (input.wastagePercentage !== void 0) updateData.wastagePercentage = input.wastagePercentage;
-    const laborCost = input.laborCost !== void 0 ? input.laborCost : current.laborCost;
-    const wastagePercentage = input.wastagePercentage !== void 0 ? input.wastagePercentage : current.wastagePercentage;
-    if (input.items !== void 0) {
-      await db.delete(schema_exports.bomItems).where(eq26(schema_exports.bomItems.bomId, input.bomId));
-      let totalItemsCost = 0;
-      const resolvedItems = [];
-      for (let i = 0; i < input.items.length; i++) {
-        const item = input.items[i];
-        const invItem = await db.query.inventoryItems.findFirst({
-          where: eq26(schema_exports.inventoryItems.id, item.itemId)
+    await db.transaction(async (tx) => {
+      const [current] = await tx.select().from(schema_exports.bom).where(eq34(schema_exports.bom.id, input.bomId)).for("update").limit(1);
+      if (!current) {
+        throw new TRPCError19({
+          code: "NOT_FOUND",
+          message: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629"
         });
-        if (!invItem) {
-          throw new TRPCError13({
-            code: "NOT_FOUND",
-            message: `\u0627\u0644\u0645\u0627\u062F\u0629 \u0630\u0627\u062A \u0627\u0644\u0645\u0639\u0631\u0641 ${item.itemId} \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0628\u0627\u0644\u0645\u062E\u0632\u0646`
+      }
+      const now = Date.now();
+      const updateData = { updatedAt: now };
+      if (input.description !== void 0) updateData.description = input.description;
+      if (input.notes !== void 0) updateData.notes = input.notes;
+      if (input.laborCost !== void 0) updateData.laborCost = input.laborCost;
+      if (input.wastagePercentage !== void 0) updateData.wastagePercentage = input.wastagePercentage;
+      const laborCost = input.laborCost !== void 0 ? input.laborCost : current.laborCost;
+      const wastagePercentage = input.wastagePercentage !== void 0 ? input.wastagePercentage : current.wastagePercentage;
+      if (input.items !== void 0) {
+        const existing = await tx.select({ itemId: schema_exports.bomItems.itemId }).from(schema_exports.bomItems).where(eq34(schema_exports.bomItems.bomId, current.id));
+        const locked = await lockInventoryForCostSheet(tx, [
+          ...existing.map((row) => row.itemId),
+          ...input.items.map((item) => item.itemId)
+        ]);
+        assertCapturedUnits(input.items, locked);
+        let totalItemsCost = 0;
+        const resolvedItems = input.items.map((item, index2) => {
+          const invItem = locked.get(item.itemId);
+          const itemCost = invItem.unitCost * item.quantity;
+          totalItemsCost += itemCost;
+          return {
+            itemId: item.itemId,
+            quantity: item.quantity,
+            unitCost: invItem.unitCost,
+            totalCost: itemCost,
+            notes: item.notes || null,
+            lineNumber: index2 + 1
+          };
+        });
+        const wastageAmount = totalItemsCost * (wastagePercentage / 100);
+        updateData.totalCost = totalItemsCost + wastageAmount + laborCost;
+        await tx.delete(schema_exports.bomItems).where(eq34(schema_exports.bomItems.bomId, current.id));
+        for (const item of resolvedItems) {
+          await tx.insert(schema_exports.bomItems).values({
+            bomId: current.id,
+            itemId: item.itemId,
+            quantity: item.quantity,
+            unitCost: item.unitCost,
+            totalCost: item.totalCost,
+            notes: item.notes,
+            lineNumber: item.lineNumber,
+            createdAt: now,
+            updatedAt: now
           });
         }
-        const itemCost = invItem.unitCost * item.quantity;
-        totalItemsCost += itemCost;
-        resolvedItems.push({
-          itemId: item.itemId,
-          quantity: item.quantity,
-          unitCost: invItem.unitCost,
-          totalCost: itemCost,
-          notes: item.notes || null,
-          lineNumber: i + 1
-        });
+      } else if (input.laborCost !== void 0 || input.wastagePercentage !== void 0) {
+        const currentItems = await tx.select({ totalCost: schema_exports.bomItems.totalCost }).from(schema_exports.bomItems).where(eq34(schema_exports.bomItems.bomId, current.id));
+        const totalItemsCost = currentItems.reduce((sum, item) => sum + item.totalCost, 0);
+        const wastageAmount = totalItemsCost * (wastagePercentage / 100);
+        updateData.totalCost = totalItemsCost + wastageAmount + laborCost;
       }
-      const wastageAmount = totalItemsCost * (wastagePercentage / 100);
-      const totalCost = totalItemsCost + wastageAmount + laborCost;
-      updateData.totalCost = totalCost;
-      for (const item of resolvedItems) {
-        await db.insert(schema_exports.bomItems).values({
-          bomId: input.bomId,
-          itemId: item.itemId,
-          quantity: item.quantity,
-          unitCost: item.unitCost,
-          totalCost: item.totalCost,
-          notes: item.notes,
-          lineNumber: item.lineNumber,
-          createdAt: now,
-          updatedAt: now
-        });
-      }
-    } else if (input.laborCost !== void 0 || input.wastagePercentage !== void 0) {
-      const currentItems = await db.select({ totalCost: schema_exports.bomItems.totalCost }).from(schema_exports.bomItems).where(eq26(schema_exports.bomItems.bomId, input.bomId));
-      const totalItemsCost = currentItems.reduce((sum, item) => sum + item.totalCost, 0);
-      const wastageAmount = totalItemsCost * (wastagePercentage / 100);
-      updateData.totalCost = totalItemsCost + wastageAmount + laborCost;
-    }
-    await db.update(schema_exports.bom).set(updateData).where(eq26(schema_exports.bom.id, input.bomId));
-    await db.insert(schema_exports.bomHistory).values({
-      bomId: input.bomId,
-      changeType: "updated",
-      changedBy: 1,
-      oldData: current,
-      newData: updateData,
-      changedAt: now
+      await tx.update(schema_exports.bom).set(updateData).where(eq34(schema_exports.bom.id, current.id));
+      await tx.insert(schema_exports.bomHistory).values({
+        bomId: current.id,
+        changeType: "updated",
+        changedBy: 1,
+        oldData: current,
+        newData: updateData,
+        changedAt: now
+      });
     });
     return { success: true };
   }),
   // ── اعتماد قائمة المواد ────────────────────────────────────
-  approve: adminProcedure.input(z26.object({ bomId: z26.number().int() })).mutation(async ({ input }) => {
+  approve: adminProcedure.input(z28.object({ bomId: z28.number().int() })).mutation(async ({ input }) => {
     const now = Date.now();
     await db.update(schema_exports.bom).set({
       status: "active",
       approvedBy: 1,
       approvedAt: now,
       updatedAt: now
-    }).where(eq26(schema_exports.bom.id, input.bomId));
+    }).where(eq34(schema_exports.bom.id, input.bomId));
     await db.insert(schema_exports.bomHistory).values({
       bomId: input.bomId,
       changeType: "approved",
@@ -9562,12 +14998,12 @@ var bomRouter = router({
     return { success: true };
   }),
   // ── أرشفة قائمة المواد ─────────────────────────────────────
-  archive: adminProcedure.input(z26.object({ bomId: z26.number().int() })).mutation(async ({ input }) => {
+  archive: adminProcedure.input(z28.object({ bomId: z28.number().int() })).mutation(async ({ input }) => {
     const now = Date.now();
     await db.update(schema_exports.bom).set({
       status: "archived",
       updatedAt: now
-    }).where(eq26(schema_exports.bom.id, input.bomId));
+    }).where(eq34(schema_exports.bom.id, input.bomId));
     await db.insert(schema_exports.bomHistory).values({
       bomId: input.bomId,
       changeType: "archived",
@@ -9577,10 +15013,2542 @@ var bomRouter = router({
     return { success: true };
   }),
   // ── الحصول على السجل التاريخي لقائمة المواد ─────────────────
-  getHistory: adminProcedure.input(z26.object({ bomId: z26.number().int() })).query(async ({ input }) => {
-    return db.select().from(schema_exports.bomHistory).where(eq26(schema_exports.bomHistory.bomId, input.bomId)).orderBy(desc22(schema_exports.bomHistory.changedAt));
+  getHistory: adminProcedure.input(z28.object({ bomId: z28.number().int() })).query(async ({ input }) => {
+    return db.select().from(schema_exports.bomHistory).where(eq34(schema_exports.bomHistory.bomId, input.bomId)).orderBy(desc24(schema_exports.bomHistory.changedAt));
   })
 });
+
+// server/bom-rules.router.ts
+import { TRPCError as TRPCError20 } from "@trpc/server";
+import { z as z29 } from "zod/v4";
+var lineageCode = z29.string().trim().min(1).max(64);
+var ruleName = z29.string().trim().min(1).max(255);
+var productId = z29.string().trim().min(1).max(100).nullable();
+var configKey = z29.string().regex(/^(?!__)[A-Za-z][A-Za-z0-9_]{0,63}$/);
+var quantity = z29.number().int().positive().max(MAX_BOM_QUANTITY);
+var wasteFields = {
+  enabled: z29.boolean().default(true),
+  wasteNumerator: z29.number().int().min(0).max(MAX_BOM_QUANTITY).default(0),
+  wasteDenominator: z29.number().int().positive().max(1e6).default(1)
+};
+var ruleInput = z29.discriminatedUnion("kind", [
+  z29.object({
+    kind: z29.literal("fixed_per_order"),
+    inventoryItemId: z29.number().int().positive(),
+    quantity,
+    ...wasteFields
+  }).strict(),
+  z29.object({
+    kind: z29.literal("fixed_per_door"),
+    inventoryItemId: z29.number().int().positive(),
+    quantity,
+    ...wasteFields
+  }).strict(),
+  z29.object({
+    kind: z29.literal("linear_dimension"),
+    inventoryItemId: z29.number().int().positive(),
+    quantity,
+    dimensionKey: configKey,
+    ...wasteFields
+  }).strict(),
+  z29.object({
+    kind: z29.literal("area_dimensions"),
+    inventoryItemId: z29.number().int().positive(),
+    quantity,
+    dimensionKey: configKey,
+    secondaryDimensionKey: configKey,
+    ...wasteFields
+  }).strict(),
+  z29.object({
+    kind: z29.literal("when_selection"),
+    inventoryItemId: z29.number().int().positive(),
+    quantity,
+    selectionKey: configKey,
+    selectionValue: z29.string().min(1).max(255),
+    appliesPer: z29.enum(["order", "door"]),
+    ...wasteFields
+  }).strict()
+]);
+function toDraft(rule) {
+  return {
+    inventoryItemId: rule.inventoryItemId,
+    enabled: rule.enabled,
+    kind: rule.kind,
+    quantity: rule.quantity,
+    dimensionKey: "dimensionKey" in rule ? rule.dimensionKey : null,
+    secondaryDimensionKey: "secondaryDimensionKey" in rule ? rule.secondaryDimensionKey : null,
+    selectionKey: "selectionKey" in rule ? rule.selectionKey : null,
+    selectionValue: "selectionValue" in rule ? rule.selectionValue : null,
+    appliesPer: "appliesPer" in rule ? rule.appliesPer : null,
+    wasteNumerator: rule.wasteNumerator,
+    wasteDenominator: rule.wasteDenominator
+  };
+}
+function rethrow(error) {
+  if (error instanceof BomDomainError) {
+    throw new TRPCError20({ code: error.code, message: error.message });
+  }
+  const conflict2 = conflictFromDatabaseError(error);
+  if (conflict2) {
+    throw new TRPCError20({ code: conflict2.code, message: conflict2.message });
+  }
+  throw error;
+}
+async function runBom(work) {
+  try {
+    return await runRepeatableTransaction(work, isDeadlockError);
+  } catch (error) {
+    rethrow(error);
+  }
+}
+var adminStaff = requireStaffRole("admin");
+var productionManager = requireStaffRole("production_manager");
+var bomRulesRouter = router({
+  createDraft: adminStaff.input(
+    z29.object({
+      lineageCode,
+      name: ruleName,
+      productId: productId.optional()
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await runBom(
+        (tx) => createDraftBomRuleSet(
+          tx,
+          {
+            lineageCode: input.lineageCode,
+            name: input.name,
+            productId: input.productId ?? null
+          },
+          ctx.staff.userId
+        )
+      );
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+  updateDraft: adminStaff.input(
+    z29.object({
+      ruleSetId: z29.number().int().positive(),
+      name: ruleName
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await runBom(
+        (tx) => updateDraftBomRuleSet(tx, input.ruleSetId, { name: input.name }, ctx.staff.userId)
+      );
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+  setRules: adminStaff.input(
+    z29.object({
+      ruleSetId: z29.number().int().positive(),
+      rules: z29.array(ruleInput).min(1).max(200)
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await runBom(
+        (tx) => setDraftBomRules(tx, input.ruleSetId, input.rules.map(toDraft), ctx.staff.userId)
+      );
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+  publish: adminStaff.input(z29.object({ ruleSetId: z29.number().int().positive() }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await runBom(
+        (tx) => publishBomRuleSet(tx, input.ruleSetId, ctx.staff.userId)
+      );
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+  createNextVersion: adminStaff.input(z29.object({ ruleSetId: z29.number().int().positive() }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await runBom(
+        (tx) => createNextBomRuleVersion(tx, input.ruleSetId, ctx.staff.userId)
+      );
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+  /**
+   * Production Manager starts snapshot creation.
+   * The client may send only the order id. Quantities, configuration,
+   * rule version, and the actor come from the server.
+   */
+  previewOrderReadiness: requireAnyStaffRole([
+    "sales_person",
+    "sales_coordinator",
+    "admin",
+    "production_manager"
+  ]).input(z29.object({ orderId: z29.number().int().positive() }).strict()).query(async ({ input }) => {
+    try {
+      return await db.transaction((tx) => previewOrderBomReadiness(tx, input.orderId));
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+  createOrderSnapshot: productionManager.input(z29.object({ orderId: z29.number().int().positive() }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await runBom(
+        (tx) => createOrderBomSnapshot(tx, input.orderId, ctx.staff.userId)
+      );
+    } catch (error) {
+      rethrow(error);
+    }
+  })
+});
+
+// server/advance-payment.router.ts
+import { TRPCError as TRPCError21 } from "@trpc/server";
+import { z as z30 } from "zod/v4";
+import { eq as eq35 } from "drizzle-orm";
+var orderId = z30.number().int().positive();
+var positiveMinor = z30.unknown().transform((value, ctx) => {
+  try {
+    return coercePositiveMinor(value);
+  } catch (error) {
+    ctx.addIssue({
+      code: "custom",
+      message: error instanceof Error ? error.message : "\u0627\u0644\u0645\u0628\u0644\u063A \u063A\u064A\u0631 \u0635\u0627\u0644\u062D"
+    });
+    return z30.NEVER;
+  }
+});
+function rethrow2(error) {
+  if (error instanceof AdvancePaymentError) {
+    throw new TRPCError21({ code: error.code, message: error.message });
+  }
+  throw error;
+}
+var advanceRouter = router({
+  currentPolicy: requireAnyStaffRole(["admin", "sales_coordinator", "stock_manager", "production_manager"]).query(async () => {
+    const [policy] = await db.select({
+      id: schema_exports.advancePolicies.id,
+      requiredAdvanceBps: schema_exports.advancePolicies.requiredAdvanceBps,
+      publishedAt: schema_exports.advancePolicies.publishedAt,
+      publishedByStaffUserId: schema_exports.advancePolicies.publishedByStaffUserId
+    }).from(schema_exports.advancePolicies).where(eq35(schema_exports.advancePolicies.isCurrent, 1)).limit(1);
+    return policy ?? null;
+  }),
+  publishPolicy: requireStaffRole("admin").input(z30.object({ requiredAdvanceBps: z30.number().int().min(0).max(1e4) }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await publishAdvancePolicy(ctx.staff.userId, input.requiredAdvanceBps);
+    } catch (error) {
+      rethrow2(error);
+    }
+  }),
+  setAcceptedTotal: requireStaffRole("sales_coordinator").input(z30.object({ orderId, acceptedTotalMinor: positiveMinor }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await setOrderAcceptedTotal(
+        ctx.staff.userId,
+        input.orderId,
+        input.acceptedTotalMinor
+      );
+    } catch (error) {
+      rethrow2(error);
+    }
+  }),
+  recordPayment: requireStaffRole("sales_coordinator").input(
+    z30.object({
+      orderId,
+      amountMinor: positiveMinor,
+      reference: z30.string().max(128).nullable().optional(),
+      idempotencyKey: z30.string().regex(CANONICAL_UUID_PATTERN, IDEMPOTENCY_KEY_INVALID)
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await recordConfirmedPayment(
+        ctx.staff.userId,
+        input.orderId,
+        input.amountMinor,
+        input.reference,
+        input.idempotencyKey
+      );
+    } catch (error) {
+      rethrow2(error);
+    }
+  }),
+  /**
+   * Read-only staff payment desk snapshot. The result is informational: the
+   * mutations above re-check every condition under the order row lock.
+   */
+  paymentDesk: requireStaffRole("sales_coordinator").input(z30.object({ canonicalNumber: z30.string().min(1).max(64) }).strict()).query(async ({ input }) => {
+    try {
+      return await db.transaction((tx) => readPaymentDesk(tx, input.canonicalNumber));
+    } catch (error) {
+      rethrow2(error);
+    }
+  }),
+  eligibility: requireAnyStaffRole(["admin", "sales_coordinator"]).input(z30.object({ orderId }).strict()).query(async ({ input }) => {
+    try {
+      return await readAdvanceEligibility(db, input.orderId);
+    } catch (error) {
+      rethrow2(error);
+    }
+  })
+});
+
+// server/reservation.router.ts
+import { TRPCError as TRPCError22 } from "@trpc/server";
+import { z as z31 } from "zod/v4";
+var orderId2 = z31.number().int().positive();
+function rethrow3(error) {
+  if (error instanceof ReservationError) {
+    throw new TRPCError22({ code: error.code, message: error.message });
+  }
+  throw error;
+}
+var reservationRouter = router({
+  reserve: requireStaffRole("stock_manager").input(z31.object({ orderId: orderId2 }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await reserveOrder(ctx.staff.userId, input.orderId);
+    } catch (error) {
+      rethrow3(error);
+    }
+  }),
+  status: requireAnyStaffRole(["admin", "stock_manager", "production_manager", "sales_coordinator"]).input(z31.object({ orderId: orderId2 }).strict()).query(async ({ input }) => {
+    try {
+      return await reservationStatus(input.orderId);
+    } catch (error) {
+      rethrow3(error);
+    }
+  }),
+  overridePriority: requireStaffRole("admin").input(z31.object({ orderId: orderId2, priorityAt: z31.number().int().positive() }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await overrideReservationPriority(ctx.staff.userId, input.orderId, input.priorityAt);
+    } catch (error) {
+      rethrow3(error);
+    }
+  })
+});
+
+// server/material-release.router.ts
+import { TRPCError as TRPCError23 } from "@trpc/server";
+import { z as z32 } from "zod/v4";
+
+// server/material-release.ts
+import { and as and25, asc as asc6, desc as desc25, eq as eq36, inArray as inArray5 } from "drizzle-orm";
+var MATERIAL_RELEASE_COMPLETED_EVENT = "order.material_release.completed";
+var IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/;
+var MaterialReleaseError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "MaterialReleaseError";
+    this.code = code;
+  }
+};
+function conflict(message) {
+  throw new MaterialReleaseError("CONFLICT", message);
+}
+function insertIdOf6(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) && insertId > 0 ? insertId : 0;
+}
+function assertIdempotencyKey(value) {
+  const key = value.trim();
+  if (!IDEMPOTENCY_KEY.test(key)) {
+    throw new MaterialReleaseError("BAD_REQUEST", "\u0645\u0641\u062A\u0627\u062D \u0645\u0646\u0639 \u0627\u0644\u062A\u0643\u0631\u0627\u0631 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  return key;
+}
+function requireActor4(actor) {
+  if (!Number.isInteger(actor.userId) || actor.userId <= 0 || actor.name.trim().length === 0) {
+    conflict("\u0647\u0648\u064A\u0629 \u0627\u0644\u0645\u0648\u0638\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+}
+function snapshotAuditMatches2(afterJson, snapshotId) {
+  const after = afterJson;
+  return after?.snapshotId === snapshotId;
+}
+function isoDate(now) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+async function paidMinor2(tx, orderId7) {
+  const rows = await tx.select({ amountMinor: orderPayments.amountMinor }).from(orderPayments).where(eq36(orderPayments.doorOrderId, orderId7));
+  let total = 0n;
+  for (const row of rows) {
+    if (typeof row.amountMinor !== "bigint" || row.amountMinor <= 0n) conflict("\u062F\u0641\u0639\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    total += row.amountMinor;
+  }
+  return total;
+}
+async function releaseByOrder(tx, orderId7) {
+  const [row] = await tx.select({
+    id: materialReleases.id,
+    doorOrderId: materialReleases.doorOrderId,
+    bomSnapshotId: materialReleases.bomSnapshotId,
+    advancePolicyId: materialReleases.advancePolicyId,
+    idempotencyKey: materialReleases.idempotencyKey
+  }).from(materialReleases).where(eq36(materialReleases.doorOrderId, orderId7)).limit(1);
+  return row ?? null;
+}
+async function releaseByKey(tx, key) {
+  const [row] = await tx.select({
+    id: materialReleases.id,
+    doorOrderId: materialReleases.doorOrderId,
+    bomSnapshotId: materialReleases.bomSnapshotId,
+    advancePolicyId: materialReleases.advancePolicyId,
+    idempotencyKey: materialReleases.idempotencyKey
+  }).from(materialReleases).where(eq36(materialReleases.idempotencyKey, key)).limit(1);
+  return row ?? null;
+}
+async function completedLines(tx, issueId) {
+  return tx.select({
+    reservationLineId: materialIssueLines.reservationLineId,
+    bomSnapshotLineId: materialIssueLines.bomSnapshotLineId,
+    inventoryItemId: materialIssueLines.inventoryItemId,
+    issuedQty: materialIssueLines.issuedQty,
+    unit: materialIssueLines.unit,
+    inventoryTransactionId: materialIssueLines.inventoryTransactionId
+  }).from(materialIssueLines).where(eq36(materialIssueLines.materialIssueId, issueId)).orderBy(asc6(materialIssueLines.id));
+}
+async function provenRelease(tx, order, release) {
+  if (order.commercialStatus !== "approved" || order.materialState !== "released" || !order.canonicalNumber || order.reservationAdvancePolicyId == null || order.reservationAdvancePolicyId !== release.advancePolicyId) {
+    conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+  }
+  const [snapshot] = await tx.select({ id: bomSnapshots.id }).from(bomSnapshots).where(eq36(bomSnapshots.doorOrderId, order.id)).limit(1);
+  if (!snapshot || snapshot.id !== release.bomSnapshotId) conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+  const [issue] = await tx.select({ id: materialIssues.id }).from(materialIssues).where(eq36(materialIssues.materialReleaseId, release.id)).limit(1);
+  if (!issue) conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+  const [audit] = await tx.select({ afterJson: auditEvents.afterJson }).from(auditEvents).where(
+    and25(
+      eq36(auditEvents.entityType, "door_order"),
+      eq36(auditEvents.entityId, order.id),
+      eq36(auditEvents.eventType, MATERIAL_RELEASE_COMPLETED_EVENT)
+    )
+  ).limit(1);
+  const after = audit?.afterJson;
+  if (!audit || after?.materialReleaseId !== release.id) conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+  const lines = await completedLines(tx, issue.id);
+  const requirements = await tx.select({ id: bomSnapshotLines.id, requiredQty: bomSnapshotLines.requiredQty }).from(bomSnapshotLines).where(eq36(bomSnapshotLines.snapshotId, snapshot.id));
+  const consumed = await tx.select({
+    id: reservationLines.id,
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    reservedQty: reservationLines.reservedQty,
+    status: reservationLines.status
+  }).from(reservationLines).where(eq36(reservationLines.doorOrderId, order.id));
+  if (lines.length !== requirements.length || consumed.length !== requirements.length) {
+    conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+  }
+  const lineByReservation = new Map(lines.map((line) => [line.reservationLineId, line]));
+  for (const requirement of requirements) {
+    const row = consumed.find((item) => item.bomSnapshotLineId === requirement.id);
+    const issued = row ? lineByReservation.get(row.id) : void 0;
+    if (!row || row.status !== "consumed" || row.reservedQty !== requirement.requiredQty || !issued || issued.issuedQty !== requirement.requiredQty) {
+      conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+    }
+  }
+  return {
+    applied: false,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    materialReleaseId: release.id,
+    materialIssueId: issue.id,
+    bomSnapshotId: release.bomSnapshotId,
+    advancePolicyId: release.advancePolicyId,
+    materialState: "released",
+    commercialStatus: "approved",
+    lines
+  };
+}
+async function releaseInTx(tx, actor, orderId7, idempotencyKey3, now) {
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+    reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId
+  }).from(doorOrders).where(eq36(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) throw new MaterialReleaseError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  if (order.commercialStatus == null || !order.canonicalNumber) {
+    conflict("\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629");
+  }
+  const byKey = await releaseByKey(tx, idempotencyKey3);
+  const byOrder = await releaseByOrder(tx, order.id);
+  if (byKey && byKey.doorOrderId !== order.id) conflict("\u0645\u0641\u062A\u0627\u062D \u0645\u0646\u0639 \u0627\u0644\u062A\u0643\u0631\u0627\u0631 \u0645\u0633\u062A\u062E\u062F\u0645 \u0644\u0637\u0644\u0628 \u0622\u062E\u0631");
+  if (byOrder && byOrder.idempotencyKey !== idempotencyKey3) conflict("\u0627\u0644\u0637\u0644\u0628 \u0635\u064F\u0631\u0641 \u0628\u0645\u0641\u062A\u0627\u062D \u0622\u062E\u0631");
+  if (byOrder && byKey && byOrder.id === byKey.id) return provenRelease(tx, order, byOrder);
+  if (order.materialState === "released" || byOrder || byKey) conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+  if (order.commercialStatus !== "approved") conflict("\u0644\u0627 \u064A\u0645\u0643\u0646 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u0625\u0644\u0627 \u0644\u0637\u0644\u0628 \u0645\u0639\u062A\u0645\u062F");
+  if (order.materialState !== "fully_reserved") conflict("\u0644\u0627 \u064A\u0645\u0643\u0646 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u0625\u0644\u0627 \u0628\u0639\u062F \u0627\u0643\u062A\u0645\u0627\u0644 \u0627\u0644\u062D\u062C\u0632");
+  if (order.reservationAdvancePolicyId == null) conflict("\u0644\u0627 \u062A\u0648\u062C\u062F \u0633\u064A\u0627\u0633\u0629 \u062F\u0641\u0639\u0629 \u0645\u0642\u062F\u0645\u0629 \u0645\u062B\u0628\u062A\u0629 \u0644\u0644\u062D\u062C\u0632");
+  if (order.acceptedTotalMinor == null || order.acceptedTotalMinor <= 0n) conflict("\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u0642\u0628\u0648\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  const [snapshot] = await tx.select({ id: bomSnapshots.id }).from(bomSnapshots).where(eq36(bomSnapshots.doorOrderId, order.id)).for("update").limit(1);
+  if (!snapshot) conflict("\u0644\u0627 \u062A\u0648\u062C\u062F \u0644\u0642\u0637\u0629 \u0645\u0648\u0627\u062F \u0644\u0644\u0637\u0644\u0628");
+  const [audit] = await tx.select({ afterJson: auditEvents.afterJson }).from(auditEvents).where(
+    and25(
+      eq36(auditEvents.entityType, "door_order"),
+      eq36(auditEvents.entityId, order.id),
+      eq36(auditEvents.eventType, BOM_SNAPSHOT_CREATED_EVENT)
+    )
+  ).limit(1);
+  if (!audit || !snapshotAuditMatches2(audit.afterJson, snapshot.id)) {
+    conflict("\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0628\u0644\u0627 \u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642 \u0645\u0637\u0627\u0628\u0642");
+  }
+  const requirements = await tx.select({
+    id: bomSnapshotLines.id,
+    lineNumber: bomSnapshotLines.lineNumber,
+    inventoryItemId: bomSnapshotLines.inventoryItemId,
+    requiredQty: bomSnapshotLines.requiredQty,
+    unit: bomSnapshotLines.unit
+  }).from(bomSnapshotLines).where(eq36(bomSnapshotLines.snapshotId, snapshot.id)).orderBy(asc6(bomSnapshotLines.lineNumber), asc6(bomSnapshotLines.id));
+  if (requirements.length === 0) conflict("\u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u0628\u0644\u0627 \u0645\u062A\u0637\u0644\u0628\u0627\u062A");
+  const reservations = await tx.select({
+    id: reservationLines.id,
+    bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+    inventoryItemId: reservationLines.inventoryItemId,
+    reservedQty: reservationLines.reservedQty,
+    status: reservationLines.status
+  }).from(reservationLines).where(eq36(reservationLines.doorOrderId, order.id)).orderBy(asc6(reservationLines.id)).for("update");
+  if (reservations.length !== requirements.length) conflict("\u0627\u0644\u062D\u062C\u0632 \u0644\u0627 \u064A\u0637\u0627\u0628\u0642 \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F");
+  const reservationByLine = new Map(reservations.map((row) => [row.bomSnapshotLineId, row]));
+  if (reservationByLine.size !== reservations.length) conflict("\u0633\u062C\u0644 \u0627\u0644\u062D\u062C\u0632 \u0645\u0643\u0631\u0631 \u0644\u0646\u0641\u0633 \u0628\u0646\u062F \u0627\u0644\u0644\u0642\u0637\u0629");
+  const itemIds = [...new Set(requirements.map((line) => line.inventoryItemId))].sort((a, b) => a - b);
+  const items = /* @__PURE__ */ new Map();
+  for (const itemId of itemIds) {
+    const [item] = await tx.select({
+      id: inventoryItems.id,
+      unit: inventoryItems.unit,
+      currentQty: inventoryItems.currentQty,
+      reservedQty: inventoryItems.reservedQty
+    }).from(inventoryItems).where(eq36(inventoryItems.id, itemId)).for("update").limit(1);
+    if (!item) conflict("\u0645\u0627\u062F\u0629 \u0627\u0644\u0644\u0642\u0637\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+    items.set(itemId, item);
+  }
+  for (const requirement of requirements) {
+    if (!Number.isInteger(requirement.requiredQty) || requirement.requiredQty <= 0) {
+      conflict("\u0643\u0645\u064A\u0629 \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+    }
+    const reservation = reservationByLine.get(requirement.id);
+    const item = items.get(requirement.inventoryItemId);
+    if (!reservation || !item) conflict("\u0628\u0646\u062F \u0627\u0644\u0644\u0642\u0637\u0629 \u0628\u0644\u0627 \u062D\u062C\u0632 \u0641\u0639\u0627\u0644");
+    if (reservation.status !== "active") conflict("\u0644\u0627 \u064A\u0645\u0643\u0646 \u0635\u0631\u0641 \u062D\u062C\u0632 \u063A\u064A\u0631 \u0641\u0639\u0627\u0644");
+    if (reservation.reservedQty !== requirement.requiredQty) conflict("\u0643\u0645\u064A\u0629 \u0627\u0644\u062D\u062C\u0632 \u0644\u0627 \u062A\u0637\u0627\u0628\u0642 \u0627\u062D\u062A\u064A\u0627\u062C \u0627\u0644\u0644\u0642\u0637\u0629");
+    if (reservation.inventoryItemId !== requirement.inventoryItemId || item.unit !== requirement.unit) {
+      conflict("\u0628\u0646\u062F \u0627\u0644\u062D\u062C\u0632 \u0644\u0627 \u064A\u0637\u0627\u0628\u0642 \u0644\u0642\u0637\u0629 \u0627\u0644\u0645\u0648\u0627\u062F");
+    }
+  }
+  const active = await tx.select({
+    inventoryItemId: reservationLines.inventoryItemId,
+    reservedQty: reservationLines.reservedQty,
+    doorOrderId: reservationLines.doorOrderId
+  }).from(reservationLines).where(
+    and25(inArray5(reservationLines.inventoryItemId, itemIds), eq36(reservationLines.status, "active"))
+  );
+  for (const itemId of itemIds) {
+    const sum = active.filter((line) => line.inventoryItemId === itemId).reduce((total, line) => total + line.reservedQty, 0);
+    if (items.get(itemId).reservedQty !== sum) conflict("\u0630\u0627\u0643\u0631\u0629 \u0627\u0644\u062D\u062C\u0632 \u0644\u0627 \u062A\u0637\u0627\u0628\u0642 \u0633\u0637\u0648\u0631 \u0627\u0644\u062D\u062C\u0632");
+  }
+  const [policy] = await tx.select({ requiredAdvanceBps: advancePolicies.requiredAdvanceBps }).from(advancePolicies).where(eq36(advancePolicies.id, order.reservationAdvancePolicyId)).limit(1);
+  if (!policy || !Number.isInteger(policy.requiredAdvanceBps) || policy.requiredAdvanceBps < 0 || policy.requiredAdvanceBps > 1e4) {
+    conflict("\u0633\u064A\u0627\u0633\u0629 \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u0627\u0644\u0645\u062B\u0628\u062A\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629");
+  }
+  let required = 0n;
+  try {
+    required = requiredAdvanceMinor(order.acceptedTotalMinor, policy.requiredAdvanceBps);
+  } catch (error) {
+    if (error instanceof AdvancePaymentError) conflict("\u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629");
+    throw error;
+  }
+  if (await paidMinor2(tx, order.id) < required) conflict("\u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629");
+  const releaseInsert = await tx.insert(materialReleases).values({
+    doorOrderId: order.id,
+    bomSnapshotId: snapshot.id,
+    advancePolicyId: order.reservationAdvancePolicyId,
+    idempotencyKey: idempotencyKey3,
+    releasedByStaffUserId: actor.userId,
+    releasedAt: now,
+    createdAt: now
+  });
+  const materialReleaseId = insertIdOf6(releaseInsert);
+  if (materialReleaseId <= 0) throw new Error("material release id was not created");
+  const issueInsert = await tx.insert(materialIssues).values({
+    materialReleaseId,
+    issuedByStaffUserId: actor.userId,
+    issuedAt: now,
+    createdAt: now
+  });
+  const materialIssueId = insertIdOf6(issueInsert);
+  if (materialIssueId <= 0) throw new Error("material issue id was not created");
+  const issuedByItem = /* @__PURE__ */ new Map();
+  const lines = [];
+  const running = new Map(itemIds.map((id) => [id, items.get(id).currentQty]));
+  for (const requirement of requirements) {
+    const reservation = reservationByLine.get(requirement.id);
+    const balanceBefore = running.get(requirement.inventoryItemId);
+    const balanceAfter = balanceBefore - requirement.requiredQty;
+    if (balanceAfter < 0) conflict("\u0627\u0644\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u062A\u0627\u062D\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0648\u0646 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629");
+    const txInsert = await tx.insert(inventoryTransactions).values({
+      itemId: requirement.inventoryItemId,
+      type: "consume",
+      quantity: requirement.requiredQty,
+      balanceBefore,
+      balanceAfter,
+      reference: order.canonicalNumber,
+      note: `material-release:${materialReleaseId}`,
+      performedBy: actor.name.slice(0, 255),
+      staffUserId: actor.userId,
+      date: isoDate(now),
+      createdAt: now
+    });
+    const inventoryTransactionId = insertIdOf6(txInsert);
+    if (inventoryTransactionId <= 0) throw new Error("inventory transaction id was not created");
+    const lineInsert = await tx.insert(materialIssueLines).values({
+      materialIssueId,
+      reservationLineId: reservation.id,
+      bomSnapshotLineId: requirement.id,
+      inventoryItemId: requirement.inventoryItemId,
+      issuedQty: requirement.requiredQty,
+      unit: requirement.unit,
+      inventoryTransactionId,
+      createdAt: now
+    });
+    if (insertIdOf6(lineInsert) <= 0) throw new Error("material issue line id was not created");
+    await tx.update(reservationLines).set({ status: "consumed", updatedAt: now }).where(eq36(reservationLines.id, reservation.id));
+    running.set(requirement.inventoryItemId, balanceAfter);
+    issuedByItem.set(
+      requirement.inventoryItemId,
+      (issuedByItem.get(requirement.inventoryItemId) ?? 0) + requirement.requiredQty
+    );
+    lines.push({
+      reservationLineId: reservation.id,
+      bomSnapshotLineId: requirement.id,
+      inventoryItemId: requirement.inventoryItemId,
+      issuedQty: requirement.requiredQty,
+      unit: requirement.unit,
+      inventoryTransactionId
+    });
+  }
+  for (const itemId of itemIds) {
+    const item = items.get(itemId);
+    const issueQty = issuedByItem.get(itemId) ?? 0;
+    const currentQty = item.currentQty - issueQty;
+    const reservedQty = item.reservedQty - issueQty;
+    if (currentQty < 0 || reservedQty < 0 || reservedQty > currentQty) {
+      conflict("\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0635\u0631\u0641 \u0627\u0644\u0645\u062E\u0632\u0648\u0646");
+    }
+    await tx.update(inventoryItems).set({ currentQty, reservedQty, lastConsumed: isoDate(now), updatedAt: now }).where(eq36(inventoryItems.id, itemId));
+  }
+  await tx.update(doorOrders).set({ materialState: "released", updatedAt: now }).where(eq36(doorOrders.id, order.id));
+  await tx.insert(auditEvents).values({
+    eventType: MATERIAL_RELEASE_COMPLETED_EVENT,
+    entityType: "door_order",
+    entityId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId: actor.userId,
+    occurredAt: now,
+    beforeJson: { materialState: order.materialState },
+    afterJson: {
+      materialReleaseId,
+      materialIssueId,
+      bomSnapshotId: snapshot.id,
+      advancePolicyId: order.reservationAdvancePolicyId,
+      idempotencyKey: idempotencyKey3,
+      materialState: "released",
+      lines
+    }
+  });
+  return {
+    applied: true,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    materialReleaseId,
+    materialIssueId,
+    bomSnapshotId: snapshot.id,
+    advancePolicyId: order.reservationAdvancePolicyId,
+    materialState: "released",
+    commercialStatus: "approved",
+    lines
+  };
+}
+async function releaseMaterials(actor, orderId7, idempotencyKeyInput, now = Date.now()) {
+  requireActor4(actor);
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new MaterialReleaseError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const idempotencyKey3 = assertIdempotencyKey(idempotencyKeyInput);
+  try {
+    return await withReservationAllocator(
+      (connDb) => connDb.transaction((tx) => releaseInTx(tx, actor, orderId7, idempotencyKey3, now))
+    );
+  } catch (error) {
+    if (error instanceof MaterialReleaseError) throw error;
+    if (error instanceof ReservationError) {
+      throw new MaterialReleaseError(error.code === "NOT_FOUND" ? "NOT_FOUND" : "CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F");
+    }
+    const dbConflict = conflictFromReservationDatabaseError(error);
+    if (dbConflict) throw new MaterialReleaseError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F");
+    throw error;
+  }
+}
+async function materialReleaseStatus(orderId7) {
+  if (!Number.isInteger(orderId7) || orderId7 <= 0) {
+    throw new MaterialReleaseError("BAD_REQUEST", "\u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D");
+  }
+  const [order] = await db.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId
+  }).from(doorOrders).where(eq36(doorOrders.id, orderId7)).limit(1);
+  if (!order) throw new MaterialReleaseError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  if (order.commercialStatus == null || !order.canonicalNumber) {
+    conflict("\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629");
+  }
+  const release = await releaseByOrder(db, order.id);
+  if (order.materialState === "released" || release) {
+    if (!release) conflict("\u0633\u062C\u0644 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644");
+    const proven = await provenRelease(db, order, release);
+    return {
+      released: true,
+      orderId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      materialState: order.materialState,
+      commercialStatus: order.commercialStatus,
+      release: proven
+    };
+  }
+  return {
+    released: false,
+    orderId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    materialState: order.materialState,
+    commercialStatus: order.commercialStatus,
+    release: null
+  };
+}
+async function readMaterialReleaseQueue(reader, filter) {
+  const allowedStates = ["pending_materials", "partially_reserved", "fully_reserved", "released"];
+  const rows = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    customerName: doorOrders.customerName,
+    customerPhone: doorOrders.customerPhone,
+    productName: doorOrders.productName,
+    totalDoors: doorOrders.totalDoors,
+    commercialStatus: doorOrders.commercialStatus,
+    materialState: doorOrders.materialState,
+    createdAt: doorOrders.createdAt
+  }).from(doorOrders).where(
+    and25(
+      eq36(doorOrders.commercialStatus, "approved"),
+      inArray5(doorOrders.materialState, allowedStates)
+    )
+  ).orderBy(desc25(doorOrders.createdAt));
+  let items = rows.filter(
+    (row) => Boolean(row.canonicalNumber && row.commercialStatus)
+  ).map((row) => ({
+    id: row.id,
+    canonicalNumber: row.canonicalNumber,
+    customerName: row.customerName ?? "",
+    customerPhone: row.customerPhone ?? "",
+    productName: row.productName ?? "",
+    totalDoors: row.totalDoors ?? 1,
+    commercialStatus: row.commercialStatus,
+    materialState: row.materialState,
+    canRelease: row.commercialStatus === "approved" && row.materialState === "fully_reserved",
+    createdAt: Number(row.createdAt)
+  }));
+  if (filter?.status && filter.status !== "all") {
+    if (filter.status === "ready_for_release") {
+      items = items.filter((item) => item.canRelease);
+    } else if (filter.status === "pending_reservation") {
+      items = items.filter((item) => item.materialState === "pending_materials");
+    } else if (filter.status === "partially_reserved") {
+      items = items.filter((item) => item.materialState === "partially_reserved");
+    } else if (filter.status === "released") {
+      items = items.filter((item) => item.materialState === "released");
+    }
+  }
+  if (filter?.search && filter.search.trim().length > 0) {
+    const q = filter.search.trim().toLowerCase();
+    items = items.filter(
+      (item) => item.canonicalNumber.toLowerCase().includes(q) || item.customerName.toLowerCase().includes(q) || item.customerPhone.includes(q)
+    );
+  }
+  return items;
+}
+async function readMaterialReleaseDeskDetails(reader, lookup) {
+  let orderRow;
+  if (lookup.orderId != null) {
+    const [row] = await reader.select({
+      id: doorOrders.id,
+      canonicalNumber: doorOrders.canonicalNumber,
+      customerName: doorOrders.customerName,
+      customerPhone: doorOrders.customerPhone,
+      productName: doorOrders.productName,
+      totalDoors: doorOrders.totalDoors,
+      commercialStatus: doorOrders.commercialStatus,
+      materialState: doorOrders.materialState,
+      acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+      reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId,
+      createdAt: doorOrders.createdAt
+    }).from(doorOrders).where(eq36(doorOrders.id, lookup.orderId)).limit(1);
+    orderRow = row;
+  } else if (lookup.canonicalNumber != null && lookup.canonicalNumber.trim().length > 0) {
+    const [row] = await reader.select({
+      id: doorOrders.id,
+      canonicalNumber: doorOrders.canonicalNumber,
+      customerName: doorOrders.customerName,
+      customerPhone: doorOrders.customerPhone,
+      productName: doorOrders.productName,
+      totalDoors: doorOrders.totalDoors,
+      commercialStatus: doorOrders.commercialStatus,
+      materialState: doorOrders.materialState,
+      acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+      reservationAdvancePolicyId: doorOrders.reservationAdvancePolicyId,
+      createdAt: doorOrders.createdAt
+    }).from(doorOrders).where(eq36(doorOrders.canonicalNumber, lookup.canonicalNumber.trim())).limit(1);
+    orderRow = row;
+  } else {
+    throw new MaterialReleaseError("BAD_REQUEST", "\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u0623\u0648 \u0627\u0644\u0631\u0642\u0645 \u0627\u0644\u0645\u0631\u062C\u0639\u064A");
+  }
+  if (!orderRow || !orderRow.canonicalNumber) {
+    throw new MaterialReleaseError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const order = {
+    id: orderRow.id,
+    canonicalNumber: orderRow.canonicalNumber,
+    customerName: orderRow.customerName ?? "",
+    customerPhone: orderRow.customerPhone ?? "",
+    productName: orderRow.productName ?? "",
+    totalDoors: orderRow.totalDoors ?? 1,
+    commercialStatus: orderRow.commercialStatus ?? "draft",
+    materialState: orderRow.materialState,
+    acceptedTotalMinor: orderRow.acceptedTotalMinor == null ? null : orderRow.acceptedTotalMinor.toString(),
+    createdAt: Number(orderRow.createdAt)
+  };
+  const [releaseRow] = await reader.select({
+    id: materialReleases.id,
+    doorOrderId: materialReleases.doorOrderId,
+    bomSnapshotId: materialReleases.bomSnapshotId,
+    advancePolicyId: materialReleases.advancePolicyId,
+    idempotencyKey: materialReleases.idempotencyKey,
+    releasedByStaffUserId: materialReleases.releasedByStaffUserId,
+    releasedAt: materialReleases.releasedAt
+  }).from(materialReleases).where(eq36(materialReleases.doorOrderId, order.id)).limit(1);
+  let releasedByName = null;
+  let materialIssueId = null;
+  if (releaseRow) {
+    const [user] = await reader.select({ name: staffUsers.name }).from(staffUsers).where(eq36(staffUsers.id, releaseRow.releasedByStaffUserId)).limit(1);
+    releasedByName = user?.name ?? `\u0645\u0648\u0638\u0641 #${releaseRow.releasedByStaffUserId}`;
+    const [issue] = await reader.select({ id: materialIssues.id }).from(materialIssues).where(eq36(materialIssues.materialReleaseId, releaseRow.id)).limit(1);
+    materialIssueId = issue?.id ?? null;
+  }
+  let advanceSatisfied = false;
+  let requiredAdvanceBps = null;
+  let requiredAdvanceMinorVal = null;
+  let paidMinorVal = 0n;
+  let shortfallMinorVal = null;
+  const paymentRows = await reader.select({ amountMinor: orderPayments.amountMinor }).from(orderPayments).where(eq36(orderPayments.doorOrderId, order.id));
+  paidMinorVal = paymentRows.reduce((tot, r) => tot + BigInt(r.amountMinor), 0n);
+  if (orderRow.reservationAdvancePolicyId != null) {
+    const [policy] = await reader.select({ requiredAdvanceBps: advancePolicies.requiredAdvanceBps }).from(advancePolicies).where(eq36(advancePolicies.id, orderRow.reservationAdvancePolicyId)).limit(1);
+    if (policy && policy.requiredAdvanceBps >= 0 && policy.requiredAdvanceBps <= 1e4) {
+      requiredAdvanceBps = policy.requiredAdvanceBps;
+      if (orderRow.acceptedTotalMinor != null && orderRow.acceptedTotalMinor > 0n) {
+        try {
+          requiredAdvanceMinorVal = requiredAdvanceMinor(orderRow.acceptedTotalMinor, policy.requiredAdvanceBps);
+          advanceSatisfied = paidMinorVal >= requiredAdvanceMinorVal;
+          if (!advanceSatisfied && requiredAdvanceMinorVal != null) {
+            shortfallMinorVal = requiredAdvanceMinorVal - paidMinorVal;
+          }
+        } catch {
+          advanceSatisfied = false;
+        }
+      }
+    }
+  }
+  const [snapshotRow] = await reader.select({
+    id: bomSnapshots.id,
+    ruleSetVersion: bomSnapshots.ruleSetVersion,
+    lineageCode: bomSnapshots.lineageCode
+  }).from(bomSnapshots).where(eq36(bomSnapshots.doorOrderId, order.id)).limit(1);
+  let snapshotResult = null;
+  if (snapshotRow) {
+    const snapLines = await reader.select({
+      id: bomSnapshotLines.id,
+      lineNumber: bomSnapshotLines.lineNumber,
+      inventoryItemId: bomSnapshotLines.inventoryItemId,
+      requiredQty: bomSnapshotLines.requiredQty,
+      unit: bomSnapshotLines.unit
+    }).from(bomSnapshotLines).where(eq36(bomSnapshotLines.snapshotId, snapshotRow.id)).orderBy(asc6(bomSnapshotLines.lineNumber));
+    const resLines = await reader.select({
+      bomSnapshotLineId: reservationLines.bomSnapshotLineId,
+      inventoryItemId: reservationLines.inventoryItemId,
+      reservedQty: reservationLines.reservedQty,
+      status: reservationLines.status
+    }).from(reservationLines).where(eq36(reservationLines.doorOrderId, order.id));
+    const itemIds = [...new Set(snapLines.map((l) => l.inventoryItemId))];
+    const itemsMap = /* @__PURE__ */ new Map();
+    if (itemIds.length > 0) {
+      const dbItems = await reader.select({
+        id: inventoryItems.id,
+        code: inventoryItems.code,
+        name: inventoryItems.name,
+        currentQty: inventoryItems.currentQty,
+        reservedQty: inventoryItems.reservedQty
+      }).from(inventoryItems).where(inArray5(inventoryItems.id, itemIds));
+      for (const item of dbItems) {
+        itemsMap.set(item.id, item);
+      }
+    }
+    const resMap = /* @__PURE__ */ new Map();
+    for (const r of resLines) {
+      resMap.set(r.bomSnapshotLineId, r);
+    }
+    const deskLines = snapLines.map((line) => {
+      const item = itemsMap.get(line.inventoryItemId);
+      const res = resMap.get(line.id);
+      const reservedQty = res?.reservedQty ?? 0;
+      const currentQty = item?.currentQty ?? 0;
+      const itemReservedTotal = item?.reservedQty ?? 0;
+      const availableQty = Math.max(0, currentQty - itemReservedTotal);
+      const shortageQty = Math.max(0, line.requiredQty - reservedQty);
+      const isReserved = reservedQty >= line.requiredQty && (res?.status === "active" || res?.status === "consumed");
+      return {
+        snapshotLineId: line.id,
+        lineNumber: line.lineNumber,
+        inventoryItemId: line.inventoryItemId,
+        itemCode: item?.code ?? `INV-${line.inventoryItemId}`,
+        itemName: item?.name ?? `\u0645\u0627\u062F\u0629 #${line.inventoryItemId}`,
+        unit: line.unit,
+        requiredQty: line.requiredQty,
+        reservedQty,
+        currentQty,
+        availableQty,
+        shortageQty,
+        isReserved
+      };
+    });
+    snapshotResult = {
+      id: snapshotRow.id,
+      ruleSetVersion: snapshotRow.ruleSetVersion,
+      lineageCode: snapshotRow.lineageCode,
+      lines: deskLines
+    };
+  }
+  const isReleased = Boolean(releaseRow || order.materialState === "released");
+  const canRelease = !isReleased && order.commercialStatus === "approved" && order.materialState === "fully_reserved" && advanceSatisfied;
+  const canReserve = !isReleased && order.commercialStatus === "approved" && (order.materialState === "pending_materials" || order.materialState === "partially_reserved");
+  let blockingReason = null;
+  if (isReleased) {
+    blockingReason = "\u062A\u0645 \u0635\u0631\u0641 \u0627\u0644\u0645\u0648\u0627\u062F \u0628\u0627\u0644\u0641\u0639\u0644 \u0644\u0644\u0645\u0635\u0646\u0639";
+  } else if (order.commercialStatus !== "approved") {
+    blockingReason = "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0639\u062A\u0645\u062F \u062A\u062C\u0627\u0631\u064A\u0627\u064B";
+  } else if (!snapshotResult || snapshotResult.lines.length === 0) {
+    blockingReason = "\u0644\u0627 \u062A\u0648\u062C\u062F \u0644\u0642\u0637\u0629 \u0645\u0648\u0627\u062F BOM \u0644\u0644\u0637\u0644\u0628";
+  } else if (order.materialState === "not_started") {
+    blockingReason = "\u0644\u0645 \u062A\u0628\u062F\u0623 \u0625\u062C\u0631\u0627\u0621\u0627\u062A \u0627\u0644\u0645\u0648\u0627\u062F \u0628\u0639\u062F";
+  } else if (order.materialState === "pending_materials") {
+    blockingReason = "\u0628\u0627\u0646\u062A\u0638\u0627\u0631 \u062D\u062C\u0632 \u0627\u0644\u0645\u0648\u0627\u062F \u0648\u062A\u062E\u0635\u064A\u0635\u0647\u0627 \u0641\u064A \u0627\u0644\u0645\u062E\u0632\u0648\u0646";
+  } else if (order.materialState === "partially_reserved") {
+    blockingReason = "\u064A\u0648\u062C\u062F \u0646\u0642\u0635 \u0641\u064A \u0628\u0639\u0636 \u0645\u0648\u0627\u062F \u0627\u0644\u0645\u062E\u0632\u0648\u0646\u060C \u0627\u0644\u062D\u062C\u0632 \u062C\u0632\u0626\u064A \u0641\u0642\u0637";
+  } else if (!advanceSatisfied) {
+    blockingReason = "\u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0645\u0642\u062F\u0645\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0633\u062F\u062F\u0629 \u0628\u0627\u0644\u0643\u0627\u0645\u0644 \u0628\u0639\u062F";
+  }
+  return {
+    order,
+    advance: {
+      policyId: orderRow.reservationAdvancePolicyId,
+      requiredAdvanceBps,
+      requiredAdvanceMinor: requiredAdvanceMinorVal == null ? null : requiredAdvanceMinorVal.toString(),
+      paidMinor: paidMinorVal.toString(),
+      satisfied: advanceSatisfied,
+      shortfallMinor: shortfallMinorVal == null ? null : shortfallMinorVal.toString()
+    },
+    snapshot: snapshotResult,
+    release: {
+      released: isReleased,
+      materialReleaseId: releaseRow?.id ?? null,
+      materialIssueId,
+      releasedAt: releaseRow ? Number(releaseRow.releasedAt) : null,
+      releasedByName,
+      idempotencyKey: releaseRow?.idempotencyKey ?? null
+    },
+    canRelease,
+    canReserve,
+    blockingReason
+  };
+}
+
+// server/material-release.router.ts
+var orderId3 = z32.number().int().positive();
+var idempotencyKey = z32.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/);
+function rethrow4(error) {
+  if (error instanceof MaterialReleaseError) {
+    throw new TRPCError23({ code: error.code, message: error.message });
+  }
+  throw error;
+}
+var materialReleaseRouter = router({
+  release: requireStaffRole("stock_manager").input(z32.object({ orderId: orderId3, idempotencyKey }).strict()).mutation(async ({ input, ctx }) => {
+    try {
+      return await releaseMaterials(ctx.staff, input.orderId, input.idempotencyKey);
+    } catch (error) {
+      rethrow4(error);
+    }
+  }),
+  status: requireAnyStaffRole(["admin", "stock_manager", "production_manager", "sales_coordinator"]).input(z32.object({ orderId: orderId3 }).strict()).query(async ({ input }) => {
+    try {
+      return await materialReleaseStatus(input.orderId);
+    } catch (error) {
+      rethrow4(error);
+    }
+  }),
+  queue: requireAnyStaffRole(["stock_manager", "admin", "production_manager"]).input(
+    z32.object({
+      status: z32.enum(["all", "ready_for_release", "pending_reservation", "partially_reserved", "released"]).optional(),
+      search: z32.string().optional()
+    }).optional()
+  ).query(async ({ input }) => {
+    try {
+      const orders = await readMaterialReleaseQueue(db, input);
+      return { orders };
+    } catch (error) {
+      rethrow4(error);
+    }
+  }),
+  deskDetails: requireAnyStaffRole(["admin", "stock_manager", "production_manager", "sales_coordinator"]).input(
+    z32.object({
+      orderId: z32.number().int().positive().optional(),
+      canonicalNumber: z32.string().trim().optional()
+    }).refine(
+      (data) => data.orderId != null || data.canonicalNumber != null && data.canonicalNumber.length > 0,
+      { message: "\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0631\u0642\u0645 \u0627\u0644\u0637\u0644\u0628 \u0623\u0648 \u0627\u0644\u0631\u0642\u0645 \u0627\u0644\u0645\u0631\u062C\u0639\u064A" }
+    )
+  ).query(async ({ input }) => {
+    try {
+      return await readMaterialReleaseDeskDetails(db, input);
+    } catch (error) {
+      rethrow4(error);
+    }
+  })
+});
+
+// server/commercial-release.router.ts
+import { TRPCError as TRPCError24 } from "@trpc/server";
+import { z as z33 } from "zod/v4";
+
+// server/commercial-release.ts
+import { and as and26, desc as desc26, eq as eq37, isNotNull, ne as ne4 } from "drizzle-orm";
+var CommercialReleaseError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "CommercialReleaseError";
+    this.code = code;
+  }
+};
+function databaseErrorParts4(error) {
+  const found = [];
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    found.push({
+      errno: typeof record.errno === "number" ? record.errno : null,
+      code: typeof record.code === "string" ? record.code : "",
+      message: typeof record.message === "string" ? record.message : ""
+    });
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return found;
+}
+function conflictFromCommercialDatabaseError(error) {
+  for (const part of databaseErrorParts4(error)) {
+    if (part.errno === 1062 || part.code === "ER_DUP_ENTRY" || part.message.includes("Duplicate entry")) {
+      return new CommercialReleaseError(
+        "CONFLICT",
+        "\u062A\u0645 \u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0635\u0631\u0641 \u062A\u062C\u0627\u0631\u064A \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0645\u0633\u0628\u0642\u0627\u064B \u0623\u0648 \u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0645\u0641\u062A\u0627\u062D \u0639\u062F\u0645 \u0627\u0644\u062A\u0643\u0631\u0627\u0631"
+      );
+    }
+    if (part.errno === 1205 || part.errno === 1213 || part.code === "ER_LOCK_WAIT_TIMEOUT" || part.code === "ER_LOCK_DEADLOCK" || part.message.includes("Lock wait timeout") || part.message.includes("Deadlock found")) {
+      return new CommercialReleaseError("CONFLICT", "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0642\u0641\u0644 \u0627\u0644\u0633\u062C\u0644\u0627\u062A\u061B \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629");
+    }
+  }
+  return null;
+}
+async function readCommercialReleaseEligibility(reader, orderId7) {
+  const [order] = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    customerName: doorOrders.customerName,
+    customerPhone: doorOrders.customerPhone,
+    commercialStatus: doorOrders.commercialStatus,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor
+  }).from(doorOrders).where(eq37(doorOrders.id, orderId7)).limit(1);
+  if (!order) {
+    throw new CommercialReleaseError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const [existingRelease] = await reader.select().from(commercialReleases).where(eq37(commercialReleases.doorOrderId, orderId7)).limit(1);
+  const alreadyReleased = !!existingRelease;
+  const ineligibilityReasons = [];
+  if (alreadyReleased) {
+    ineligibilityReasons.push("\u062A\u0645 \u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0627\u0644\u0635\u0631\u0641 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0645\u0633\u0628\u0642\u0627\u064B");
+  }
+  if (!order.canonicalNumber || order.commercialStatus !== "approved") {
+    ineligibilityReasons.push(
+      `\u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0641\u064A \u062D\u0627\u0644\u0629 \u0627\u0639\u062A\u0645\u0627\u062F \u062A\u062C\u0627\u0631\u064A \u0646\u0647\u0627\u0626\u064A (\u0627\u0644\u062D\u0627\u0644\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629: ${order.commercialStatus ?? "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"})`
+    );
+  }
+  const accepted = parseExactMinor(order.acceptedTotalMinor);
+  if (accepted == null || accepted <= 0n) {
+    ineligibilityReasons.push("\u0644\u0645 \u064A\u062A\u0645 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u062A\u0639\u0627\u0642\u062F\u064A \u0645\u0642\u0628\u0648\u0644 \u0645\u0648\u062C\u0628 \u0644\u0644\u0637\u0644\u0628");
+  }
+  const totalPaid = await sumConfirmedPayments(reader, orderId7) ?? 0n;
+  const acceptedStr = accepted != null ? minorToString(accepted) : null;
+  const paidStr = minorToString(totalPaid);
+  const fullyPaid = accepted != null && totalPaid >= accepted;
+  const remaining = accepted != null && totalPaid < accepted ? accepted - totalPaid : 0n;
+  const remainingStr = minorToString(remaining);
+  if (accepted != null && !fullyPaid) {
+    ineligibilityReasons.push(
+      `\u0644\u0645 \u064A\u0643\u062A\u0645\u0644 \u0633\u062F\u0627\u062F \u0643\u0627\u0645\u0644 \u0627\u0644\u0645\u0628\u0644\u063A \u0627\u0644\u0645\u0633\u062A\u062D\u0642 (\u0627\u0644\u0645\u062A\u0628\u0642\u064A: ${remainingStr} \u0647\u0644\u0644\u0629)`
+    );
+  }
+  const wos = await reader.select({
+    id: workOrders.id,
+    woNumber: workOrders.woNumber,
+    status: workOrders.status
+  }).from(workOrders).where(eq37(workOrders.orderId, orderId7));
+  const activeWos = wos.filter((w) => w.status !== "cancelled");
+  const completedWos = activeWos.filter((w) => w.status === "completed");
+  const isProductionComplete = activeWos.length > 0 && completedWos.length === activeWos.length;
+  if (activeWos.length === 0) {
+    ineligibilityReasons.push("\u0644\u0627 \u062A\u0648\u062C\u062F \u0623\u0648\u0627\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0645\u0624\u0647\u0644\u0629 (\u063A\u064A\u0631 \u0645\u0644\u063A\u0627\u0629) \u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628");
+  } else if (!isProductionComplete) {
+    const uncompleted = activeWos.filter((w) => w.status !== "completed");
+    ineligibilityReasons.push(
+      `\u064A\u0648\u062C\u062F \u0623\u0648\u0627\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0644\u0645 \u062A\u0643\u062A\u0645\u0644 \u0628\u0639\u062F: ${uncompleted.map((w) => w.woNumber).join(", ")}`
+    );
+  }
+  const inspectionsSummary = [];
+  for (const wo of activeWos) {
+    const [latestQc] = await reader.select({
+      id: qcInspections.id,
+      result: qcInspections.result,
+      inspectedAt: qcInspections.inspectedAt
+    }).from(qcInspections).where(
+      and26(
+        eq37(qcInspections.qcType, "final"),
+        eq37(qcInspections.orderSource, "door_order"),
+        eq37(qcInspections.sourceId, wo.id)
+      )
+    ).orderBy(desc26(qcInspections.id)).limit(1);
+    if (!latestQc) {
+      inspectionsSummary.push({
+        workOrderId: wo.id,
+        woNumber: wo.woNumber,
+        latestResult: "pending",
+        inspectionId: null,
+        inspectedAt: null
+      });
+      ineligibilityReasons.push(`\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 ${wo.woNumber} \u0628\u0627\u0646\u062A\u0638\u0627\u0631 \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0644\u0644\u062C\u0648\u062F\u0629`);
+    } else {
+      inspectionsSummary.push({
+        workOrderId: wo.id,
+        woNumber: wo.woNumber,
+        latestResult: latestQc.result,
+        inspectionId: latestQc.id,
+        inspectedAt: latestQc.inspectedAt
+      });
+      if (latestQc.result !== "pass") {
+        ineligibilityReasons.push(
+          `\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 ${wo.woNumber} \u0644\u0645 \u064A\u062C\u062A\u0632 \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0644\u0644\u062C\u0648\u062F\u0629 (\u0627\u0644\u0646\u062A\u064A\u062C\u0629: ${latestQc.result})`
+        );
+      }
+    }
+  }
+  const passedCount = inspectionsSummary.filter((i) => i.latestResult === "pass").length;
+  const failedCount = inspectionsSummary.filter((i) => i.latestResult === "fail").length;
+  const pendingCount = inspectionsSummary.filter((i) => i.latestResult === "pending").length;
+  const isQcAllPassed = activeWos.length > 0 && passedCount === activeWos.length;
+  const canIssue = ineligibilityReasons.length === 0 && !alreadyReleased;
+  return {
+    orderId: orderId7,
+    canonicalNumber: order.canonicalNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    commercialStatus: order.commercialStatus,
+    alreadyReleased,
+    releasedAt: existingRelease?.releasedAt ?? null,
+    releasedByStaffUserId: existingRelease?.releasedByStaffUserId ?? null,
+    canIssue,
+    ineligibilityReasons,
+    financials: {
+      acceptedTotalMinor: acceptedStr,
+      totalPaidMinor: paidStr,
+      remainingMinor: remainingStr,
+      fullyPaid
+    },
+    production: {
+      totalWorkOrders: wos.length,
+      activeWorkOrders: activeWos.length,
+      completedWorkOrders: completedWos.length,
+      isComplete: isProductionComplete,
+      workOrders: wos.map((w) => ({
+        id: w.id,
+        woNumber: w.woNumber,
+        status: w.status,
+        isComplete: w.status === "completed"
+      }))
+    },
+    qc: {
+      totalWorkOrders: activeWos.length,
+      passedWorkOrders: passedCount,
+      failedWorkOrders: failedCount,
+      pendingWorkOrders: pendingCount,
+      isAllPassed: isQcAllPassed,
+      inspections: inspectionsSummary
+    }
+  };
+}
+async function issueCommercialRelease(dbInstance, staffActor, input) {
+  if (!staffActor.roles.includes("sales_coordinator")) {
+    throw new CommercialReleaseError("FORBIDDEN", "\u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0627\u0644\u0635\u0631\u0641 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u0645\u062E\u0635\u0635 \u0644\u0645\u0646\u0633\u0642 \u0627\u0644\u0645\u0628\u064A\u0639\u0627\u062A \u062D\u0635\u0631\u0627\u064B");
+  }
+  assertCanonicalUuid(input.idempotencyKey);
+  try {
+    return await dbInstance.transaction(async (tx) => {
+      const [order] = await tx.select({
+        id: doorOrders.id,
+        canonicalNumber: doorOrders.canonicalNumber,
+        commercialStatus: doorOrders.commercialStatus,
+        acceptedTotalMinor: doorOrders.acceptedTotalMinor
+      }).from(doorOrders).where(eq37(doorOrders.id, input.orderId)).for("update").limit(1);
+      if (!order) {
+        throw new CommercialReleaseError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+      }
+      const [existingForOrder] = await tx.select().from(commercialReleases).where(eq37(commercialReleases.doorOrderId, input.orderId)).for("update").limit(1);
+      const [existingForKey] = await tx.select().from(commercialReleases).where(eq37(commercialReleases.idempotencyKey, input.idempotencyKey)).for("update").limit(1);
+      if (existingForOrder) {
+        if (existingForOrder.idempotencyKey === input.idempotencyKey) {
+          return {
+            id: existingForOrder.id,
+            doorOrderId: existingForOrder.doorOrderId,
+            releasedByStaffUserId: existingForOrder.releasedByStaffUserId,
+            releasedAt: existingForOrder.releasedAt,
+            idempotencyKey: existingForOrder.idempotencyKey,
+            acceptedTotalMinor: minorToString(existingForOrder.acceptedTotalMinor),
+            paidTotalMinor: minorToString(existingForOrder.paidTotalMinor),
+            notes: existingForOrder.notes,
+            isRetry: true
+          };
+        }
+        throw new CommercialReleaseError("CONFLICT", "\u062A\u0645 \u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0635\u0631\u0641 \u062A\u062C\u0627\u0631\u064A \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0645\u0633\u0628\u0642\u0627\u064B \u0628\u0645\u0641\u062A\u0627\u062D \u0645\u062E\u062A\u0644\u0641");
+      }
+      if (existingForKey) {
+        throw new CommercialReleaseError("CONFLICT", "\u0645\u0641\u062A\u0627\u062D \u0639\u062F\u0645 \u0627\u0644\u062A\u0643\u0631\u0627\u0631 \u0645\u0633\u062A\u062E\u062F\u0645 \u0645\u0633\u0628\u0642\u0627\u064B \u0644\u0637\u0644\u0628 \u062A\u062C\u0627\u0631\u064A \u0622\u062E\u0631");
+      }
+      if (!order.canonicalNumber || order.commercialStatus !== "approved") {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0627\u0644\u0635\u0631\u0641 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u0625\u0644\u0627 \u0644\u0637\u0644\u0628 \u0645\u0639\u062A\u0645\u062F \u062A\u062C\u0627\u0631\u064A\u0627\u064B \u0628\u0631\u0642\u0645 \u0645\u0648\u062D\u062F"
+        );
+      }
+      if (order.acceptedTotalMinor == null) {
+        throw new CommercialReleaseError("CONFLICT", "\u0644\u0645 \u064A\u062A\u0645 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u062A\u0639\u0627\u0642\u062F\u064A \u0645\u0642\u0628\u0648\u0644 \u0644\u0644\u0637\u0644\u0628");
+      }
+      const accepted = parseExactMinor(order.acceptedTotalMinor);
+      if (accepted == null || accepted <= 0n) {
+        throw new CommercialReleaseError("CONFLICT", "\u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A \u0627\u0644\u062A\u0639\u0627\u0642\u062F\u064A \u0627\u0644\u0645\u0642\u0628\u0648\u0644 \u0644\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u064A\u0633\u0627\u0648\u064A \u0635\u0641\u0631\u0627\u064B");
+      }
+      const wos = await tx.select({
+        id: workOrders.id,
+        woNumber: workOrders.woNumber,
+        status: workOrders.status
+      }).from(workOrders).where(eq37(workOrders.orderId, input.orderId)).for("update");
+      const activeWos = wos.filter((w) => w.status !== "cancelled");
+      if (activeWos.length === 0) {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0627\u0644\u0635\u0631\u0641: \u0644\u0627 \u062A\u0648\u062C\u062F \u0623\u0648\u0627\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0645\u0624\u0647\u0644\u0629 (\u063A\u064A\u0631 \u0645\u0644\u063A\u0627\u0629) \u0644\u0644\u0637\u0644\u0628"
+        );
+      }
+      const uncompleted = activeWos.filter((w) => w.status !== "completed");
+      if (uncompleted.length > 0) {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          `\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u0635\u062F\u0627\u0631 \u0625\u0630\u0646 \u0627\u0644\u0635\u0631\u0641: \u064A\u0648\u062C\u062F \u0623\u0648\u0627\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0627\u0644\u062A\u0635\u0646\u064A\u0639 (${uncompleted.map((w) => w.woNumber).join(", ")})`
+        );
+      }
+      const qualifyingQcIds = [];
+      for (const wo of activeWos) {
+        const [latestQc] = await tx.select({
+          id: qcInspections.id,
+          result: qcInspections.result
+        }).from(qcInspections).where(
+          and26(
+            eq37(qcInspections.qcType, "final"),
+            eq37(qcInspections.orderSource, "door_order"),
+            eq37(qcInspections.sourceId, wo.id)
+          )
+        ).orderBy(desc26(qcInspections.id)).limit(1);
+        if (!latestQc) {
+          throw new CommercialReleaseError(
+            "CONFLICT",
+            `\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 ${wo.woNumber} \u0644\u0645 \u064A\u062E\u0636\u0639 \u0644\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0644\u0644\u062C\u0648\u062F\u0629`
+          );
+        }
+        if (latestQc.result !== "pass") {
+          throw new CommercialReleaseError(
+            "CONFLICT",
+            `\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 ${wo.woNumber} \u0644\u0645 \u064A\u062C\u062A\u0632 \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0644\u0644\u062C\u0648\u062F\u0629 \u0628\u0646\u062C\u0627\u062D (\u0627\u0644\u0646\u062A\u064A\u062C\u0629: ${latestQc.result})`
+          );
+        }
+        qualifyingQcIds.push(latestQc.id);
+      }
+      const totalPaid = await sumConfirmedPayments(tx, input.orderId);
+      if (totalPaid == null) {
+        throw new CommercialReleaseError("CONFLICT", "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0645\u062C\u0645\u0648\u0639 \u0627\u0644\u062F\u0641\u0639\u0627\u062A \u0627\u0644\u0645\u0624\u0643\u062F\u0629 \u0644\u0644\u0637\u0644\u0628");
+      }
+      if (totalPaid < accepted) {
+        const remaining = accepted - totalPaid;
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          `\u0644\u0645 \u064A\u0643\u062A\u0645\u0644 \u0633\u062F\u0627\u062F \u0643\u0627\u0645\u0644 \u0627\u0644\u0645\u0628\u0644\u063A \u0627\u0644\u0645\u0633\u062A\u062D\u0642 (\u0627\u0644\u0645\u062A\u0628\u0642\u064A: ${remaining.toString()} \u0647\u0644\u0644\u0629)`
+        );
+      }
+      const now = Date.now();
+      const [insertResult] = await tx.insert(commercialReleases).values({
+        doorOrderId: input.orderId,
+        releasedByStaffUserId: staffActor.userId,
+        releasedAt: now,
+        idempotencyKey: input.idempotencyKey,
+        notes: input.notes?.trim() || null,
+        acceptedTotalMinor: accepted,
+        paidTotalMinor: totalPaid,
+        createdAt: now
+      });
+      const releaseId = Number(insertResult.insertId) || 0;
+      await tx.insert(auditEvents).values({
+        eventType: "order.commercial_release.issued",
+        entityType: "door_order",
+        entityId: input.orderId,
+        canonicalNumber: order.canonicalNumber,
+        actorStaffUserId: staffActor.userId,
+        occurredAt: now,
+        beforeJson: null,
+        afterJson: {
+          commercialReleaseId: releaseId,
+          idempotencyKey: input.idempotencyKey,
+          acceptedTotalMinor: accepted.toString(),
+          paidTotalMinor: totalPaid.toString(),
+          qcInspectionIds: qualifyingQcIds,
+          workOrderIds: activeWos.map((w) => w.id)
+        }
+      });
+      return {
+        id: releaseId,
+        doorOrderId: input.orderId,
+        releasedByStaffUserId: staffActor.userId,
+        releasedAt: now,
+        idempotencyKey: input.idempotencyKey,
+        acceptedTotalMinor: minorToString(accepted),
+        paidTotalMinor: minorToString(totalPaid),
+        notes: input.notes?.trim() || null,
+        isRetry: false
+      };
+    });
+  } catch (error) {
+    if (error instanceof CommercialReleaseError) throw error;
+    const dbConflict = conflictFromCommercialDatabaseError(error);
+    if (dbConflict) throw dbConflict;
+    throw error;
+  }
+}
+async function readCommercialReleaseQueue(reader, input) {
+  const searchQuery = input?.search?.trim() || "";
+  const filter = input?.filter ?? "all";
+  const orders = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    customerName: doorOrders.customerName,
+    customerPhone: doorOrders.customerPhone,
+    productName: doorOrders.productName,
+    totalDoors: doorOrders.totalDoors,
+    commercialStatus: doorOrders.commercialStatus,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor,
+    createdAt: doorOrders.createdAt
+  }).from(doorOrders).where(
+    and26(
+      isNotNull(doorOrders.canonicalNumber),
+      ne4(doorOrders.commercialStatus, "cancelled"),
+      ne4(doorOrders.commercialStatus, "rejected")
+    )
+  ).orderBy(desc26(doorOrders.createdAt));
+  const results = [];
+  for (const o of orders) {
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      const matchCanonical = o.canonicalNumber?.toLowerCase().includes(q);
+      const matchCustomer = o.customerName?.toLowerCase().includes(q);
+      const matchPhone = o.customerPhone?.toLowerCase().includes(q);
+      if (!matchCanonical && !matchCustomer && !matchPhone) continue;
+    }
+    const elig = await readCommercialReleaseEligibility(reader, o.id);
+    if (filter === "eligible" && (!elig.canIssue || elig.alreadyReleased)) continue;
+    if (filter === "released" && !elig.alreadyReleased) continue;
+    if (filter === "ineligible" && (elig.canIssue || elig.alreadyReleased)) continue;
+    results.push({
+      id: o.id,
+      canonicalNumber: o.canonicalNumber,
+      customerName: o.customerName,
+      customerPhone: o.customerPhone,
+      productName: o.productName,
+      totalDoors: o.totalDoors ?? 1,
+      commercialStatus: o.commercialStatus,
+      acceptedTotalMinor: elig.financials.acceptedTotalMinor,
+      totalPaidMinor: elig.financials.totalPaidMinor,
+      remainingMinor: elig.financials.remainingMinor,
+      fullyPaid: elig.financials.fullyPaid,
+      alreadyReleased: elig.alreadyReleased,
+      releasedAt: elig.releasedAt,
+      releasedByStaffUserId: elig.releasedByStaffUserId,
+      canIssue: elig.canIssue,
+      ineligibilityReasons: elig.ineligibilityReasons,
+      production: elig.production,
+      qc: elig.qc,
+      createdAt: Number(o.createdAt)
+    });
+  }
+  return results;
+}
+
+// server/commercial-release.router.ts
+import { eq as eq38 } from "drizzle-orm";
+var orderId4 = z33.number().int().positive();
+var idempotencyKey2 = z33.string().trim().min(36).max(64);
+function rethrow5(error) {
+  if (error instanceof CommercialReleaseError) {
+    throw new TRPCError24({ code: error.code, message: error.message });
+  }
+  throw error;
+}
+var commercialReleaseRouter = router({
+  queue: requireAnyStaffRole(["admin", "sales_coordinator"]).input(
+    z33.object({
+      search: z33.string().optional(),
+      filter: z33.enum(["all", "eligible", "released", "ineligible"]).optional()
+    }).optional()
+  ).query(async ({ input }) => {
+    try {
+      const orders = await readCommercialReleaseQueue(db, input);
+      return { orders };
+    } catch (error) {
+      rethrow5(error);
+    }
+  }),
+  issue: requireStaffRole("sales_coordinator").input(
+    z33.object({
+      orderId: orderId4,
+      idempotencyKey: idempotencyKey2,
+      notes: z33.string().max(1e3).optional()
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await issueCommercialRelease(db, ctx.staff, input);
+    } catch (error) {
+      rethrow5(error);
+    }
+  }),
+  eligibility: requireAnyStaffRole(["admin", "sales_coordinator"]).input(z33.object({ orderId: orderId4 }).strict()).query(async ({ input }) => {
+    try {
+      return await readCommercialReleaseEligibility(db, input.orderId);
+    } catch (error) {
+      rethrow5(error);
+    }
+  }),
+  getByOrderId: requireAnyStaffRole(["admin", "sales_coordinator"]).input(z33.object({ orderId: orderId4 }).strict()).query(async ({ input }) => {
+    const [release] = await db.select().from(commercialReleases).where(eq38(commercialReleases.doorOrderId, input.orderId)).limit(1);
+    if (!release) return null;
+    return {
+      id: release.id,
+      doorOrderId: release.doorOrderId,
+      releasedByStaffUserId: release.releasedByStaffUserId,
+      releasedAt: release.releasedAt,
+      idempotencyKey: release.idempotencyKey,
+      notes: release.notes,
+      acceptedTotalMinor: release.acceptedTotalMinor.toString(),
+      paidTotalMinor: release.paidTotalMinor.toString(),
+      createdAt: release.createdAt
+    };
+  })
+});
+
+// server/order-doors.router.ts
+import { TRPCError as TRPCError25 } from "@trpc/server";
+import { z as z34 } from "zod/v4";
+var orderId5 = z34.number().int().positive();
+function rethrow6(error) {
+  if (error instanceof OrderDoorDomainError) {
+    throw new TRPCError25({ code: error.code, message: error.message });
+  }
+  throw error;
+}
+var doorSpecSchema = z34.object({
+  model: z34.string().optional(),
+  width: z34.number().positive(),
+  height: z34.number().positive(),
+  direction: z34.enum(["right", "left", "universal", "none"]).optional(),
+  doorColor: z34.string().optional().nullable(),
+  frameColor: z34.string().optional().nullable(),
+  frameType: z34.string().optional().nullable(),
+  edgeType: z34.string().optional().nullable(),
+  lockType: z34.string().optional().nullable(),
+  hingeType: z34.string().optional().nullable(),
+  location: z34.string().optional().nullable(),
+  quantity: z34.number().int().positive().optional(),
+  specialReqs: z34.string().optional().nullable()
+});
+var orderDoorsRouter = router({
+  listByOrderId: staffProcedure.input(z34.object({ orderId: orderId5 }).strict()).query(async ({ input }) => {
+    try {
+      const doors = await listOrderDoors(db, input.orderId);
+      return { doors };
+    } catch (error) {
+      rethrow6(error);
+    }
+  }),
+  inspectHistorical: requireAnyStaffRole(["admin", "sales_coordinator", "production_manager"]).input(z34.object({ orderId: orderId5 }).strict()).query(async ({ input }) => {
+    try {
+      return await inspectHistoricalOrderDoors(db, input.orderId);
+    } catch (error) {
+      rethrow6(error);
+    }
+  }),
+  register: requireAnyStaffRole(["admin", "sales_coordinator", "production_manager"]).input(
+    z34.object({
+      orderId: orderId5,
+      doors: z34.array(doorSpecSchema).min(1)
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await db.transaction(async (tx) => {
+        return await ensureOrderDoors(tx, input.orderId, input.doors, {
+          actorStaffUserId: ctx.staff.userId
+        });
+      });
+    } catch (error) {
+      rethrow6(error);
+    }
+  })
+});
+
+// server/delivery.router.ts
+import { TRPCError as TRPCError26 } from "@trpc/server";
+import { z as z35 } from "zod/v4";
+
+// server/delivery.ts
+import { and as and27, desc as desc27, eq as eq39, inArray as inArray6 } from "drizzle-orm";
+var DeliveryDomainError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "DeliveryDomainError";
+    this.code = code;
+  }
+};
+function databaseErrorParts5(error) {
+  const found = [];
+  const queue = [error];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const record = current;
+    found.push({
+      errno: typeof record.errno === "number" ? record.errno : null,
+      code: typeof record.code === "string" ? record.code : "",
+      message: typeof record.message === "string" ? record.message : ""
+    });
+    if ("cause" in record) queue.push(record.cause);
+  }
+  return found;
+}
+function conflictFromDeliveryDatabaseError(error) {
+  for (const part of databaseErrorParts5(error)) {
+    if (part.errno === 1062 || part.code === "ER_DUP_ENTRY" || part.message.includes("Duplicate entry")) {
+      if (part.message.includes("delivery_doors_order_door_id_uq") || part.message.includes("order_door_id")) {
+        return new DeliveryDomainError(
+          "CONFLICT",
+          "\u0623\u062D\u062F \u0627\u0644\u0623\u0628\u0648\u0627\u0628 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u062A\u0645 \u062A\u0633\u0644\u064A\u0645\u0647 \u0645\u0633\u0628\u0642\u0627\u064B \u0641\u064A \u0639\u0645\u0644\u064A\u0629 \u062A\u0633\u0644\u064A\u0645 \u0623\u062E\u0631\u0649"
+        );
+      }
+      if (part.message.includes("deliveries_idempotency_uq") || part.message.includes("idempotency_key")) {
+        return new DeliveryDomainError(
+          "CONFLICT",
+          "\u062A\u0645 \u062A\u0633\u062C\u064A\u0644 \u0639\u0645\u0644\u064A\u0629 \u062A\u0633\u0644\u064A\u0645 \u0628\u0646\u0641\u0633 \u0645\u0641\u062A\u0627\u062D \u0645\u0646\u0639 \u0627\u0644\u062A\u0643\u0631\u0627\u0631"
+        );
+      }
+      return new DeliveryDomainError(
+        "CONFLICT",
+        "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0642\u064A\u062F \u0641\u0631\u064A\u062F \u0623\u062B\u0646\u0627\u0621 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062A\u0633\u0644\u064A\u0645"
+      );
+    }
+    if (part.errno === 1205 || part.errno === 1213 || part.code === "ER_LOCK_WAIT_TIMEOUT" || part.code === "ER_LOCK_DEADLOCK") {
+      return new DeliveryDomainError(
+        "CONFLICT",
+        "\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0642\u0641\u0644 \u0627\u0644\u0633\u062C\u0644\u0627\u062A \u0641\u064A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A\u061B \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629"
+      );
+    }
+  }
+  return null;
+}
+async function readOrderDeliveryStatus(reader, orderId7) {
+  const [order] = await reader.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    customerName: doorOrders.customerName,
+    customerPhone: doorOrders.customerPhone,
+    commercialStatus: doorOrders.commercialStatus,
+    status: doorOrders.status,
+    totalDoors: doorOrders.totalDoors,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor
+  }).from(doorOrders).where(eq39(doorOrders.id, orderId7)).limit(1);
+  if (!order) {
+    throw new DeliveryDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  const ineligibilityReasons = [];
+  if (order.status === "cancelled" || order.commercialStatus === "cancelled") {
+    ineligibilityReasons.push("\u0627\u0644\u0637\u0644\u0628 \u0645\u0644\u063A\u0649 \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u062C\u0631\u0627\u0621 \u062A\u0633\u0644\u064A\u0645 \u0644\u0647");
+  }
+  if (order.commercialStatus === "rejected") {
+    ineligibilityReasons.push("\u0627\u0644\u0637\u0644\u0628 \u0645\u0631\u0641\u0648\u0636 \u062A\u062C\u0627\u0631\u064A\u0627\u064B");
+  }
+  if (order.commercialStatus !== "approved") {
+    ineligibilityReasons.push(
+      `\u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0641\u064A \u062D\u0627\u0644\u0629 \u0627\u0639\u062A\u0645\u0627\u062F \u062A\u062C\u0627\u0631\u064A \u0646\u0647\u0627\u0626\u064A (\u0627\u0644\u062D\u0627\u0644\u0629: ${order.commercialStatus ?? "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"})`
+    );
+  }
+  const [release] = await reader.select({
+    id: commercialReleases.id,
+    releasedAt: commercialReleases.releasedAt,
+    releasedByStaffUserId: commercialReleases.releasedByStaffUserId
+  }).from(commercialReleases).where(eq39(commercialReleases.doorOrderId, orderId7)).limit(1);
+  if (!release) {
+    ineligibilityReasons.push("\u0644\u0645 \u064A\u0635\u062F\u0631 \u0625\u0630\u0646 \u0635\u0631\u0641 \u062A\u062C\u0627\u0631\u064A \u0645\u0639\u062A\u0645\u062F \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628");
+  }
+  const accepted = parseExactMinor(order.acceptedTotalMinor);
+  const totalPaid = await sumConfirmedPayments(reader, orderId7) ?? 0n;
+  const acceptedStr = accepted != null ? minorToString(accepted) : null;
+  const paidStr = minorToString(totalPaid);
+  const fullyPaid = accepted != null && totalPaid >= accepted;
+  const remaining = accepted != null && totalPaid < accepted ? accepted - totalPaid : 0n;
+  const remainingStr = minorToString(remaining);
+  if (accepted == null || accepted <= 0n) {
+    ineligibilityReasons.push("\u0644\u0645 \u064A\u062A\u0645 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u062A\u0639\u0627\u0642\u062F\u064A \u0645\u0642\u0628\u0648\u0644 \u0644\u0644\u0637\u0644\u0628");
+  } else if (!fullyPaid) {
+    ineligibilityReasons.push(
+      `\u0644\u0645 \u064A\u0643\u062A\u0645\u0644 \u0633\u062F\u0627\u062F \u0643\u0627\u0645\u0644 \u0627\u0644\u0645\u0628\u0644\u063A \u0627\u0644\u0645\u0633\u062A\u062D\u0642 \u0644\u0644\u0637\u0644\u0628 (\u0627\u0644\u0645\u062A\u0628\u0642\u064A: ${remainingStr} \u0647\u0644\u0644\u0629)`
+    );
+  }
+  const wos = await reader.select({
+    id: workOrders.id,
+    woNumber: workOrders.woNumber,
+    status: workOrders.status
+  }).from(workOrders).where(eq39(workOrders.orderId, orderId7));
+  const activeWos = wos.filter((w) => w.status !== "cancelled");
+  const qcInspections2 = [];
+  for (const wo of activeWos) {
+    const [latestQc] = await reader.select({
+      id: qcInspections.id,
+      result: qcInspections.result
+    }).from(qcInspections).where(
+      and27(
+        eq39(qcInspections.qcType, "final"),
+        eq39(qcInspections.orderSource, "door_order"),
+        eq39(qcInspections.sourceId, wo.id)
+      )
+    ).orderBy(desc27(qcInspections.id)).limit(1);
+    const res = latestQc?.result ?? "pending";
+    qcInspections2.push({
+      workOrderId: wo.id,
+      woNumber: wo.woNumber,
+      latestResult: res
+    });
+    if (res !== "pass") {
+      ineligibilityReasons.push(
+        `\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 ${wo.woNumber} \u0644\u0645 \u064A\u062C\u062A\u0632 \u0627\u0644\u0641\u062D\u0635 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0644\u0644\u062C\u0648\u062F\u0629 (\u0627\u0644\u0646\u062A\u064A\u062C\u0629: ${res})`
+      );
+    }
+  }
+  const isAllQcPassed = activeWos.length > 0 && qcInspections2.every((i) => i.latestResult === "pass");
+  if (activeWos.length === 0) {
+    ineligibilityReasons.push("\u0644\u0627 \u062A\u0648\u062C\u062F \u0623\u0648\u0627\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628");
+  }
+  const allOrderDoors = await reader.select().from(orderDoors).where(eq39(orderDoors.orderId, orderId7));
+  if (allOrderDoors.length === 0) {
+    ineligibilityReasons.push("\u0644\u0645 \u064A\u062A\u0645 \u062A\u0633\u062C\u064A\u0644 \u0647\u0648\u064A\u0627\u062A \u0627\u0644\u0623\u0628\u0648\u0627\u0628 \u0627\u0644\u0641\u0631\u062F\u064A\u0629 \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0628\u0639\u062F");
+  }
+  const deliveryRows = await reader.select().from(deliveries).where(eq39(deliveries.doorOrderId, orderId7)).orderBy(desc27(deliveries.deliveredAt)) || [];
+  const deliveryDoorRows = await reader.select().from(deliveryDoors).where(eq39(deliveryDoors.doorOrderId, orderId7)) || [];
+  const deliveriesList = Array.isArray(deliveryRows) ? deliveryRows : [];
+  const deliveryDoorList = Array.isArray(deliveryDoorRows) ? deliveryDoorRows : [];
+  const deliveredDoorIdSet = new Set(
+    deliveryDoorList.map((d) => d.orderDoorId)
+  );
+  const remainingDoors = allOrderDoors.filter((d) => !deliveredDoorIdSet.has(d.id)).sort((a, b) => a.doorNumber - b.doorNumber);
+  const deliveriesWithDoors = deliveriesList.map((del) => ({
+    id: del.id,
+    deliveryNumber: del.deliveryNumber,
+    deliveryType: del.deliveryType,
+    status: del.status,
+    deliveredDoorsCount: del.deliveredDoorsCount,
+    recipientName: del.recipientName,
+    recipientPhone: del.recipientPhone,
+    recipientType: del.recipientType,
+    proofOfDeliveryType: del.proofOfDeliveryType,
+    proofOfDeliveryRef: del.proofOfDeliveryRef,
+    deliveredByStaffUserId: del.deliveredByStaffUserId,
+    deliveredAt: del.deliveredAt,
+    notes: del.notes,
+    doors: deliveryDoorList.filter((dd) => dd.deliveryId === del.id).map((dd) => ({
+      orderDoorId: dd.orderDoorId,
+      doorNumber: dd.doorNumber,
+      doorCode: dd.doorCode
+    }))
+  }));
+  const totalDoorsCount = allOrderDoors.length;
+  const deliveredDoorsCount = deliveredDoorIdSet.size;
+  const remainingDoorsCount = remainingDoors.length;
+  let deliveryState = "not_ready";
+  if (ineligibilityReasons.length > 0 && deliveredDoorsCount === 0) {
+    deliveryState = "not_ready";
+  } else if (deliveredDoorsCount === 0 && totalDoorsCount > 0) {
+    deliveryState = "ready_for_delivery";
+  } else if (deliveredDoorsCount > 0 && remainingDoorsCount > 0) {
+    deliveryState = "partially_delivered";
+  } else if (totalDoorsCount > 0 && remainingDoorsCount === 0) {
+    deliveryState = "completed";
+  }
+  const canDeliver = ineligibilityReasons.length === 0 && remainingDoorsCount > 0;
+  return {
+    orderId: orderId7,
+    canonicalNumber: order.canonicalNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    commercialStatus: order.commercialStatus,
+    deliveryState,
+    canDeliver,
+    ineligibilityReasons,
+    totalDoorsCount,
+    deliveredDoorsCount,
+    remainingDoorsCount,
+    commercialRelease: release ? {
+      id: release.id,
+      releasedAt: release.releasedAt,
+      releasedByStaffUserId: release.releasedByStaffUserId
+    } : null,
+    financials: {
+      acceptedTotalMinor: acceptedStr,
+      totalPaidMinor: paidStr,
+      remainingMinor: remainingStr,
+      fullyPaid
+    },
+    qc: {
+      isAllPassed: isAllQcPassed,
+      inspections: qcInspections2
+    },
+    deliveries: deliveriesWithDoors,
+    remainingDoors: remainingDoors.map((d) => ({
+      id: d.id,
+      doorNumber: d.doorNumber,
+      doorCode: d.doorCode,
+      model: d.model,
+      width: d.width,
+      height: d.height,
+      direction: d.direction,
+      doorColor: d.doorColor,
+      frameColor: d.frameColor,
+      location: d.location
+    }))
+  };
+}
+async function readDeliveryQueue(reader, input) {
+  const searchQuery = input?.search?.trim() || "";
+  const filter = input?.filter ?? "all";
+  const releases = await reader.select({
+    id: commercialReleases.id,
+    doorOrderId: commercialReleases.doorOrderId,
+    releasedAt: commercialReleases.releasedAt,
+    releasedByStaffUserId: commercialReleases.releasedByStaffUserId
+  }).from(commercialReleases).orderBy(desc27(commercialReleases.releasedAt));
+  const releaseList = Array.isArray(releases) ? releases : [];
+  const results = [];
+  for (const rel of releaseList) {
+    const [order] = await reader.select({
+      id: doorOrders.id,
+      canonicalNumber: doorOrders.canonicalNumber,
+      customerName: doorOrders.customerName,
+      customerPhone: doorOrders.customerPhone,
+      productName: doorOrders.productName,
+      totalDoors: doorOrders.totalDoors,
+      status: doorOrders.status,
+      commercialStatus: doorOrders.commercialStatus
+    }).from(doorOrders).where(eq39(doorOrders.id, rel.doorOrderId)).limit(1);
+    if (!order) continue;
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      const matchCanonical = order.canonicalNumber?.toLowerCase().includes(q);
+      const matchCustomer = order.customerName?.toLowerCase().includes(q);
+      const matchPhone = order.customerPhone?.toLowerCase().includes(q);
+      if (!matchCanonical && !matchCustomer && !matchPhone) continue;
+    }
+    const status = await readOrderDeliveryStatus(reader, order.id);
+    if (filter === "ready" && status.deliveryState !== "ready_for_delivery") continue;
+    if (filter === "partial" && status.deliveryState !== "partially_delivered") continue;
+    if (filter === "completed" && status.deliveryState !== "completed") continue;
+    if (filter === "not_ready" && status.deliveryState !== "not_ready") continue;
+    results.push({
+      orderId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      productName: order.productName,
+      totalDoors: order.totalDoors,
+      commercialReleaseId: rel.id,
+      releasedAt: rel.releasedAt,
+      deliveryState: status.deliveryState,
+      canDeliver: status.canDeliver,
+      totalDoorsCount: status.totalDoorsCount,
+      deliveredDoorsCount: status.deliveredDoorsCount,
+      remainingDoorsCount: status.remainingDoorsCount,
+      ineligibilityReasons: status.ineligibilityReasons,
+      deliveriesCount: status.deliveries.length,
+      latestDeliveryAt: status.deliveries[0]?.deliveredAt ?? null
+    });
+  }
+  return results;
+}
+async function recordDelivery(tx, input, actor) {
+  const now = Date.now();
+  const orderId7 = input.orderId;
+  if (!input.doorIds || !Array.isArray(input.doorIds) || input.doorIds.length === 0) {
+    throw new DeliveryDomainError("BAD_REQUEST", "\u064A\u062C\u0628 \u062A\u062D\u062F\u064A\u062F \u0628\u0627\u0628 \u0648\u0627\u062D\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644 \u0644\u0644\u062A\u0633\u0644\u064A\u0645");
+  }
+  const [order] = await tx.select({
+    id: doorOrders.id,
+    canonicalNumber: doorOrders.canonicalNumber,
+    commercialStatus: doorOrders.commercialStatus,
+    status: doorOrders.status,
+    totalDoors: doorOrders.totalDoors,
+    acceptedTotalMinor: doorOrders.acceptedTotalMinor
+  }).from(doorOrders).where(eq39(doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) {
+    throw new DeliveryDomainError("NOT_FOUND", "\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062A\u062C\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F");
+  }
+  if (order.status === "cancelled" || order.commercialStatus === "cancelled") {
+    throw new DeliveryDomainError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u062A\u0633\u0644\u064A\u0645 \u0644\u0637\u0644\u0628 \u0645\u0644\u063A\u0649");
+  }
+  if (order.commercialStatus === "rejected") {
+    throw new DeliveryDomainError("CONFLICT", "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u062C\u064A\u0644 \u062A\u0633\u0644\u064A\u0645 \u0644\u0637\u0644\u0628 \u0645\u0631\u0641\u0648\u0636");
+  }
+  if (order.commercialStatus !== "approved") {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      `\u0627\u0644\u0637\u0644\u0628 \u0644\u064A\u0633 \u0641\u064A \u062D\u0627\u0644\u0629 \u0627\u0639\u062A\u0645\u0627\u062F \u062A\u062C\u0627\u0631\u064A \u0646\u0647\u0627\u0626\u064A (\u0627\u0644\u062D\u0627\u0644\u0629: ${order.commercialStatus ?? "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"})`
+    );
+  }
+  const [existingDelivery] = await tx.select().from(deliveries).where(eq39(deliveries.idempotencyKey, input.idempotencyKey)).for("update").limit(1);
+  if (existingDelivery) {
+    const doors = await tx.select({
+      id: deliveryDoors.orderDoorId,
+      doorNumber: deliveryDoors.doorNumber,
+      doorCode: deliveryDoors.doorCode
+    }).from(deliveryDoors).where(eq39(deliveryDoors.deliveryId, existingDelivery.id));
+    const allDoors = await tx.select({ id: orderDoors.id }).from(orderDoors).where(eq39(orderDoors.orderId, orderId7));
+    const allDelivered = await tx.select({ id: deliveryDoors.id }).from(deliveryDoors).where(eq39(deliveryDoors.doorOrderId, orderId7));
+    const remainingCount = Math.max(0, allDoors.length - allDelivered.length);
+    return {
+      delivery: {
+        id: existingDelivery.id,
+        deliveryNumber: existingDelivery.deliveryNumber,
+        deliveryType: existingDelivery.deliveryType,
+        status: existingDelivery.status,
+        deliveredDoorsCount: existingDelivery.deliveredDoorsCount,
+        recipientName: existingDelivery.recipientName,
+        recipientPhone: existingDelivery.recipientPhone,
+        deliveredAt: existingDelivery.deliveredAt
+      },
+      deliveredDoors: doors,
+      isExisting: true,
+      isCompleted: existingDelivery.deliveryType === "final",
+      remainingDoorsCount: remainingCount
+    };
+  }
+  const [release] = await tx.select().from(commercialReleases).where(eq39(commercialReleases.doorOrderId, orderId7)).for("update").limit(1);
+  if (!release) {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0627\u0644\u062A\u0633\u0644\u064A\u0645 \u062F\u0648\u0646 \u0648\u062C\u0648\u062F \u0625\u0630\u0646 \u0635\u0631\u0641 \u062A\u062C\u0627\u0631\u064A \u0635\u0627\u062F\u0631 \u0648\u0645\u0639\u062A\u0645\u062F \u0644\u0644\u0637\u0644\u0628"
+    );
+  }
+  const accepted = parseExactMinor(order.acceptedTotalMinor);
+  if (accepted == null || accepted <= 0n) {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      "\u0644\u0645 \u064A\u062A\u0645 \u062A\u062D\u062F\u064A\u062F \u0625\u062C\u0645\u0627\u0644\u064A \u062A\u0639\u0627\u0642\u062F\u064A \u0645\u0642\u0628\u0648\u0644 \u0644\u0644\u0637\u0644\u0628"
+    );
+  }
+  const totalPaid = await sumConfirmedPayments(tx, orderId7) ?? 0n;
+  if (totalPaid < accepted) {
+    const remaining = accepted - totalPaid;
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      `\u0644\u0645 \u064A\u0643\u062A\u0645\u0644 \u0633\u062F\u0627\u062F \u0627\u0644\u0645\u0628\u0644\u063A \u0627\u0644\u0645\u0633\u062A\u062D\u0642 \u0644\u0644\u0637\u0644\u0628 (\u0627\u0644\u0645\u062A\u0628\u0642\u064A: ${minorToString(remaining)} \u0647\u0644\u0644\u0629)`
+    );
+  }
+  const wos = await tx.select({
+    id: workOrders.id,
+    woNumber: workOrders.woNumber,
+    status: workOrders.status
+  }).from(workOrders).where(eq39(workOrders.orderId, orderId7));
+  const activeWos = wos.filter((w) => w.status !== "cancelled");
+  if (activeWos.length === 0) {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      "\u0644\u0627 \u062A\u0648\u062C\u062F \u0623\u0648\u0627\u0645\u0631 \u062A\u0634\u063A\u064A\u0644 \u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628"
+    );
+  }
+  for (const wo of activeWos) {
+    const [latestQc] = await tx.select({
+      id: qcInspections.id,
+      result: qcInspections.result
+    }).from(qcInspections).where(
+      and27(
+        eq39(qcInspections.qcType, "final"),
+        eq39(qcInspections.orderSource, "door_order"),
+        eq39(qcInspections.sourceId, wo.id)
+      )
+    ).orderBy(desc27(qcInspections.id)).limit(1);
+    if (!latestQc || latestQc.result !== "pass") {
+      throw new DeliveryDomainError(
+        "PRECONDITION_FAILED",
+        `\u0623\u0645\u0631 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 ${wo.woNumber} \u0644\u0645 \u064A\u062C\u062A\u0632 \u0641\u062D\u0635 \u0627\u0644\u062C\u0648\u062F\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064A`
+      );
+    }
+  }
+  const sortedDoorIds = [...new Set(input.doorIds)].sort((a, b) => a - b);
+  const foundDoors = await tx.select().from(orderDoors).where(
+    and27(
+      eq39(orderDoors.orderId, orderId7),
+      inArray6(orderDoors.id, sortedDoorIds)
+    )
+  ).for("update");
+  if (foundDoors.length !== sortedDoorIds.length) {
+    throw new DeliveryDomainError(
+      "BAD_REQUEST",
+      "\u0623\u062D\u062F \u0627\u0644\u0623\u0628\u0648\u0627\u0628 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u0644\u0627 \u064A\u0646\u062A\u0645\u064A \u0644\u0647\u0630\u0627 \u0627\u0644\u0637\u0644\u0628 \u0623\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F"
+    );
+  }
+  const alreadyDeliveredDoors = await tx.select({
+    orderDoorId: deliveryDoors.orderDoorId,
+    doorCode: deliveryDoors.doorCode
+  }).from(deliveryDoors).where(inArray6(deliveryDoors.orderDoorId, sortedDoorIds)).for("update");
+  if (alreadyDeliveredDoors.length > 0) {
+    const deliveredCodes = alreadyDeliveredDoors.map((d) => d.doorCode).join(", ");
+    throw new DeliveryDomainError(
+      "CONFLICT",
+      `\u062A\u0645 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u0623\u0628\u0648\u0627\u0628 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0645\u0633\u0628\u0642\u0627\u064B \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0633\u0644\u064A\u0645\u0647\u0627 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649: ${deliveredCodes}`
+    );
+  }
+  const allOrderDoors = await tx.select({ id: orderDoors.id }).from(orderDoors).where(eq39(orderDoors.orderId, orderId7));
+  const priorDeliveries = await tx.select({ id: deliveries.id }).from(deliveries).where(eq39(deliveries.doorOrderId, orderId7));
+  const priorDeliveredDoors = await tx.select({ id: deliveryDoors.id }).from(deliveryDoors).where(eq39(deliveryDoors.doorOrderId, orderId7));
+  const totalOrderDoorsCount = allOrderDoors.length;
+  const newCumulativeDelivered = priorDeliveredDoors.length + foundDoors.length;
+  const isFinalBatch = newCumulativeDelivered >= totalOrderDoorsCount;
+  const deliveryType = isFinalBatch ? "final" : "partial";
+  const deliveryIndex = priorDeliveries.length + 1;
+  const canonical = order.canonicalNumber || `SND-${orderId7}`;
+  const deliveryNumber = `${canonical}-DEL-${String(deliveryIndex).padStart(2, "0")}`;
+  const deliveredAt = input.deliveredAt || now;
+  const [insertResult] = await tx.insert(deliveries).values({
+    doorOrderId: orderId7,
+    commercialReleaseId: release.id,
+    deliveryNumber,
+    deliveryType,
+    status: "completed",
+    deliveredDoorsCount: foundDoors.length,
+    recipientName: input.recipientName.trim(),
+    recipientPhone: input.recipientPhone.trim(),
+    recipientType: input.recipientType || "customer",
+    proofOfDeliveryType: input.proofOfDeliveryType || "signature",
+    proofOfDeliveryRef: input.proofOfDeliveryRef?.trim() || null,
+    deliveredByStaffUserId: actor.userId,
+    deliveredAt,
+    notes: input.notes?.trim() || null,
+    idempotencyKey: input.idempotencyKey,
+    createdAt: now,
+    updatedAt: now
+  });
+  let deliveryId = Number(insertResult?.insertId);
+  if (!Number.isFinite(deliveryId) || deliveryId <= 0) {
+    const [fetched] = await tx.select({ id: deliveries.id }).from(deliveries).where(eq39(deliveries.idempotencyKey, input.idempotencyKey)).limit(1);
+    deliveryId = fetched?.id ?? 1;
+  }
+  for (const door of foundDoors) {
+    await tx.insert(deliveryDoors).values({
+      deliveryId,
+      doorOrderId: orderId7,
+      orderDoorId: door.id,
+      doorNumber: door.doorNumber,
+      doorCode: door.doorCode,
+      deliveredAt,
+      createdAt: now
+    });
+  }
+  if (isFinalBatch) {
+    await tx.update(doorOrders).set({
+      status: "delivered"
+    }).where(eq39(doorOrders.id, orderId7));
+  }
+  await tx.insert(auditEvents).values({
+    eventType: "order.delivery.recorded",
+    entityType: "door_order",
+    entityId: orderId7,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId: actor.userId,
+    occurredAt: now,
+    beforeJson: null,
+    afterJson: {
+      deliveryId,
+      deliveryNumber,
+      deliveryType,
+      deliveredDoorsCount: foundDoors.length,
+      doorCodes: foundDoors.map((d) => d.doorCode),
+      recipientName: input.recipientName,
+      isCompleted: isFinalBatch,
+      remainingDoorsCount: Math.max(0, totalOrderDoorsCount - newCumulativeDelivered)
+    }
+  });
+  return {
+    delivery: {
+      id: deliveryId,
+      deliveryNumber,
+      deliveryType,
+      status: "completed",
+      deliveredDoorsCount: foundDoors.length,
+      recipientName: input.recipientName,
+      recipientPhone: input.recipientPhone,
+      deliveredAt
+    },
+    deliveredDoors: foundDoors.map((d) => ({
+      id: d.id,
+      doorNumber: d.doorNumber,
+      doorCode: d.doorCode
+    })),
+    isExisting: false,
+    isCompleted: isFinalBatch,
+    remainingDoorsCount: Math.max(0, totalOrderDoorsCount - newCumulativeDelivered)
+  };
+}
+
+// server/delivery.router.ts
+var orderId6 = z35.number().int().positive();
+function rethrow7(error) {
+  if (error instanceof DeliveryDomainError) {
+    throw new TRPCError26({ code: error.code, message: error.message });
+  }
+  const mapped = conflictFromDeliveryDatabaseError(error);
+  if (mapped) {
+    throw new TRPCError26({ code: mapped.code, message: mapped.message });
+  }
+  throw error;
+}
+var deliveryRouter = router({
+  queue: requireAnyStaffRole(["admin", "production_manager"]).input(
+    z35.object({
+      search: z35.string().optional(),
+      filter: z35.enum(["all", "ready", "partial", "completed", "not_ready"]).optional()
+    }).optional()
+  ).query(async ({ input }) => {
+    try {
+      const orders = await readDeliveryQueue(db, input);
+      return { orders };
+    } catch (error) {
+      rethrow7(error);
+    }
+  }),
+  getStatus: requireAnyStaffRole(["admin", "production_manager"]).input(z35.object({ orderId: orderId6 }).strict()).query(async ({ input }) => {
+    try {
+      return await readOrderDeliveryStatus(db, input.orderId);
+    } catch (error) {
+      rethrow7(error);
+    }
+  }),
+  record: requireStaffRole("production_manager").input(
+    z35.object({
+      orderId: orderId6,
+      doorIds: z35.array(z35.number().int().positive()).min(1, "\u064A\u062C\u0628 \u062A\u062D\u062F\u064A\u062F \u0628\u0627\u0628 \u0648\u0627\u062D\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644"),
+      recipientName: z35.string().min(1, "\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u0644\u0645 \u0645\u0637\u0644\u0648\u0628"),
+      recipientPhone: z35.string().min(1, "\u0631\u0642\u0645 \u0647\u0627\u062A\u0641 \u0627\u0644\u0645\u0633\u062A\u0644\u0645 \u0645\u0637\u0644\u0648\u0628"),
+      recipientType: z35.enum(["customer", "representative", "driver", "contractor"]).optional().default("customer"),
+      proofOfDeliveryType: z35.enum(["signature", "signed_receipt", "photo", "otp"]).optional().default("signature"),
+      proofOfDeliveryRef: z35.string().optional().nullable(),
+      deliveredAt: z35.number().int().positive().optional(),
+      notes: z35.string().optional().nullable(),
+      idempotencyKey: z35.string().min(16).max(64)
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      return await db.transaction(async (tx) => {
+        return await recordDelivery(
+          tx,
+          {
+            orderId: input.orderId,
+            doorIds: input.doorIds,
+            recipientName: input.recipientName,
+            recipientPhone: input.recipientPhone,
+            recipientType: input.recipientType,
+            proofOfDeliveryType: input.proofOfDeliveryType,
+            proofOfDeliveryRef: input.proofOfDeliveryRef,
+            deliveredAt: input.deliveredAt,
+            notes: input.notes,
+            idempotencyKey: input.idempotencyKey
+          },
+          { userId: ctx.staff.userId }
+        );
+      });
+    } catch (error) {
+      rethrow7(error);
+    }
+  })
+});
+
+// server/rework.router.ts
+import { z as z36 } from "zod/v4";
+import { TRPCError as TRPCError27 } from "@trpc/server";
+import { eq as eq40, and as and28, desc as desc28 } from "drizzle-orm";
+var responsibleTeamZod = z36.enum([
+  "laminating",
+  "cutting",
+  "auto_line",
+  "frame_architrave",
+  "packing"
+]);
+var reworkStatusZod = z36.enum([
+  "assigned",
+  "in_progress",
+  "completed",
+  "verified",
+  "cancelled"
+]);
+var teamSelectorZod = z36.enum([
+  "all",
+  "laminating",
+  "cutting",
+  "auto_line",
+  "frame_architrave",
+  "packing"
+]);
+async function enrichTickets(rawTickets) {
+  if (!Array.isArray(rawTickets) || rawTickets.length === 0) return [];
+  const woIds = Array.from(new Set(rawTickets.map((t2) => t2.workOrderId).filter((id) => typeof id === "number")));
+  const doorIds = Array.from(
+    new Set(rawTickets.map((t2) => t2.orderDoorId).filter((id) => typeof id === "number"))
+  );
+  const woMap = /* @__PURE__ */ new Map();
+  for (const id of woIds) {
+    let wo;
+    if (typeof db.select === "function") {
+      const rows = await db.select().from(schema_exports.workOrders).where(eq40(schema_exports.workOrders.id, id)).limit(1);
+      wo = rows[0];
+    } else if (db.query?.workOrders) {
+      const rows = await db.query.workOrders.findMany({ where: eq40(schema_exports.workOrders.id, id), limit: 1 });
+      wo = rows[0];
+    }
+    if (wo) woMap.set(id, wo);
+  }
+  const doorMap = /* @__PURE__ */ new Map();
+  for (const id of doorIds) {
+    let door;
+    if (typeof db.select === "function") {
+      const rows = await db.select().from(schema_exports.orderDoors).where(eq40(schema_exports.orderDoors.id, id)).limit(1);
+      door = rows[0];
+    } else if (db.query?.orderDoors) {
+      const rows = await db.query.orderDoors.findMany({ where: eq40(schema_exports.orderDoors.id, id), limit: 1 });
+      door = rows[0];
+    }
+    if (door) doorMap.set(id, door);
+  }
+  return rawTickets.map((t2) => {
+    const wo = woMap.get(t2.workOrderId);
+    const door = t2.orderDoorId ? doorMap.get(t2.orderDoorId) : null;
+    return {
+      ...t2,
+      woNumber: wo?.woNumber ?? `WO-${t2.workOrderId}`,
+      distributorName: wo?.distributorName ?? "",
+      doorNumber: door?.doorNumber ?? null,
+      doorCode: door?.doorCode ?? null,
+      doorModel: door?.model ?? null,
+      doorDimensions: door ? `${door.width} \xD7 ${door.height} \u0645\u0645` : null
+    };
+  });
+}
+function handleDomainError(err) {
+  if (err instanceof ReworkDomainError) {
+    throw new TRPCError27({
+      code: err.code,
+      message: err.message
+    });
+  }
+  if (err instanceof TRPCError27) {
+    throw err;
+  }
+  const message = err instanceof Error ? err.message : "\u062E\u0637\u0623 \u063A\u064A\u0631 \u0645\u062A\u0648\u0642\u0639 \u0641\u064A \u0646\u0638\u0627\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644";
+  throw new TRPCError27({
+    code: "INTERNAL_SERVER_ERROR",
+    message
+  });
+}
+var reworkRouter = router({
+  // ── إنشاء تذكرة إعادة عمل مستقلة (مدير الإنتاج أو الإدارة) ────────────
+  createTicket: requireAnyStaffRole(["admin", "production_manager"]).input(
+    z36.object({
+      orderId: z36.number().int().positive(),
+      workOrderId: z36.number().int().positive(),
+      qcInspectionId: z36.number().int().positive(),
+      orderDoorId: z36.number().int().positive().optional(),
+      responsibleTeam: responsibleTeamZod,
+      defectType: z36.string().min(1, "\u0646\u0648\u0639 \u0627\u0644\u0639\u064A\u0628 \u0645\u0637\u0644\u0648\u0628"),
+      defectDescription: z36.string().min(1, "\u0648\u0635\u0641 \u0627\u0644\u0639\u064A\u0628 \u0645\u0637\u0644\u0648\u0628")
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb) => cb(db);
+      return await runTx(async (tx) => {
+        return await createReworkTicket(tx, {
+          ...input,
+          assignedByStaffUserId: ctx.staff.userId
+        });
+      });
+    } catch (err) {
+      handleDomainError(err);
+    }
+  }),
+  // ── بدء الإصلاح بواسطة الفريق المخول ───────────────────────────────
+  startRepair: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z36.object({
+      ticketId: z36.number().int().positive()
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb) => cb(db);
+      return await runTx(async (tx) => {
+        return await startTicketRepair(tx, {
+          ticketId: input.ticketId,
+          staffUser: { id: ctx.staff.userId, roles: ctx.staff.roles }
+        });
+      });
+    } catch (err) {
+      handleDomainError(err);
+    }
+  }),
+  // ── تسجيل اكتمال الإصلاح وملاحظاته ─────────────────────────────────
+  completeRepair: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z36.object({
+      ticketId: z36.number().int().positive(),
+      resolutionNotes: z36.string().min(1, "\u0645\u0644\u0627\u062D\u0638\u0627\u062A \u0627\u0644\u0625\u0635\u0644\u0627\u062D \u0645\u0637\u0644\u0648\u0628\u0629")
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb) => cb(db);
+      return await runTx(async (tx) => {
+        return await completeTicketRepair(tx, {
+          ticketId: input.ticketId,
+          resolutionNotes: input.resolutionNotes,
+          staffUser: { id: ctx.staff.userId, roles: ctx.staff.roles }
+        });
+      });
+    } catch (err) {
+      handleDomainError(err);
+    }
+  }),
+  // ── إلغاء التذكرة بسبب واضح (مدير الإنتاج فقط وفق وثائق المصنع) ────
+  cancelTicket: requireAnyStaffRole(["production_manager"]).input(
+    z36.object({
+      ticketId: z36.number().int().positive(),
+      reason: z36.string().trim().min(5, "\u0633\u0628\u0628 \u0625\u0644\u063A\u0627\u0621 \u062A\u0630\u0643\u0631\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0639\u0645\u0644 \u0645\u0637\u0644\u0648\u0628 \u0648\u064A\u062C\u0628 \u0623\u0644\u0627 \u064A\u0642\u0644 \u0639\u0646 5 \u0623\u062D\u0631\u0641 \u0644\u062A\u0648\u0636\u064A\u062D \u0627\u0644\u0645\u0628\u0631\u0631 \u0627\u0644\u0641\u0646\u064A")
+    }).strict()
+  ).mutation(async ({ input, ctx }) => {
+    try {
+      const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb) => cb(db);
+      return await runTx(async (tx) => {
+        return await cancelTicketRepair(tx, {
+          ticketId: input.ticketId,
+          reason: input.reason,
+          staffUser: { id: ctx.staff.userId, roles: ctx.staff.roles }
+        });
+      });
+    } catch (err) {
+      handleDomainError(err);
+    }
+  }),
+  // ── عرض التذاكر حسب أمر التشغيل ───────────────────────────────────
+  listByWorkOrder: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z36.object({
+      workOrderId: z36.number().int().positive()
+    }).strict()
+  ).query(async ({ input }) => {
+    let rawTickets = [];
+    if (typeof db.select === "function") {
+      rawTickets = await db.select().from(schema_exports.reworkTickets).where(eq40(schema_exports.reworkTickets.workOrderId, input.workOrderId)).orderBy(desc28(schema_exports.reworkTickets.id));
+    } else {
+      rawTickets = await db.query.reworkTickets.findMany({
+        where: eq40(schema_exports.reworkTickets.workOrderId, input.workOrderId),
+        orderBy: [desc28(schema_exports.reworkTickets.id)]
+      });
+    }
+    return await enrichTickets(rawTickets);
+  }),
+  // ── عرض التذاكر حسب الفريق ─────────────────────────────────────────
+  listByTeam: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z36.object({
+      team: teamSelectorZod.default("all"),
+      status: reworkStatusZod.optional()
+    }).strict()
+  ).query(async ({ input, ctx }) => {
+    if (input.team === "all") {
+      if (!ctx.staff.roles.includes("admin") && !ctx.staff.roles.includes("production_manager")) {
+        throw new TRPCError27({
+          code: "FORBIDDEN",
+          message: "\u0627\u0633\u062A\u0639\u0631\u0627\u0636 \u062A\u0630\u0627\u0643\u0631 \u0643\u0627\u0641\u0629 \u0627\u0644\u0641\u0631\u0642 \u0645\u062A\u0627\u062D \u0641\u0642\u0637 \u0644\u0645\u062F\u064A\u0631 \u0627\u0644\u0625\u0646\u062A\u0627\u062C \u0623\u0648 \u0627\u0644\u0625\u062F\u0627\u0631\u0629"
+        });
+      }
+    } else if (!mayPerformReworkAction(ctx.staff.roles, input.team)) {
+      throw new TRPCError27({
+        code: "FORBIDDEN",
+        message: `\u0644\u064A\u0633\u062A \u0644\u062F\u064A\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0633\u062A\u0639\u0631\u0627\u0636 \u062A\u0630\u0627\u0643\u0631 \u0641\u0631\u064A\u0642 ${input.team}`
+      });
+    }
+    let rawTickets = [];
+    if (typeof db.select === "function") {
+      const conditions = [];
+      if (input.team !== "all") {
+        conditions.push(eq40(schema_exports.reworkTickets.responsibleTeam, input.team));
+      }
+      if (input.status) {
+        conditions.push(eq40(schema_exports.reworkTickets.status, input.status));
+      }
+      rawTickets = await db.select().from(schema_exports.reworkTickets).where(conditions.length > 0 ? and28(...conditions) : void 0).orderBy(desc28(schema_exports.reworkTickets.id));
+    } else {
+      if (input.team === "all") {
+        rawTickets = await db.query.reworkTickets.findMany({
+          where: input.status ? eq40(schema_exports.reworkTickets.status, input.status) : void 0,
+          orderBy: [desc28(schema_exports.reworkTickets.id)]
+        });
+      } else {
+        rawTickets = await db.query.reworkTickets.findMany({
+          where: input.status ? and28(
+            eq40(schema_exports.reworkTickets.responsibleTeam, input.team),
+            eq40(schema_exports.reworkTickets.status, input.status)
+          ) : eq40(schema_exports.reworkTickets.responsibleTeam, input.team),
+          orderBy: [desc28(schema_exports.reworkTickets.id)]
+        });
+      }
+    }
+    return await enrichTickets(rawTickets);
+  }),
+  // ── عرض التذاكر المنتظرة لإعادة الفحص (completed) ─────────────────
+  listPendingReinspection: requireAnyStaffRole(["admin", "production_manager"]).query(
+    async () => {
+      let rawTickets = [];
+      if (typeof db.select === "function") {
+        rawTickets = await db.select().from(schema_exports.reworkTickets).where(eq40(schema_exports.reworkTickets.status, "completed")).orderBy(desc28(schema_exports.reworkTickets.id));
+      } else {
+        rawTickets = await db.query.reworkTickets.findMany({
+          where: eq40(schema_exports.reworkTickets.status, "completed"),
+          orderBy: [desc28(schema_exports.reworkTickets.id)]
+        });
+      }
+      return await enrichTickets(rawTickets);
+    }
+  ),
+  // ── ملخص تذاكر أمر التشغيل ────────────────────────────────────────
+  getSummary: requireAnyStaffRole([
+    "admin",
+    "production_manager",
+    "laminating",
+    "cutting",
+    "auto_line",
+    "frame_architrave",
+    "packing"
+  ]).input(
+    z36.object({
+      workOrderId: z36.number().int().positive()
+    }).strict()
+  ).query(async ({ input }) => {
+    return await getWorkOrderReworkSummary(db, input.workOrderId);
+  })
+});
+
+// server/canonical-order-number.ts
+import { eq as eq41, sql as sql9 } from "drizzle-orm";
+
+// server/factory-time.ts
+var FACTORY_TIME_ZONE = "Asia/Riyadh";
+function factoryCalendarYear(now, timeZone = FACTORY_TIME_ZONE) {
+  if (Number.isNaN(now.getTime())) {
+    throw new Error("factory clock time is invalid");
+  }
+  const yearText = new Intl.DateTimeFormat("en-US-u-ca-gregory", {
+    timeZone,
+    year: "numeric"
+  }).format(now);
+  const year = Number(yearText);
+  if (!Number.isInteger(year) || year < 1e3 || year > 9999) {
+    throw new Error(`factory calendar year is invalid: ${yearText}`);
+  }
+  return year;
+}
+
+// server/canonical-order-number.ts
+var CANONICAL_ORDER_SEQUENCE_MAX = 999999;
+var CanonicalSequenceExhaustedError = class extends Error {
+  constructor(year) {
+    super(
+      `canonical order sequence for ${year} exceeds ${CANONICAL_ORDER_SEQUENCE_MAX}`
+    );
+    this.name = "CanonicalSequenceExhaustedError";
+    this.year = year;
+  }
+};
+function nextCanonicalSequence(year, lastValue) {
+  if (!Number.isInteger(year) || year < 1e3 || year > 9999) {
+    throw new Error("factory year must be a four-digit integer");
+  }
+  if (!Number.isInteger(lastValue) || lastValue < 0) {
+    throw new Error("order number counter last_value is invalid");
+  }
+  const next = lastValue + 1;
+  if (next > CANONICAL_ORDER_SEQUENCE_MAX) {
+    throw new CanonicalSequenceExhaustedError(year);
+  }
+  return next;
+}
+function formatCanonicalOrderNumber(year, sequence) {
+  if (!Number.isInteger(year) || year < 1e3 || year > 9999) {
+    throw new Error("factory year must be a four-digit integer");
+  }
+  if (!Number.isInteger(sequence) || sequence < 1) {
+    throw new Error("canonical sequence must be a positive integer");
+  }
+  if (sequence > CANONICAL_ORDER_SEQUENCE_MAX) {
+    throw new CanonicalSequenceExhaustedError(year);
+  }
+  return `SD-${year}-${String(sequence).padStart(6, "0")}`;
+}
+async function allocateCanonicalOrderNumber(tx, now = /* @__PURE__ */ new Date()) {
+  const year = factoryCalendarYear(now, FACTORY_TIME_ZONE);
+  const updatedAt = now.getTime();
+  await tx.insert(orderNumberCounters).values({
+    year,
+    lastValue: 0,
+    updatedAt
+  }).onDuplicateKeyUpdate({
+    set: { year: sql9`${orderNumberCounters.year}` }
+  });
+  const [counter] = await tx.select({ lastValue: orderNumberCounters.lastValue }).from(orderNumberCounters).where(eq41(orderNumberCounters.year, year)).for("update").limit(1);
+  if (!counter || !Number.isInteger(counter.lastValue)) {
+    throw new Error(`order number counter for ${year} was not initialized`);
+  }
+  const next = nextCanonicalSequence(year, counter.lastValue);
+  await tx.update(orderNumberCounters).set({ lastValue: next, updatedAt }).where(eq41(orderNumberCounters.year, year));
+  return formatCanonicalOrderNumber(year, next);
+}
+
+// server/factory-order-create.ts
+var FACTORY_ORDER_CREATED_EVENT = "order.created";
+function insertIdOf7(result) {
+  const header = Array.isArray(result) ? result[0] : result;
+  const insertId = Number(header?.insertId);
+  return Number.isInteger(insertId) && insertId > 0 ? insertId : 0;
+}
+async function insertCanonicalFactoryOrder(tx, input, actorStaffUserId, now = Date.now()) {
+  if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
+    throw new Error("factory order actor is missing");
+  }
+  const canonicalNumber = await allocateCanonicalOrderNumber(tx, new Date(now));
+  const inserted = await tx.insert(doorOrders).values({
+    customerName: input.customerName,
+    customerPhone: input.customerPhone,
+    customerEmail: input.customerEmail,
+    productId: input.productId,
+    productName: input.productName,
+    totalDoors: input.totalDoors,
+    selections: input.selections,
+    subSelections: input.subSelections,
+    dimensions: input.dimensions,
+    basePrice: input.basePrice,
+    totalPrice: input.totalPrice,
+    notes: input.notes,
+    status: "new",
+    canonicalNumber,
+    commercialStatus: "draft",
+    materialState: "not_started",
+    createdAt: now,
+    updatedAt: now
+  });
+  const orderId7 = insertIdOf7(inserted);
+  if (orderId7 <= 0) throw new Error("door order id was not created");
+  await tx.insert(auditEvents).values({
+    eventType: FACTORY_ORDER_CREATED_EVENT,
+    entityType: "door_order",
+    entityId: orderId7,
+    canonicalNumber,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: null,
+    afterJson: {
+      commercialStatus: "draft",
+      materialState: "not_started"
+    }
+  });
+  return { id: orderId7, canonicalNumber };
+}
 
 // server/routers.ts
 async function notifyOwner(title, content) {
@@ -9599,6 +17567,21 @@ async function notifyOwner(title, content) {
     });
   } catch {
   }
+}
+var LEGACY_MANAGED_ORDER = "\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0639\u062F\u064A\u0644 \u0637\u0644\u0628 \u0639\u0644\u0649 \u062F\u0648\u0631\u0629 \u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062A\u062C\u0627\u0631\u064A\u0629";
+async function lockLegacyOnlyOrder(tx, orderId7) {
+  const [order] = await tx.select({
+    id: schema_exports.doorOrders.id,
+    commercialStatus: schema_exports.doorOrders.commercialStatus,
+    notes: schema_exports.doorOrders.notes
+  }).from(schema_exports.doorOrders).where(eq42(schema_exports.doorOrders.id, orderId7)).for("update").limit(1);
+  if (!order) {
+    throw new TRPCError28({ code: "NOT_FOUND", message: "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+  }
+  if (order.commercialStatus != null) {
+    throw new TRPCError28({ code: "CONFLICT", message: LEGACY_MANAGED_ORDER });
+  }
+  return order;
 }
 function getStatusForStage(stage) {
   switch (stage) {
@@ -9625,62 +17608,111 @@ function getStatusForStage(stage) {
       return "confirmed";
   }
 }
-var ordersRouter = router({
-  // Create a new door order
-  create: publicProcedure.input(
-    z27.object({
-      customerName: z27.string().min(1),
-      customerPhone: z27.string().min(1),
-      customerEmail: z27.string().email().optional().or(z27.literal("")),
-      productId: z27.string(),
-      productName: z27.string(),
-      totalDoors: z27.number().int().positive().default(1),
-      selections: z27.record(z27.string(), z27.string()),
-      subSelections: z27.record(z27.string(), z27.unknown()),
-      dimensions: z27.record(z27.string(), z27.unknown()).optional(),
-      basePrice: z27.number().default(0),
-      totalPrice: z27.number().default(0),
-      notes: z27.string().optional()
-    })
-  ).mutation(async ({ input, ctx }) => {
-    let resolvedEmail = input.customerEmail || null;
-    if (ctx.userToken) {
-      const now2 = Date.now();
-      const session = await db.query.userSessions.findFirst({
-        where: and15(
-          eq27(schema_exports.userSessions.token, ctx.userToken),
-          gt6(schema_exports.userSessions.expiresAt, now2)
-        )
-      });
-      if (session) {
-        const u = await db.query.users.findFirst({
-          where: eq27(schema_exports.users.id, session.userId)
-        });
-        if (u?.email) resolvedEmail = u.email;
+var commercialCommandInput = z37.object({
+  orderId: z37.number().int().positive()
+});
+function commercialCommandProcedure(roles, command) {
+  return requireAnyStaffRole(roles).input(commercialCommandInput).mutation(async ({ input, ctx }) => {
+    const mapError = (error) => {
+      if (error instanceof CommercialOrderError) {
+        throw new TRPCError28({ code: error.code, message: error.message });
+      }
+      const conflict2 = commercialConflictFromDatabaseError(error);
+      if (conflict2) {
+        throw new TRPCError28({ code: conflict2.code, message: conflict2.message });
+      }
+      throw error;
+    };
+    if (command === "approve") {
+      try {
+        return await runRepeatableTransaction(
+          (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId),
+          isDeadlockError
+        );
+      } catch (error) {
+        mapError(error);
       }
     }
+    try {
+      try {
+        return await db.transaction(
+          (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId)
+        );
+      } catch (error) {
+        if (!isDeadlockError(error)) throw error;
+      }
+      return await db.transaction(
+        (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId)
+      );
+    } catch (error) {
+      mapError(error);
+    }
+  });
+}
+var ordersRouter = router({
+  // Canonical factory orders are created by an individual sales staff session.
+  // The public door wizard does not call this procedure.
+  create: requireAnyStaffRole(["sales_person", "sales_coordinator"]).input(
+    z37.object({
+      customerName: z37.string().min(1),
+      customerPhone: z37.string().min(1),
+      customerEmail: z37.string().email().optional().or(z37.literal("")),
+      productId: z37.string(),
+      productName: z37.string(),
+      totalDoors: z37.number().int().positive().default(1),
+      selections: z37.record(z37.string(), z37.string()),
+      subSelections: z37.record(z37.string(), z37.unknown()),
+      dimensions: z37.record(z37.string(), z37.unknown()).optional(),
+      basePrice: z37.number().default(0),
+      totalPrice: z37.number().default(0),
+      notes: z37.string().optional()
+    }).superRefine((value, ctx) => {
+      for (const issue of factoryConfigIssues({
+        selections: value.selections,
+        subSelections: value.subSelections,
+        dimensions: value.dimensions
+      })) {
+        ctx.addIssue({ code: "custom", message: issue.message, path: [issue.field] });
+      }
+    })
+  ).mutation(async ({ input, ctx }) => {
     const now = Date.now();
-    const [result] = await db.insert(schema_exports.doorOrders).values({
-      customerName: input.customerName,
-      customerPhone: input.customerPhone,
-      customerEmail: resolvedEmail,
-      productId: input.productId,
-      productName: input.productName,
-      totalDoors: input.totalDoors ?? 1,
-      selections: input.selections,
-      subSelections: input.subSelections,
-      dimensions: input.dimensions || null,
-      basePrice: input.basePrice,
-      totalPrice: input.totalPrice,
-      notes: input.notes || null,
-      status: "new",
-      createdAt: now,
-      updatedAt: now
-    });
-    const orderId = result.insertId;
+    let created;
+    try {
+      created = await db.transaction(
+        (tx) => insertCanonicalFactoryOrder(
+          tx,
+          {
+            customerName: input.customerName,
+            customerPhone: input.customerPhone,
+            customerEmail: input.customerEmail || null,
+            productId: input.productId,
+            productName: input.productName,
+            totalDoors: input.totalDoors ?? 1,
+            selections: input.selections,
+            subSelections: input.subSelections,
+            dimensions: input.dimensions ?? null,
+            basePrice: input.basePrice,
+            totalPrice: input.totalPrice,
+            notes: input.notes || null
+          },
+          ctx.staff.userId,
+          now
+        )
+      );
+    } catch (error) {
+      if (error instanceof CanonicalSequenceExhaustedError) {
+        throw new TRPCError28({
+          code: "CONFLICT",
+          message: `\u0623\u0631\u0642\u0627\u0645 \u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0645\u0635\u0646\u0639 \u0644\u0633\u0646\u0629 ${error.year} \u0627\u0633\u062A\u064F\u0646\u0641\u062F\u062A`
+        });
+      }
+      throw error;
+    }
+    const orderId7 = created.id;
     const dimText = input.dimensions ? Object.entries(input.dimensions).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v} \u0633\u0645`).join(" | ") : "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F";
     notifyOwner(
-      `\u{1F6AA} \u0637\u0644\u0628 \u062C\u062F\u064A\u062F #${orderId} \u2014 ${input.productName}`,
+      `\u{1F6AA} \u0637\u0644\u0628 \u062C\u062F\u064A\u062F #${orderId7} \u2014 ${input.productName}`,
       `\u0627\u0644\u0639\u0645\u064A\u0644: ${input.customerName}
 \u0627\u0644\u062C\u0648\u0627\u0644: ${input.customerPhone}${input.customerEmail ? `
 \u0627\u0644\u0628\u0631\u064A\u062F: ${input.customerEmail}` : ""}
@@ -9691,7 +17723,7 @@ var ordersRouter = router({
     );
     if (input.customerEmail) {
       sendOrderConfirmation({
-        orderId,
+        orderId: orderId7,
         customerName: input.customerName,
         customerEmail: input.customerEmail,
         productName: input.productName,
@@ -9701,12 +17733,102 @@ var ordersRouter = router({
         notes: input.notes
       });
     }
-    return { id: orderId, success: true };
+    return {
+      id: orderId7,
+      canonicalNumber: created.canonicalNumber,
+      success: true
+    };
+  }),
+  submitForCoordinatorReview: commercialCommandProcedure(
+    ["sales_person", "sales_coordinator"],
+    "submit_for_coordinator_review"
+  ),
+  submitForAdminReview: commercialCommandProcedure(
+    ["sales_coordinator"],
+    "submit_for_admin_review"
+  ),
+  approve: commercialCommandProcedure(["admin"], "approve"),
+  reject: commercialCommandProcedure(["admin"], "reject"),
+  cancel: commercialCommandProcedure(["admin"], "cancel"),
+  // ── طابور ومراجعة الطلبات التجارية ───────────────────────────
+  commercialQueue: requireAnyStaffRole(["admin", "sales_coordinator", "sales_person"]).input(
+    z37.object({
+      status: z37.enum(["all", "draft", "coordinator_review", "admin_review", "approved", "rejected", "cancelled"]).optional().default("all"),
+      search: z37.string().optional()
+    }).optional()
+  ).query(async ({ input }) => {
+    const statusFilter = input?.status ?? "all";
+    const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+    const rows = await db.select().from(schema_exports.doorOrders).where(isNotNull3(schema_exports.doorOrders.commercialStatus)).orderBy(desc29(schema_exports.doorOrders.createdAt), desc29(schema_exports.doorOrders.id));
+    return rows.filter((row) => {
+      if (statusFilter !== "all" && row.commercialStatus !== statusFilter) return false;
+      if (searchQuery) {
+        const matches = row.canonicalNumber && row.canonicalNumber.toLowerCase().includes(searchQuery) || row.customerName && row.customerName.toLowerCase().includes(searchQuery) || row.customerPhone && row.customerPhone.toLowerCase().includes(searchQuery);
+        if (!matches) return false;
+      }
+      return true;
+    }).map((row) => ({
+      id: row.id,
+      canonicalNumber: row.canonicalNumber,
+      customerName: row.customerName,
+      customerPhone: row.customerPhone,
+      customerEmail: row.customerEmail,
+      productId: row.productId,
+      productName: row.productName,
+      totalDoors: row.totalDoors,
+      basePrice: row.basePrice,
+      totalPrice: row.totalPrice,
+      commercialStatus: row.commercialStatus,
+      materialState: row.materialState,
+      acceptedTotalMinor: row.acceptedTotalMinor ? row.acceptedTotalMinor.toString() : null,
+      approvedBomRuleSetId: row.approvedBomRuleSetId,
+      dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
+      selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt
+    }));
+  }),
+  commercialDetails: requireAnyStaffRole(["admin", "sales_coordinator", "sales_person"]).input(z37.object({ orderId: z37.number().int().positive() }).strict()).query(async ({ input }) => {
+    const [order] = await db.select().from(schema_exports.doorOrders).where(eq42(schema_exports.doorOrders.id, input.orderId)).limit(1);
+    if (!order) {
+      throw new TRPCError28({ code: "NOT_FOUND", message: "\u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F" });
+    }
+    let bomReadiness;
+    try {
+      bomReadiness = await db.transaction((tx) => previewOrderBomReadiness(tx, order.id));
+    } catch (error) {
+      bomReadiness = {
+        ready: false,
+        bound: false,
+        message: error instanceof Error ? error.message : "\u062A\u0639\u0630\u0631 \u062A\u0642\u064A\u064A\u0645 \u062C\u0627\u0647\u0632\u064A\u0629 \u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0645\u0648\u0627\u062F"
+      };
+    }
+    return {
+      id: order.id,
+      canonicalNumber: order.canonicalNumber,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      customerEmail: order.customerEmail,
+      productId: order.productId,
+      productName: order.productName,
+      totalDoors: order.totalDoors,
+      basePrice: order.basePrice,
+      totalPrice: order.totalPrice,
+      commercialStatus: order.commercialStatus,
+      materialState: order.materialState,
+      acceptedTotalMinor: order.acceptedTotalMinor ? order.acceptedTotalMinor.toString() : null,
+      approvedBomRuleSetId: order.approvedBomRuleSetId,
+      dimensions: typeof order.dimensions === "string" ? JSON.parse(order.dimensions || "{}") : order.dimensions,
+      selections: typeof order.selections === "string" ? JSON.parse(order.selections || "{}") : order.selections,
+      bomReadiness,
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt
+    };
   }),
   // Get all orders (admin only)
   list: adminProcedure.input(
-    z27.object({
-      status: z27.enum([
+    z37.object({
+      status: z37.enum([
         "new",
         "reviewing",
         "confirmed",
@@ -9718,8 +17840,8 @@ var ordersRouter = router({
     }).optional()
   ).query(async ({ input }) => {
     const orders = await db.query.doorOrders.findMany({
-      orderBy: [desc23(schema_exports.doorOrders.createdAt)],
-      where: input?.status ? eq27(schema_exports.doorOrders.status, input.status) : ne2(schema_exports.doorOrders.status, "cancelled")
+      orderBy: [desc29(schema_exports.doorOrders.createdAt)],
+      where: input?.status ? eq42(schema_exports.doorOrders.status, input.status) : ne5(schema_exports.doorOrders.status, "cancelled")
     });
     return orders.map((order) => ({
       ...order,
@@ -9730,7 +17852,7 @@ var ordersRouter = router({
   // Dashboard statistics (admin only)
   stats: adminProcedure.query(async () => {
     const allOrders = await db.query.doorOrders.findMany({
-      orderBy: [desc23(schema_exports.doorOrders.createdAt)]
+      orderBy: [desc29(schema_exports.doorOrders.createdAt)]
     });
     const statusCounts = {};
     for (const o of allOrders)
@@ -9799,11 +17921,11 @@ var ordersRouter = router({
     };
   }),
   // Get single order (admin only)
-  getById: adminProcedure.input(z27.object({ id: z27.number() })).query(async ({ input }) => {
+  getById: adminProcedure.input(z37.object({ id: z37.number() })).query(async ({ input }) => {
     const order = await db.query.doorOrders.findFirst({
-      where: eq27(schema_exports.doorOrders.id, input.id)
+      where: eq42(schema_exports.doorOrders.id, input.id)
     });
-    if (!order) throw new TRPCError14({ code: "NOT_FOUND" });
+    if (!order) throw new TRPCError28({ code: "NOT_FOUND" });
     return {
       ...order,
       sizes: typeof order.dimensions === "string" ? JSON.parse(order.dimensions || "{}") : order.dimensions,
@@ -9812,9 +17934,9 @@ var ordersRouter = router({
   }),
   // Update order status (admin only)
   updateStatus: adminProcedure.input(
-    z27.object({
-      id: z27.number(),
-      status: z27.enum([
+    z37.object({
+      id: z37.number(),
+      status: z37.enum([
         "new",
         "reviewing",
         "confirmed",
@@ -9825,16 +17947,33 @@ var ordersRouter = router({
       ])
     })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.doorOrders).set({ status: input.status, updatedAt: Date.now() }).where(eq27(schema_exports.doorOrders.id, input.id));
-    if (input.status === "confirmed") {
+    let result;
+    try {
+      result = await db.transaction(
+        (tx) => applyLegacyDoorStatus(tx, input.id, input.status)
+      );
+    } catch (error) {
+      if (error instanceof CommercialOrderError) {
+        throw new TRPCError28({ code: error.code, message: error.message });
+      }
+      throw error;
+    }
+    if (result.invoiceAllowed) {
       createInvoiceFromOrder(input.id).catch(() => {
       });
     }
     return { success: true };
   }),
   // Delete order (admin only)
-  delete: adminProcedure.input(z27.object({ id: z27.number() })).mutation(async ({ input }) => {
-    await db.delete(schema_exports.doorOrders).where(eq27(schema_exports.doorOrders.id, input.id));
+  delete: adminProcedure.input(z37.object({ id: z37.number() })).mutation(async ({ input }) => {
+    try {
+      await db.transaction((tx) => deleteDoorOrderIfEligible(tx, input.id));
+    } catch (error) {
+      if (error instanceof CommercialOrderError) {
+        throw new TRPCError28({ code: error.code, message: error.message });
+      }
+      throw error;
+    }
     return { success: true };
   }),
   // Dashboard KPIs — aggregates from all admin tables
@@ -9908,91 +18047,88 @@ var ordersRouter = router({
       inventoryLowStockAlerts
     };
   }),
-  // Update workflow stage (admin only)
+  // Update workflow stage (admin only).
+  // Migration debt: this still writes legacy workflow fields only.
+  // It does not change commercial_status, material_state, or canonical_number.
   updateWorkflowStage: adminProcedure.input(
-    z27.object({
-      id: z27.number(),
-      workflowStage: z27.string().max(50),
-      workflowStagesData: z27.record(
-        z27.string(),
-        z27.object({
-          status: z27.enum([
+    z37.object({
+      id: z37.number(),
+      workflowStage: z37.string().max(50),
+      workflowStagesData: z37.record(
+        z37.string(),
+        z37.object({
+          status: z37.enum([
             "pending",
             "in_progress",
             "done",
             "blocked",
             "skipped"
           ]),
-          completedAt: z27.string().optional(),
-          notes: z27.string().optional(),
-          assignee: z27.string().optional()
+          completedAt: z37.string().optional(),
+          notes: z37.string().optional(),
+          assignee: z37.string().optional()
         })
       ).optional(),
-      priority: z27.enum(["normal", "urgent", "vip"]).optional(),
-      expectedDelivery: z27.number().optional(),
-      totalDoors: z27.number().int().optional()
+      priority: z37.enum(["normal", "urgent", "vip"]).optional(),
+      expectedDelivery: z37.number().optional(),
+      totalDoors: z37.number().int().optional()
     })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.doorOrders).set({
-      workflowStage: input.workflowStage,
-      ...input.workflowStagesData !== void 0 && {
-        workflowStagesData: input.workflowStagesData
-      },
-      ...input.priority !== void 0 && { priority: input.priority },
-      ...input.expectedDelivery !== void 0 && {
-        expectedDelivery: input.expectedDelivery
-      },
-      ...input.totalDoors !== void 0 && {
-        totalDoors: input.totalDoors
-      },
-      updatedAt: Date.now()
-    }).where(eq27(schema_exports.doorOrders.id, input.id));
-    const doorOrder = await db.query.doorOrders.findFirst({
-      where: eq27(schema_exports.doorOrders.id, input.id)
-    });
-    if (doorOrder && doorOrder.notes && doorOrder.notes.startsWith("DIST_ORDER_ID:")) {
-      const prefix = doorOrder.notes.split(" - ")[0];
-      const distOrderIdStr = prefix.replace("DIST_ORDER_ID:", "");
-      const distOrderId = parseInt(distOrderIdStr, 10);
-      if (!isNaN(distOrderId)) {
-        const linkedOrders = await db.query.doorOrders.findMany({
-          where: like4(schema_exports.doorOrders.notes, `DIST_ORDER_ID:${distOrderId}%`)
-        });
-        if (linkedOrders.length > 0) {
-          const itemStatuses = linkedOrders.map((o) => getStatusForStage(o.workflowStage || "po_review"));
-          let parentStatus = "confirmed";
-          const allDelivered = itemStatuses.every((s) => s === "delivered");
-          const allShippedOrDelivered = itemStatuses.every((s) => s === "shipped" || s === "delivered");
-          const anyMfgOrHigher = itemStatuses.some((s) => s === "manufacturing" || s === "shipped" || s === "delivered");
-          if (allDelivered) {
-            parentStatus = "delivered";
-          } else if (allShippedOrDelivered) {
-            parentStatus = "shipped";
-          } else if (anyMfgOrHigher) {
-            parentStatus = "manufacturing";
-          } else {
-            parentStatus = "confirmed";
-          }
-          await db.update(schema_exports.distributorOrders).set({ status: parentStatus, updatedAt: Date.now() }).where(eq27(schema_exports.distributorOrders.id, distOrderId));
-        }
+    await db.transaction(async (tx) => {
+      const order = await lockLegacyOnlyOrder(tx, input.id);
+      const now = Date.now();
+      await tx.update(schema_exports.doorOrders).set({
+        workflowStage: input.workflowStage,
+        ...input.workflowStagesData !== void 0 && {
+          workflowStagesData: input.workflowStagesData
+        },
+        ...input.priority !== void 0 && { priority: input.priority },
+        ...input.expectedDelivery !== void 0 && {
+          expectedDelivery: input.expectedDelivery
+        },
+        ...input.totalDoors !== void 0 && {
+          totalDoors: input.totalDoors
+        },
+        updatedAt: now
+      }).where(eq42(schema_exports.doorOrders.id, order.id));
+      if (!order.notes?.startsWith("DIST_ORDER_ID:")) return;
+      const distOrderId = parseInt(order.notes.split(" - ")[0].replace("DIST_ORDER_ID:", ""), 10);
+      if (!Number.isInteger(distOrderId)) return;
+      const linkedOrders = await tx.select({ workflowStage: schema_exports.doorOrders.workflowStage }).from(schema_exports.doorOrders).where(like4(schema_exports.doorOrders.notes, `DIST_ORDER_ID:${distOrderId}%`));
+      if (linkedOrders.length === 0) return;
+      const itemStatuses = linkedOrders.map(
+        (row) => getStatusForStage(row.workflowStage || "po_review")
+      );
+      let parentStatus = "confirmed";
+      if (itemStatuses.every((status) => status === "delivered")) parentStatus = "delivered";
+      else if (itemStatuses.every((status) => status === "shipped" || status === "delivered")) {
+        parentStatus = "shipped";
+      } else if (itemStatuses.some((status) => status === "manufacturing" || status === "shipped" || status === "delivered")) {
+        parentStatus = "manufacturing";
       }
-    }
+      await tx.update(schema_exports.distributorOrders).set({ status: parentStatus, updatedAt: now }).where(eq42(schema_exports.distributorOrders.id, distOrderId));
+    });
     return { success: true };
   }),
-  // Update payment status (admin only)
+  // Update payment status (admin only).
+  // Migration debt: this still writes the legacy payment label only.
+  // It does not gate or perform commercial approval.
   updatePaymentStatus: adminProcedure.input(
-    z27.object({
-      id: z27.number(),
-      paymentStatus: z27.enum(["unpaid", "partial", "paid"])
+    z37.object({
+      id: z37.number(),
+      paymentStatus: z37.enum(["unpaid", "partial", "paid"])
     })
   ).mutation(async ({ input }) => {
-    await db.update(schema_exports.doorOrders).set({ paymentStatus: input.paymentStatus, updatedAt: Date.now() }).where(eq27(schema_exports.doorOrders.id, input.id));
+    await db.transaction(async (tx) => {
+      const order = await lockLegacyOnlyOrder(tx, input.id);
+      await tx.update(schema_exports.doorOrders).set({ paymentStatus: input.paymentStatus, updatedAt: Date.now() }).where(eq42(schema_exports.doorOrders.id, order.id));
+    });
     return { success: true };
   }),
   // ── Analytics — رسوم بيانية محسّنة ──────────────────────────────────────
   analytics: adminProcedure.query(async () => {
     const allOrders = await db.query.doorOrders.findMany({
-      orderBy: [desc23(schema_exports.doorOrders.createdAt)]
+      orderBy: [desc29(schema_exports.doorOrders.createdAt)]
     });
     const now = Date.now();
     const MS_PER_DAY = 864e5;
@@ -10099,6 +18235,14 @@ var ordersRouter = router({
 });
 var appRouter = router({
   bom: bomRouter,
+  bomRules: bomRulesRouter,
+  advance: advanceRouter,
+  reservation: reservationRouter,
+  materialRelease: materialReleaseRouter,
+  commercialRelease: commercialReleaseRouter,
+  orderDoors: orderDoorsRouter,
+  delivery: deliveryRouter,
+  rework: reworkRouter,
   orders: ordersRouter,
   suppliers: suppliersRouter,
   rfq: rfqRouter,
@@ -10108,6 +18252,8 @@ var appRouter = router({
   payments: paymentsRouter,
   zatca: zatcaRouter,
   adminAuth: adminAuthRouter,
+  staffAuth: staffAuthRouter,
+  staffManagement: staffManagementRouter,
   users: usersRouter,
   inventory: inventoryRouter,
   distributorsAdmin: distributorsAdminRouter,
@@ -10127,20 +18273,101 @@ var appRouter = router({
   customerPortal: customerPortalRouter
 });
 
+// server/upload-handler.ts
+import fs from "fs";
+import path from "path";
+var ALLOWED_MIME_TYPES = {
+  jpeg: "jpg",
+  jpg: "jpg",
+  png: "png",
+  webp: "webp",
+  gif: "gif"
+};
+var MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+function readAdminToken(req) {
+  const cookie = req.cookies?.adminSession;
+  const header = req.headers["x-admin-token"];
+  const fromHeader = Array.isArray(header) ? header[0] : header;
+  if (typeof cookie === "string" && cookie.length > 0) return cookie;
+  if (typeof fromHeader === "string" && fromHeader.length > 0) return fromHeader;
+  return void 0;
+}
+async function handleImageUpload(req, res, uploadsDir) {
+  const token = readAdminToken(req);
+  if (!token) {
+    res.status(401).json({ error: "UNAUTHORIZED" });
+    return;
+  }
+  let sessionValid = false;
+  try {
+    sessionValid = await validateAdminSession(token);
+  } catch {
+    res.status(401).json({ error: "UNAUTHORIZED" });
+    return;
+  }
+  if (!sessionValid) {
+    res.status(401).json({ error: "UNAUTHORIZED" });
+    return;
+  }
+  const { data, filename } = req.body;
+  if (!data || !data.startsWith("data:")) {
+    res.status(400).json({ error: "Invalid data" });
+    return;
+  }
+  const matches = data.match(/^data:([^;]+);base64,(.+)$/s);
+  if (!matches) {
+    res.status(400).json({ error: "Invalid base64 data URL" });
+    return;
+  }
+  const mimeType = matches[1].toLowerCase();
+  const base64Data = matches[2];
+  const subtype = mimeType.split("/")[1];
+  const mappedExt = subtype ? ALLOWED_MIME_TYPES[subtype] : void 0;
+  if (!mimeType.startsWith("image/") || !mappedExt) {
+    res.status(415).json({
+      error: "\u0646\u0648\u0639 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645. \u0627\u0644\u0623\u0646\u0648\u0627\u0639 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627: JPEG\u060C PNG\u060C WebP\u060C GIF"
+    });
+    return;
+  }
+  const buffer = Buffer.from(base64Data, "base64");
+  if (buffer.length > MAX_UPLOAD_BYTES) {
+    res.status(413).json({ error: "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (5 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A)" });
+    return;
+  }
+  const rawName = (filename ?? `upload-${Date.now()}`).replace(
+    /[^a-z0-9_-]/gi,
+    "_"
+  );
+  const safeName = rawName.replace(/^_+/, "") || `upload-${Date.now()}`;
+  const finalName = `${safeName}.${mappedExt}`;
+  fs.writeFileSync(path.join(uploadsDir, finalName), buffer);
+  res.json({ url: `/uploads/${finalName}` });
+}
+
 // server/index.ts
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
+var __dirname = path2.dirname(__filename);
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
+  app.use((req, res, next) => {
+    try {
+      decodeURIComponent(req.path);
+      next();
+    } catch {
+      res.status(400).send("Bad Request: Malformed URI");
+    }
+  });
   const server = createServer(app);
   const allowedOrigin = process.env.ALLOWED_ORIGIN;
+  const isExplicitDev = process.env.NODE_ENV === "development";
   app.use(
     cors({
-      origin: process.env.NODE_ENV === "production" ? allowedOrigin || false : true,
+      origin: allowedOrigin ? allowedOrigin : isExplicitDev ? true : false,
       credentials: true
     })
   );
+  const shouldSkipRateLimit = () => process.env.NODE_ENV === "test" && process.env.E2E_TEST === "true";
   const generalLimiter = rateLimit({
     windowMs: 15 * 60 * 1e3,
     // 15 minutes
@@ -10151,7 +18378,8 @@ async function startServer() {
       retryAfter: "15 minutes"
     },
     standardHeaders: true,
-    legacyHeaders: false
+    legacyHeaders: false,
+    skip: shouldSkipRateLimit
   });
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1e3,
@@ -10163,7 +18391,8 @@ async function startServer() {
       retryAfter: "15 minutes"
     },
     standardHeaders: true,
-    legacyHeaders: false
+    legacyHeaders: false,
+    skip: shouldSkipRateLimit
   });
   const uploadLimiter = rateLimit({
     windowMs: 60 * 1e3,
@@ -10179,6 +18408,7 @@ async function startServer() {
   });
   app.use("/api", generalLimiter);
   app.use("/api/trpc/adminAuth", authLimiter);
+  app.use("/api/trpc/staffAuth", authLimiter);
   app.use("/api/trpc/users", authLimiter);
   app.use("/api/trpc/suppliers", authLimiter);
   app.use("/api/trpc/distributors", authLimiter);
@@ -10187,51 +18417,11 @@ async function startServer() {
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: true, limit: "10mb" }));
   app.use(cookieParser());
-  const uploadsDir = path.resolve(__dirname, "..", "uploads");
-  if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+  const uploadsDir = path2.resolve(__dirname, "..", "uploads");
+  if (!fs2.existsSync(uploadsDir)) fs2.mkdirSync(uploadsDir, { recursive: true });
   app.use("/uploads", express.static(uploadsDir));
-  const ALLOWED_MIME_TYPES = {
-    jpeg: "jpg",
-    jpg: "jpg",
-    png: "png",
-    webp: "webp",
-    gif: "gif"
-  };
-  const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
   app.post("/api/upload", (req, res) => {
-    const { data, filename } = req.body;
-    if (!data || !data.startsWith("data:")) {
-      res.status(400).json({ error: "Invalid data" });
-      return;
-    }
-    const matches = data.match(/^data:([^;]+);base64,(.+)$/s);
-    if (!matches) {
-      res.status(400).json({ error: "Invalid base64 data URL" });
-      return;
-    }
-    const mimeType = matches[1].toLowerCase();
-    const base64Data = matches[2];
-    const subtype = mimeType.split("/")[1];
-    const mappedExt = subtype ? ALLOWED_MIME_TYPES[subtype] : void 0;
-    if (!mimeType.startsWith("image/") || !mappedExt) {
-      res.status(415).json({
-        error: "\u0646\u0648\u0639 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645. \u0627\u0644\u0623\u0646\u0648\u0627\u0639 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627: JPEG\u060C PNG\u060C WebP\u060C GIF"
-      });
-      return;
-    }
-    const buffer = Buffer.from(base64Data, "base64");
-    if (buffer.length > MAX_UPLOAD_BYTES) {
-      res.status(413).json({ error: "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (5 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A)" });
-      return;
-    }
-    const rawName = (filename ?? `upload-${Date.now()}`).replace(
-      /[^a-z0-9_-]/gi,
-      "_"
-    );
-    const safeName = rawName.replace(/^_+/, "") || `upload-${Date.now()}`;
-    const finalName = `${safeName}.${mappedExt}`;
-    fs.writeFileSync(path.join(uploadsDir, finalName), buffer);
-    res.json({ url: `/uploads/${finalName}` });
+    void handleImageUpload(req, res, uploadsDir);
   });
   app.use(
     "/api/trpc",
@@ -10244,18 +18434,26 @@ async function startServer() {
         userToken: req.cookies?.userSession,
         supplierToken: req.cookies?.supplierSession,
         distributorToken: req.cookies?.distributorSession,
+        staffToken: staffSessionTokenFromRequest(req),
         req,
         res
       }),
-      onError({ path: path2, error }) {
-        console.error(`[tRPC error] ${path2}:`, error.message, error.cause);
+      onError({ path: path3, error }) {
+        console.error(`[tRPC error] ${path3}:`, error.message, error.cause);
       }
     })
   );
-  const staticPath = process.env.NODE_ENV === "production" ? path.resolve(__dirname, "public") : path.resolve(__dirname, "..", "dist", "public");
+  const staticPath = process.env.NODE_ENV === "production" ? path2.resolve(__dirname, "public") : path2.resolve(__dirname, "..", "dist", "public");
   app.use(express.static(staticPath));
   app.get("*", (_req, res) => {
-    res.sendFile(path.join(staticPath, "index.html"));
+    res.sendFile(path2.join(staticPath, "index.html"));
+  });
+  app.use((err, _req, res, next) => {
+    if (err instanceof URIError) {
+      res.status(400).send("Bad Request");
+      return;
+    }
+    next(err);
   });
   const port = process.env.PORT || (process.env.NODE_ENV === "production" ? 3e3 : 3001);
   server.listen(port, () => {

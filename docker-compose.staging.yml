@@ -1,0 +1,76 @@
+# ==============================================================================
+# SINDEAN Doors ERP — Staging Docker Compose Stack
+# Fully compatible with Coolify Docker Compose deployment and local staging
+# ==============================================================================
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sindian-doors:staging
+    container_name: sindian-doors-staging-app
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - APP_URL=${APP_URL:-http://localhost:3000}
+      - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-http://localhost:3000}
+      # Runtime user (sindian_app) with restricted DML privileges (SELECT, INSERT, UPDATE, DELETE only)
+      - DATABASE_URL=mysql://${APP_DB_USER:-sindian_app}:${APP_DB_PASSWORD:-sindian_app_pass_2026}@db:3306/${DB_NAME:-sindian_doors_staging}
+      # Migration connection string (used by 'node scripts/migrate.mjs' during deployment)
+      - MIGRATION_DATABASE_URL=mysql://${MIGRATION_DB_USER:-sindian_migrator}:${MIGRATION_DB_PASSWORD:-sindian_migrator_pass_2026}@db:3306/${DB_NAME:-sindian_doors_staging}
+      # Admin authentication via Bcrypt hash (mandatory for production/staging)
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - ADMIN_INTERNAL_KEY=${ADMIN_INTERNAL_KEY:-}
+      # Lifecycle safety: Migrations and Seeding do NOT auto-run on daily restarts
+      - RUN_MIGRATIONS=false
+      - RUN_BOOTSTRAP_SEED=false
+    volumes:
+      - sindian-staging-uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - sindian-staging-net
+
+  db:
+    image: mysql:8.0
+    container_name: sindian-doors-staging-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --log-bin-trust-function-creators=1
+    environment:
+      - MYSQL_DATABASE=${DB_NAME:-sindian_doors_staging}
+      - MYSQL_ROOT_PASSWORD=${DB_ROOT_PASSWORD:-sindian_staging_root_pass_2026}
+      - APP_DB_USER=${APP_DB_USER:-sindian_app}
+      - APP_DB_PASSWORD=${APP_DB_PASSWORD:-sindian_app_pass_2026}
+      - MIGRATION_DB_USER=${MIGRATION_DB_USER:-sindian_migrator}
+      - MIGRATION_DB_PASSWORD=${MIGRATION_DB_PASSWORD:-sindian_migrator_pass_2026}
+    volumes:
+      - sindian-staging-mysql-data:/var/lib/mysql
+      # Mount initialization script: automatically validates passwords and creates segregated users
+      - ./scripts/init-staging-db.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - sindian-staging-net
+
+networks:
+  sindian-staging-net:
+    driver: bridge
+
+volumes:
+  sindian-staging-mysql-data:
+    name: sindian-doors-staging-mysql-data
+  sindian-staging-uploads:
+    name: sindian-doors-staging-uploads
