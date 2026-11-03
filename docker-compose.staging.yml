@@ -23,7 +23,6 @@ services:
       - DATABASE_URL=mysql://${APP_DB_USER:-sindian_app}:${APP_DB_PASSWORD:-sindian_app_pass_2026}@db:3306/${DB_NAME:-sindian_doors_staging}
       # Admin authentication via Bcrypt hash (mandatory for production/staging)
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
-      - ADMIN_INTERNAL_KEY=${ADMIN_INTERNAL_KEY:-}
       # Lifecycle safety: Migrations and Seeding do NOT auto-run on daily restarts
       - RUN_MIGRATIONS=false
       - RUN_BOOTSTRAP_SEED=false
