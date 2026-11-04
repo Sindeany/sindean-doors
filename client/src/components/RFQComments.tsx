@@ -188,11 +188,8 @@ export default function RFQComments({ rfqId, viewer, viewerName }: Props) {
     refetch,
     isLoading,
   } = trpc.comments.listByRfq.useQuery(
-    {
-      rfqId,
-      viewerType: viewer.type,
-      supplierId: viewer.id,
-    },
+    // الهوية تُحدد في الخادم من الجلسة؛ لا نرسل نوع القارئ.
+    { rfqId },
     { refetchInterval: 15_000 } // تحديث كل 15 ثانية
   );
 

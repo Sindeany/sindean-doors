@@ -3,22 +3,59 @@
  * يتيح التواصل بين الإدارة والموردين للاستفسارات وتوضيح الشروط
  *
  * Security model:
- * - listByRfq: عام، لكن السيرفر يُخفي التعليقات الداخلية للموردين
- *   ولا يسمح للمورد بتمرير viewerType=admin بدون token صحيح
- * - addByAdmin: يتطلب adminSecret header (بيئة إنتاج: يُستبدل بـ protectedProcedure)
- * - addBySupplier: يتطلب supplierToken صحيح + دعوة مفعّلة
- * - delete: يتطلب adminSecret header
+ * - listByRfq: يتطلب جلسة صالحة. هوية القارئ تُستنتج في الخادم فقط من الكوكي:
+ *   جلسة مدير صالحة = كل التعليقات، جلسة مورد نشط مدعو للطلب = غير الداخلية فقط.
+ *   لا يُقرأ أي حقل من العميل لتحديد الهوية أو الصلاحية.
+ * - addByAdmin / delete: adminProcedure
+ * - addBySupplier: supplierProcedure + دعوة مفعّلة
  */
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { db, schema } from "./db.js";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, gt } from "drizzle-orm";
+import { validateAdminSession } from "./admin-sessions.js";
 import {
+  t,
   publicProcedure,
   adminProcedure,
   supplierProcedure,
   router,
 } from "./trpc.js";
+
+type CommentsViewer =
+  | { kind: "admin" }
+  | { kind: "supplier"; supplierId: number };
+
+/**
+ * Resolves the reader from server-side sessions only.
+ * An admin session wins; otherwise an active supplier session is required.
+ */
+const commentsViewerProcedure = t.procedure.use(async ({ ctx, next }) => {
+  if (ctx.adminToken && (await validateAdminSession(ctx.adminToken))) {
+    const viewer: CommentsViewer = { kind: "admin" };
+    return next({ ctx: { ...ctx, commentsViewer: viewer } });
+  }
+
+  if (ctx.supplierToken) {
+    const session = await db.query.supplierSessions.findFirst({
+      where: and(
+        eq(schema.supplierSessions.token, ctx.supplierToken),
+        gt(schema.supplierSessions.expiresAt, Date.now())
+      ),
+    });
+    if (session) {
+      const supplier = await db.query.suppliers.findFirst({
+        where: eq(schema.suppliers.id, session.supplierId),
+      });
+      if (supplier && supplier.status === "active") {
+        const viewer: CommentsViewer = { kind: "supplier", supplierId: supplier.id };
+        return next({ ctx: { ...ctx, commentsViewer: viewer } });
+      }
+    }
+  }
+
+  throw new TRPCError({ code: "UNAUTHORIZED", message: "يرجى تسجيل الدخول" });
+});
 
 // ── Notification helper ───────────────────────────────────────────────────────
 async function notifyAdminAboutComment(
@@ -52,39 +89,43 @@ async function notifyAdminAboutComment(
 // ── Router ────────────────────────────────────────────────────────────────────
 export const commentsRouter = router({
   // ── جلب تعليقات RFQ ────────────────────────────────────────────────────────
-  listByRfq: publicProcedure
-    .input(
-      z.object({
-        rfqId: z.number(),
-        viewerType: z.enum(["admin", "supplier"]).default("supplier"),
-        supplierId: z.number().optional(),
-        // إذا كان المورد يطلب viewerType=admin، يجب أن يقدم supplierToken صحيح
-        supplierToken: z.string().optional(),
-      })
-    )
-    .query(async ({ input }) => {
-      // تحقق: المورد لا يمكنه طلب viewerType=admin
-      // إذا طلب admin بدون token صحيح → نعامله كـ supplier
-      let effectiveViewerType = input.viewerType;
-      if (
-        input.viewerType === "admin" &&
-        input.supplierId &&
-        input.supplierToken
-      ) {
-        // المورد يحاول رؤية التعليقات الداخلية → نرفض
-        effectiveViewerType = "supplier";
+  // أي حقول إضافية يرسلها عميل قديم (viewerType, supplierId, ...) تُتجاهل ولا تؤثر على الصلاحية.
+  listByRfq: commentsViewerProcedure
+    .input(z.object({ rfqId: z.number().int().positive() }))
+    .query(async ({ input, ctx }) => {
+      const viewer = (ctx as typeof ctx & { commentsViewer: CommentsViewer })
+        .commentsViewer;
+      const isAdminViewer = viewer.kind === "admin";
+
+      if (viewer.kind === "supplier") {
+        const invitation = await db.query.rfqInvitations.findFirst({
+          where: and(
+            eq(schema.rfqInvitations.rfqId, input.rfqId),
+            eq(schema.rfqInvitations.supplierId, viewer.supplierId)
+          ),
+        });
+        if (!invitation) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "غير مصرح لك بعرض تعليقات هذا الطلب",
+          });
+        }
       }
 
       const comments = await db.query.rfqComments.findMany({
-        where: eq(schema.rfqComments.rfqId, input.rfqId),
+        where: isAdminViewer
+          ? eq(schema.rfqComments.rfqId, input.rfqId)
+          : and(
+              eq(schema.rfqComments.rfqId, input.rfqId),
+              eq(schema.rfqComments.isInternal, 0)
+            ),
         orderBy: [desc(schema.rfqComments.createdAt)],
       });
 
-      // الموردون لا يرون التعليقات الداخلية (قرار السيرفر، لا العميل)
-      const filtered =
-        effectiveViewerType === "supplier"
-          ? comments.filter(c => c.isInternal === 0)
-          : comments;
+      // طبقة ثانية: لا يصل أي تعليق داخلي لغير المدير حتى لو تغيّر الاستعلام.
+      const filtered = isAdminViewer
+        ? comments
+        : comments.filter(c => c.isInternal === 0);
 
       // بناء شجرة الردود
       const topLevel = filtered.filter(c => !c.parentId);
