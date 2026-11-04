@@ -21,21 +21,48 @@ function generateSecurePassword() {
 }
 
 export async function runBootstrapSeed(config = {}) {
-  const socketPath = config.socketPath || process.env.DB_SOCKET || "/run/mysqld/mysqld.sock";
-  const user = config.dbUser || process.env.DB_USER || "sindian_migrator";
-  const password = config.dbPassword || process.env.DB_PASSWORD || "";
-  const database = config.dbName || process.env.DB_NAME || "sindian_doors_fresh";
-  const credentialsOutPath = config.credentialsOutPath || null;
+  const databaseUrl = config.databaseUrl || process.env.DATABASE_URL || process.env.MIGRATION_DATABASE_URL;
+  const credentialsOutPath = config.credentialsOutPath || process.env.CREDENTIALS_OUT_PATH || null;
 
-  console.log(`[BOOTSTRAP-SEED] Connecting to database '${database}' on socket '${socketPath}' as '${user}'...`);
+  let conn;
+  let database;
 
-  const conn = await createConnection({
-    socketPath,
-    user,
-    password,
-    database,
-    multipleStatements: false,
-  });
+  if (databaseUrl) {
+    let host = "localhost";
+    let port = "3306";
+    let user = "sindian_migrator";
+    try {
+      const parsed = new URL(databaseUrl);
+      host = parsed.hostname || "localhost";
+      port = parsed.port || "3306";
+      user = parsed.username || "sindian_migrator";
+      database = config.dbName || process.env.DB_NAME || (parsed.pathname ? parsed.pathname.replace(/^\//, "") : "") || "sindian_doors_fresh";
+    } catch {
+      database = config.dbName || process.env.DB_NAME || "sindian_doors_fresh";
+    }
+
+    console.log(`[BOOTSTRAP-SEED] Connecting to database '${database}' via TCP '${host}:${port}' as '${user}'...`);
+
+    conn = await createConnection({
+      uri: databaseUrl,
+      multipleStatements: false,
+    });
+  } else {
+    const socketPath = config.socketPath || process.env.DB_SOCKET || "/run/mysqld/mysqld.sock";
+    const user = config.dbUser || process.env.DB_USER || "sindian_migrator";
+    const password = config.dbPassword || process.env.DB_PASSWORD || "";
+    database = config.dbName || process.env.DB_NAME || "sindian_doors_fresh";
+
+    console.log(`[BOOTSTRAP-SEED] Connecting to database '${database}' on socket '${socketPath}' as '${user}'...`);
+
+    conn = await createConnection({
+      socketPath,
+      user,
+      password,
+      database,
+      multipleStatements: false,
+    });
+  }
 
   const report = {
     database,
@@ -53,6 +80,43 @@ export async function runBootstrapSeed(config = {}) {
   };
 
   try {
+    // -------------------------------------------------------------
+    // Pre-flight Guard: Verify Factory Zero-Order Constraints
+    // Must run immediately after connection and BEFORE any write/insert.
+    // -------------------------------------------------------------
+    console.log("[BOOTSTRAP-SEED] Pre-flight: Verifying factory zero-order constraints...");
+
+    const [orderCount] = await conn.query("SELECT COUNT(*) AS c FROM door_orders");
+    const [woCount] = await conn.query("SELECT COUNT(*) AS c FROM work_orders");
+    const [payCount] = await conn.query("SELECT COUNT(*) AS c FROM order_payments");
+    const [delCount] = await conn.query("SELECT COUNT(*) AS c FROM deliveries");
+    const [crCount] = await conn.query("SELECT COUNT(*) AS c FROM commercial_releases");
+    const [rwkCount] = await conn.query("SELECT COUNT(*) AS c FROM rework_tickets");
+    const [txCount] = await conn.query("SELECT COUNT(*) AS c FROM inventory_transactions");
+
+    const preflight = {
+      doorOrders: Number(orderCount[0].c),
+      workOrders: Number(woCount[0].c),
+      orderPayments: Number(payCount[0].c),
+      deliveries: Number(delCount[0].c),
+      commercialReleases: Number(crCount[0].c),
+      reworkTickets: Number(rwkCount[0].c),
+      inventoryTransactions: Number(txCount[0].c),
+    };
+
+    if (
+      preflight.doorOrders !== 0 ||
+      preflight.workOrders !== 0 ||
+      preflight.orderPayments !== 0 ||
+      preflight.deliveries !== 0 ||
+      preflight.commercialReleases !== 0 ||
+      preflight.reworkTickets !== 0
+    ) {
+      throw new Error(
+        `CRITICAL: Non-zero order/payment/delivery/commercial rows detected! Bootstrap seeding is blocked on databases with existing orders or commercial operations.`
+      );
+    }
+
     const now = Date.now();
     const todayStr = new Date(now).toISOString().slice(0, 10);
 
@@ -89,35 +153,88 @@ export async function runBootstrapSeed(config = {}) {
       }
     ];
 
-    const staffCredentials = [];
     const staffUserMap = new Map();
+    const staffToCreate = [];
 
+    // Query existing accounts to maintain idempotency
     for (const def of staffDefinitions) {
       const [existing] = await conn.query(
         "SELECT id, name, login_name, is_active FROM staff_users WHERE login_name = ?",
         [def.loginName]
       );
+      if (existing.length > 0) {
+        staffUserMap.set(def.loginName, existing[0].id);
+      } else {
+        staffToCreate.push(def);
+      }
+    }
 
-      let userId;
-      let passwordPlain = null;
-      let created = false;
+    const createdStaffLogins = new Set();
 
-      if (existing.length === 0) {
-        passwordPlain = generateSecurePassword();
+    // If any staff accounts need to be created, enforce safe credential storage
+    // BEFORE performing any database INSERT.
+    if (staffToCreate.length > 0) {
+      if (!credentialsOutPath) {
+        throw new Error(
+          `CRITICAL: 'credentialsOutPath' (or CREDENTIALS_OUT_PATH) is required to create ${staffToCreate.length} new staff account(s). Refusing to create accounts without saving credentials.`
+        );
+      }
+
+      if (existsSync(credentialsOutPath)) {
+        throw new Error(
+          `CRITICAL: Credentials file '${credentialsOutPath}' already exists! Refusing to overwrite to prevent credential loss.`
+        );
+      }
+
+      // Pre-generate credentials and bcrypt hashes
+      const staffCredentials = [];
+      const preparedAccounts = [];
+
+      for (const def of staffToCreate) {
+        const passwordPlain = generateSecurePassword();
         const hash = await bcrypt.hash(passwordPlain, 10);
+        staffCredentials.push({
+          loginName: def.loginName,
+          name: def.name,
+          roles: def.roles,
+          password: passwordPlain,
+        });
+        preparedAccounts.push({
+          def,
+          hash,
+        });
+      }
+
+      // Write credentials file to disk first with mode 0600 and exclusive flag 'wx'
+      try {
+        writeFileSync(
+          credentialsOutPath,
+          JSON.stringify(staffCredentials, null, 2),
+          { mode: 0o600, flag: "wx" }
+        );
+        console.log(`[BOOTSTRAP-SEED] Secure credentials for ${staffCredentials.length} new staff account(s) written to: ${credentialsOutPath}`);
+      } catch (fsErr) {
+        throw new Error(
+          `CRITICAL: Failed to write credentials file to '${credentialsOutPath}': ${fsErr.message}. No staff accounts were created in database.`
+        );
+      }
+
+      // Safe to insert into database only after file is persisted to disk
+      for (const { def, hash } of preparedAccounts) {
         const [insertRes] = await conn.query(
           "INSERT INTO staff_users (name, login_name, password_hash, is_active, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
           [def.name, def.loginName, hash, now, now]
         );
-        userId = insertRes.insertId;
-        created = true;
-      } else {
-        userId = existing[0].id;
+        staffUserMap.set(def.loginName, insertRes.insertId);
+        createdStaffLogins.add(def.loginName);
       }
+    }
 
-      staffUserMap.set(def.loginName, userId);
+    // Seed roles idempotently and build report
+    for (const def of staffDefinitions) {
+      const userId = staffUserMap.get(def.loginName);
+      const isNew = createdStaffLogins.has(def.loginName);
 
-      // Seed roles idempotently
       const [existingRoles] = await conn.query(
         "SELECT role FROM staff_user_roles WHERE user_id = ?",
         [userId]
@@ -143,22 +260,8 @@ export async function runBootstrapSeed(config = {}) {
         loginName: def.loginName,
         name: def.name,
         roles: assignedRoles.map((r) => r.role),
-        status: created ? "created" : "already_exists"
+        status: isNew ? "created" : "already_exists",
       });
-
-      if (passwordPlain) {
-        staffCredentials.push({
-          loginName: def.loginName,
-          name: def.name,
-          roles: def.roles,
-          password: passwordPlain
-        });
-      }
-    }
-
-    if (credentialsOutPath && staffCredentials.length > 0) {
-      writeFileSync(credentialsOutPath, JSON.stringify(staffCredentials, null, 2), { mode: 0o600 });
-      console.log(`[BOOTSTRAP-SEED] Secure credentials written to: ${credentialsOutPath}`);
     }
 
     const adminUserId = staffUserMap.get("lab.admin");
@@ -444,38 +547,16 @@ export async function runBootstrapSeed(config = {}) {
     }
 
     // -------------------------------------------------------------
-    // 6. Zero Orders / Zero Factory State Verification
+    // 6. Post-execution Verification & Active Triggers Check
     // -------------------------------------------------------------
-    console.log("[BOOTSTRAP-SEED] Step 6: Verifying factory zero-order constraints...");
+    console.log("[BOOTSTRAP-SEED] Step 6: Verifying final state and triggers...");
 
-    const [orderCount] = await conn.query("SELECT COUNT(*) AS c FROM door_orders");
-    const [woCount] = await conn.query("SELECT COUNT(*) AS c FROM work_orders");
-    const [payCount] = await conn.query("SELECT COUNT(*) AS c FROM order_payments");
-    const [delCount] = await conn.query("SELECT COUNT(*) AS c FROM deliveries");
-    const [crCount] = await conn.query("SELECT COUNT(*) AS c FROM commercial_releases");
-    const [rwkCount] = await conn.query("SELECT COUNT(*) AS c FROM rework_tickets");
-    const [txCount] = await conn.query("SELECT COUNT(*) AS c FROM inventory_transactions");
+    const [finalTxCount] = await conn.query("SELECT COUNT(*) AS c FROM inventory_transactions");
 
     report.verification = {
-      doorOrders: Number(orderCount[0].c),
-      workOrders: Number(woCount[0].c),
-      orderPayments: Number(payCount[0].c),
-      deliveries: Number(delCount[0].c),
-      commercialReleases: Number(crCount[0].c),
-      reworkTickets: Number(rwkCount[0].c),
-      inventoryTransactions: Number(txCount[0].c),
+      ...preflight,
+      inventoryTransactions: Number(finalTxCount[0].c),
     };
-
-    if (
-      report.verification.doorOrders !== 0 ||
-      report.verification.workOrders !== 0 ||
-      report.verification.orderPayments !== 0 ||
-      report.verification.deliveries !== 0 ||
-      report.verification.commercialReleases !== 0 ||
-      report.verification.reworkTickets !== 0
-    ) {
-      throw new Error(`CRITICAL: Non-zero order/payment/delivery rows detected during bootstrap seed!`);
-    }
 
     // Verify all 9 triggers remain active
     const [triggers] = await conn.query(
