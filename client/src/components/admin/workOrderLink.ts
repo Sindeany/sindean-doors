@@ -37,6 +37,23 @@ export function isLinkableCommercialOrder(order: {
   return true;
 }
 
+/**
+ * Orders that may receive a NEW work order: approved on the commercial lifecycle only.
+ * Legacy orders (commercialStatus null, e.g. confirmed distributor orders), drafts, reviews,
+ * rejected, cancelled and delivered orders cannot. Existing work orders of legacy orders continue.
+ * The server decides again under row locks.
+ */
+export function isWorkOrderEligibleOrder(order: {
+  status: string;
+  commercialStatus?: string | null;
+}): boolean {
+  return (
+    isLinkableCommercialOrder(order) &&
+    order.commercialStatus === "approved" &&
+    order.status !== "delivered"
+  );
+}
+
 export function assertSubmittableOrderId(orderId: unknown): number {
   const message = orderSelectionError(orderId);
   if (message !== null || typeof orderId !== "number") {

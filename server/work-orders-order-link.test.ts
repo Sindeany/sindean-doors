@@ -9,6 +9,7 @@ import { getTableName } from "drizzle-orm";
 import {
   assertSubmittableOrderId,
   isLinkableCommercialOrder,
+  isWorkOrderEligibleOrder,
   orderSelectionError,
   parseOrderIdInput,
 } from "@/components/admin/workOrderLink";
@@ -201,27 +202,6 @@ import { DEMO_WORK_ORDER_SEED_DISABLED, workOrderLinkRefusal, workOrdersRouter }
 
 const previousNodeEnv = process.env.NODE_ENV;
 
-const validInput = {
-  orderId: 2,
-  woNumber: "WO-2026-1000",
-  poNumber: "PO-100",
-  distributorName: "عميل اختبار",
-  distributorPhone: "0500000000",
-  issuedAt: 1_700_000_000_000,
-  startDate: "2026-01-01",
-  dueDate: "2026-01-20",
-  status: "issued" as const,
-  priority: "normal" as const,
-  orderType: "standard" as const,
-  totalDoors: 2,
-  totalValue: 100,
-  doors: [],
-  deptTasks: [],
-  supervisorName: "مشرف",
-  notes: "ملاحظة",
-  progressPercent: 0,
-};
-
 function admin() {
   return workOrdersRouter.createCaller({ adminToken: "valid-admin-token" });
 }
@@ -249,226 +229,8 @@ afterEach(() => {
   process.env.NODE_ENV = previousNodeEnv;
 });
 
-describe("work order create contract", () => {
-  it("rejects a missing orderId before touching the database", async () => {
-    memory.orders = [{ id: 1, status: "new", commercialStatus: "approved" }];
-    const { orderId: _ignored, ...withoutOrder } = validInput;
-    await expect(admin().create(withoutOrder as never)).rejects.toMatchObject({
-      code: "BAD_REQUEST",
-    });
-    expect(memory.selects).toEqual([]);
-    expect(memory.inserts).toEqual([]);
-    expect(memory.transactions).toBe(0);
-  });
-
-  it.each([0, -4, 1.5, "8"])("rejects orderId %s", async (orderId) => {
-    memory.orders = [{ id: 8, status: "new", commercialStatus: "approved" }];
-    await expect(admin().create({ ...validInput, orderId } as never)).rejects.toMatchObject({
-      code: "BAD_REQUEST",
-    });
-    expect(memory.inserts).toEqual([]);
-    expect(memory.selects).toEqual([]);
-    expect(memory.transactions).toBe(0);
-  });
-
-  it("rejects a nonexistent commercial order and does not insert a work order", async () => {
-    memory.orders = [{ id: 1, status: "new", commercialStatus: "approved" }];
-    await expect(admin().create({ ...validInput, orderId: 2 })).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      message: "الطلب التجاري غير موجود",
-    });
-    expect(memory.selects).toEqual(["door_orders"]);
-    expect(memory.inserts).toEqual([]);
-  });
-
-  it("rejects a cancelled legacy order and a rejected or cancelled commercial order", async () => {
-    for (const order of [
-      { id: 4, status: "cancelled", commercialStatus: null },
-      { id: 4, status: "confirmed", commercialStatus: "cancelled" },
-      { id: 4, status: "reviewing", commercialStatus: "rejected" },
-    ]) {
-      resetMemory();
-      memory.orders = [order];
-      await expect(admin().create({ ...validInput, orderId: 4 })).rejects.toMatchObject({
-        code: "CONFLICT",
-      });
-      expect(memory.inserts).toEqual([]);
-    }
-  });
-
-  it("stores the selected eligible orderId and never substitutes the first order", async () => {
-    memory.orders = [
-      { id: 1, status: "cancelled", commercialStatus: null },
-      { id: 2, status: "confirmed", commercialStatus: "approved" },
-    ];
-    await expect(admin().create(validInput)).resolves.toEqual({ success: true });
-    expect(memory.inserts).toEqual([
-      expect.objectContaining({
-        table: "work_orders",
-        row: expect.objectContaining({ orderId: 2, woNumber: "WO-2026-1000" }),
-      }),
-    ]);
-    expect(memory.inserts.some(entry => entry.table === "door_orders")).toBe(false);
-  });
-
-  it("accepts a legacy order and a commercial draft because no work-order approval gate exists", async () => {
-    memory.orders = [{ id: 2, status: "new", commercialStatus: null }];
-    await expect(admin().create(validInput)).resolves.toEqual({ success: true });
-
-    resetMemory();
-    memory.orders = [{ id: 2, status: "new", commercialStatus: "draft" }];
-    await expect(admin().create(validInput)).resolves.toEqual({ success: true });
-    expect(memory.inserts[0]?.row).toMatchObject({ orderId: 2 });
-  });
-
-  it("rejects callers who are not the admin, including a distributor or staff token", async () => {
-    memory.orders = [{ id: 2, status: "confirmed", commercialStatus: "approved" }];
-    await expect(
-      workOrdersRouter.createCaller({}).create(validInput)
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    await expect(
-      workOrdersRouter.createCaller({ distributorToken: "customer-session" }).create(validInput)
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    await expect(
-      workOrdersRouter.createCaller({ staffToken: "staff-session" }).create(validInput)
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    expect(memory.selects).toEqual([]);
-    expect(memory.inserts).toEqual([]);
-    expect(memory.transactions).toBe(0);
-  });
-
-  it("maps a foreign-key miss to a not-found error and rethrows unrelated insert failures", async () => {
-    memory.orders = [{ id: 2, status: "confirmed", commercialStatus: "approved" }];
-    memory.insertError = { errno: 1452, code: "ER_NO_REFERENCED_ROW_2" };
-    await expect(admin().create(validInput)).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      message: "الطلب التجاري غير موجود",
-    });
-    expect(memory.inserts).toEqual([]);
-    expect(memory.events.map((event) => event.kind)).toEqual(["lock", "insert", "rollback"]);
-
-    resetMemory();
-    memory.orders = [{ id: 2, status: "confirmed", commercialStatus: "approved" }];
-    memory.insertError = new Error("disk full");
-    await expect(admin().create(validInput)).rejects.toThrow("disk full");
-    expect(memory.inserts).toEqual([]);
-    expect(memory.events.map((event) => event.kind)).toEqual(["lock", "insert", "rollback"]);
-    expect(memory.events.every((event) => event.tx === memory.events[0]?.tx)).toBe(true);
-  });
-});
-
-describe("mocked door_orders row lock", () => {
-  // Deterministic stand-in for InnoDB FOR UPDATE. It does not open MySQL.
-  async function lifecycleCommitsBeforeLock(
-    mutate: (order: OrderRow) => void
-  ): Promise<unknown> {
-    memory.orders = [{ id: 2, status: "confirmed", commercialStatus: "approved" }];
-    const lifecycle = {};
-    await acquireRowLock(2, lifecycle);
-    const waiting = new Promise<void>((resolve) => {
-      memory.onWaiter = resolve;
-    });
-    const pending = admin().create(validInput);
-    const settled = pending.then(
-      (value) => ({ ok: true as const, value }),
-      (error: unknown) => ({ ok: false as const, error })
-    );
-    await waiting;
-    const order = memory.orders.find((row) => row.id === 2);
-    if (!order) throw new Error("order disappeared before the lifecycle commit");
-    mutate(order);
-    releaseRowLocks(lifecycle);
-    const result = await settled;
-    if (result.ok) throw new Error("creation succeeded after the lifecycle commit");
-    return result.error;
-  }
-
-  it("locks the selected order with FOR UPDATE and inserts on that same transaction", async () => {
-    memory.orders = [
-      { id: 1, status: "cancelled", commercialStatus: null },
-      { id: 2, status: "confirmed", commercialStatus: "approved" },
-    ];
-    await expect(admin().create(validInput)).resolves.toEqual({ success: true });
-    expect(memory.events.map((event) => event.kind)).toEqual(["lock", "insert", "commit"]);
-    expect(memory.events[0]?.order).toMatchObject({ id: 2, commercialStatus: "approved" });
-    expect(memory.events.every((event) => event.tx === memory.events[0]?.tx)).toBe(true);
-    expect(memory.inserts).toEqual([
-      expect.objectContaining({
-        table: "work_orders",
-        tx: memory.events[0]?.tx,
-        row: expect.objectContaining({ orderId: 2 }),
-      }),
-    ]);
-    expect(memory.events.findIndex((event) => event.kind === "lock")).toBeLessThan(
-      memory.events.findIndex((event) => event.kind === "insert")
-    );
-  });
-
-  it("rejects creation when cancellation commits before the order lock is acquired", async () => {
-    const error = await lifecycleCommitsBeforeLock((order) => {
-      order.commercialStatus = "cancelled";
-    });
-    expect(error).toMatchObject({
-      code: "CONFLICT",
-      message: "لا يمكن ربط أمر تشغيل بطلب ملغى",
-    });
-    expect(memory.inserts).toEqual([]);
-    expect(memory.events.map((event) => event.kind)).toEqual(["lock", "rollback"]);
-    expect(memory.events[0]?.order?.commercialStatus).toBe("cancelled");
-  });
-
-  it("rejects creation when commercial rejection commits before the order lock is acquired", async () => {
-    const error = await lifecycleCommitsBeforeLock((order) => {
-      order.commercialStatus = "rejected";
-    });
-    expect(error).toMatchObject({
-      code: "CONFLICT",
-      message: "لا يمكن ربط أمر تشغيل بطلب تجاري مرفوض",
-    });
-    expect(memory.inserts).toEqual([]);
-    expect(memory.events[0]?.order?.commercialStatus).toBe("rejected");
-    expect(memory.events.some((event) => event.kind === "insert")).toBe(false);
-  });
-
-  it("keeps a creation that locks the eligible order first, then allows the later lifecycle update", async () => {
-    memory.orders = [{ id: 2, status: "confirmed", commercialStatus: "approved" }];
-    let resumeCreate!: () => void;
-    memory.pauseAfterLock = new Promise<void>((resolve) => {
-      resumeCreate = resolve;
-    });
-    const locked = new Promise<void>((resolve) => {
-      memory.onLocked = resolve;
-    });
-    const pending = admin().create(validInput);
-    await locked;
-
-    const lifecycle = {};
-    let lifecycleEntered = false;
-    const lifecycleDone = (async () => {
-      await acquireRowLock(2, lifecycle);
-      lifecycleEntered = true;
-      expect(memory.inserts).toHaveLength(1);
-      expect(memory.events.at(-1)?.kind).toBe("commit");
-      const order = memory.orders.find((row) => row.id === 2);
-      if (!order) throw new Error("order disappeared after creation");
-      order.status = "cancelled";
-      order.commercialStatus = "cancelled";
-      releaseRowLocks(lifecycle);
-    })();
-
-    expect(lifecycleEntered).toBe(false);
-    expect(rowLock(2).owner).not.toBe(lifecycle);
-    expect(rowLock(2).queue).toHaveLength(1);
-    resumeCreate();
-    await expect(pending).resolves.toEqual({ success: true });
-    await lifecycleDone;
-    expect(lifecycleEntered).toBe(true);
-    expect(memory.inserts[0]?.row).toMatchObject({ orderId: 2 });
-    expect(memory.orders[0]).toMatchObject({ status: "cancelled", commercialStatus: "cancelled" });
-    expect(memory.events[0]?.order?.commercialStatus).toBe("approved");
-    expect(memory.events[0]?.tx).toBe(memory.events[1]?.tx);
-  });
-});
+// The create/lock contract tests of the old client-trusting `create` moved to
+// work-order-creation.test.ts, which exercises the server-owned create under a staff session.
 
 describe("work order link eligibility", () => {
   it("classifies only missing, cancelled, and rejected orders as refused", () => {
@@ -510,6 +272,22 @@ describe("work order wizard order selection", () => {
     expect(isLinkableCommercialOrder({ status: "new", commercialStatus: null })).toBe(true);
     expect(isLinkableCommercialOrder({ status: "new", commercialStatus: "draft" })).toBe(true);
     expect(isLinkableCommercialOrder({ status: "confirmed", commercialStatus: "approved" })).toBe(true);
+  });
+
+  it("offers only approved, undelivered lifecycle orders for a NEW work order", () => {
+    expect(isWorkOrderEligibleOrder({ status: "confirmed", commercialStatus: "approved" })).toBe(true);
+    for (const order of [
+      { status: "new", commercialStatus: null }, // legacy and distributor orders: block new, finish old
+      { status: "new", commercialStatus: "draft" },
+      { status: "new", commercialStatus: "coordinator_review" },
+      { status: "new", commercialStatus: "admin_review" },
+      { status: "new", commercialStatus: "rejected" },
+      { status: "cancelled", commercialStatus: "approved" },
+      { status: "delivered", commercialStatus: "approved" },
+      { status: "confirmed", commercialStatus: "cancelled" },
+    ]) {
+      expect(isWorkOrderEligibleOrder(order)).toBe(false);
+    }
   });
 
   it("wires the selected orderId into the existing four-step wizard", () => {

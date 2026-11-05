@@ -6,6 +6,10 @@
  */
 import { isStoredPhysicalDimension } from "@shared/factory-config";
 import {
+  CONFIRMED_FRAME_TYPES,
+  type ManufactureConfirmationGroup,
+} from "@shared/manufacture-confirmations";
+import {
   assertSubmittableOrderId,
   isLinkableCommercialOrder,
   parseOrderIdInput,
@@ -70,13 +74,8 @@ export type WizardUiEffect =
   | { type: "close" }
   | { type: "clear-url" };
 
-export const CONFIRMED_FRAME_TYPES = [
-  "Standard",
-  "Rebated",
-  "Double Rebated",
-  "Flush",
-  "Fire Rated",
-] as const;
+// One shared list for the server validation and this wizard.
+export { CONFIRMED_FRAME_TYPES };
 
 export type PrefillResolution =
   | { kind: "idle" }
@@ -397,6 +396,50 @@ export function doorsWithConfirmedManufacture<T extends {
     if (unconfirmedManufactureMessage(0, door)) return null;
   }
   return doors.map(door => ({ ...door }));
+}
+
+/**
+ * Groups the staff-confirmed manufacture fields (direction, frame type, edge type, frame color)
+ * by identical values. Only these fields are sent to the server: width, height, quantity,
+ * door color, lock and hinge are derived there from the approved commercial order.
+ */
+export function confirmationGroupsFromDoors(
+  doors: ReadonlyArray<{
+    quantity: number;
+    direction?: string;
+    frameType?: string;
+    edgeType?: string;
+    frameColor: string;
+  }>
+):
+  | { ok: true; groups: ManufactureConfirmationGroup[]; total: number }
+  | { ok: false; message: string } {
+  const groups = new Map<string, ManufactureConfirmationGroup>();
+  let total = 0;
+  for (let index = 0; index < doors.length; index += 1) {
+    const door = doors[index];
+    const message = unconfirmedManufactureMessage(index, door);
+    if (message) return { ok: false, message };
+    const frameColor = door.frameColor.trim();
+    if (frameColor === "") {
+      return { ok: false, message: `لون إطار الباب ${index + 1} غير مؤكد ويحتاج اختياراً صريحاً.` };
+    }
+    if (!Number.isInteger(door.quantity) || door.quantity <= 0) {
+      return { ok: false, message: `كمية الباب ${index + 1} يجب أن تكون عدداً صحيحاً موجباً.` };
+    }
+    const direction = door.direction as ManufactureConfirmationGroup["direction"];
+    const frameType = door.frameType as ManufactureConfirmationGroup["frameType"];
+    const edgeType = door.edgeType as ManufactureConfirmationGroup["edgeType"];
+    const key = JSON.stringify([direction, frameType, edgeType, frameColor]);
+    const existing = groups.get(key);
+    if (existing) existing.quantity += door.quantity;
+    else groups.set(key, { quantity: door.quantity, direction, frameType, edgeType, frameColor });
+    total += door.quantity;
+  }
+  if (groups.size === 0) {
+    return { ok: false, message: "أضف باباً واحداً على الأقل وأكّد اتجاه الفتح ونوع الإطار ونوع الحافة ولون الإطار." };
+  }
+  return { ok: true, groups: [...groups.values()], total };
 }
 
 function unconfirmedManufactureMessage(index: number, door: {

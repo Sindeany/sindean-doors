@@ -3,63 +3,37 @@ import { z } from "zod/v4";
 import { db, schema } from "./db.js";
 import { eq, desc, ne, inArray } from "drizzle-orm";
 import { router, adminProcedure, requireAnyStaffRole } from "./trpc.js";
-import { ensureOrderDoors, OrderDoorDomainError } from "./order-doors.js";
+import { OrderDoorDomainError } from "./order-doors.js";
 import {
   evaluateProductionExecution,
   lockProductionContext,
   requiredTaskQuantity,
 } from "./production-gate.js";
+import {
+  createWorkOrder,
+  isDuplicateKeyError,
+  isUnlinkedOrderInsertError,
+  readCreationPreview,
+  refusalError,
+} from "./work-order-create.js";
+import { cancelWorkOrder } from "./work-order-cancel.js";
+import { isIsoDate } from "./work-order-spec.js";
+import {
+  CONFIRMED_DIRECTIONS,
+  CONFIRMED_EDGE_TYPES,
+  CONFIRMED_FRAME_TYPES,
+  MAX_FRAME_COLOR_LENGTH,
+} from "../shared/manufacture-confirmations.js";
 
-/**
- * Cancelled legacy orders are already hidden from the admin order list and from
- * convert-to-work-order. Commercial cancelled and rejected are terminal.
- * deleteDoorOrderIfEligible already expects a work order on an untouched draft,
- * so this check does not add an approval requirement.
- */
-export type WorkOrderLinkRefusal = "missing" | "cancelled" | "rejected";
+// The link-eligibility helpers moved next to the creation logic; the old import path keeps working.
+export {
+  isUnlinkedOrderInsertError,
+  workOrderLinkRefusal,
+  type WorkOrderLinkRefusal,
+} from "./work-order-create.js";
 
-const WORK_ORDER_LINK_MESSAGES: Record<
-  WorkOrderLinkRefusal,
-  { code: "NOT_FOUND" | "CONFLICT"; message: string }
-> = {
-  missing: { code: "NOT_FOUND", message: "الطلب التجاري غير موجود" },
-  cancelled: { code: "CONFLICT", message: "لا يمكن ربط أمر تشغيل بطلب ملغى" },
-  rejected: {
-    code: "CONFLICT",
-    message: "لا يمكن ربط أمر تشغيل بطلب تجاري مرفوض",
-  },
-};
-
-export function workOrderLinkRefusal(order: {
-  status: string;
-  commercialStatus: string | null;
-} | null): WorkOrderLinkRefusal | null {
-  if (!order) return "missing";
-  if (order.status === "cancelled" || order.commercialStatus === "cancelled") {
-    return "cancelled";
-  }
-  if (order.commercialStatus === "rejected") return "rejected";
-  return null;
-}
-
-export function isUnlinkedOrderInsertError(error: unknown): boolean {
-  const queue: unknown[] = [error];
-  const seen = new Set<unknown>();
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current || typeof current !== "object" || seen.has(current)) continue;
-    seen.add(current);
-    const record = current as { errno?: unknown; code?: unknown; cause?: unknown };
-    if (record.errno === 1452 || record.code === "ER_NO_REFERENCED_ROW_2") return true;
-    if ("cause" in record) queue.push(record.cause);
-  }
-  return false;
-}
-
-function refusalError(refusal: WorkOrderLinkRefusal): TRPCError {
-  const failure = WORK_ORDER_LINK_MESSAGES[refusal];
-  return new TRPCError({ code: failure.code, message: failure.message });
-}
+/** Work-order administration is for individual staff sessions only (never the legacy admin cookie). */
+const WORK_ORDER_ADMIN_ROLES = ["admin", "production_manager"] as const;
 
 export type TaskJson = {
   deptId: string;
@@ -189,166 +163,88 @@ export function evaluatePredecessors(
 export const DEMO_WORK_ORDER_SEED_DISABLED =
   "بذر أوامر التشغيل متوقف. لا يوجد طلب تجريبي يمكن التحقق منه دون استخدام طلبات العملاء";
 
-const woStatusEnum = z.enum([
-  "draft",
-  "issued",
-  "in_progress",
-  "completed",
-  "on_hold",
-  "cancelled",
-]);
 const woPriorityEnum = z.enum(["normal", "urgent", "vip"]);
+const isoDate = z.string().refine(isIsoDate, "التاريخ يجب أن يكون بصيغة YYYY-MM-DD صحيحة");
 
 export const workOrdersRouter = router({
-  // ── جلب كل أوامر التشغيل ──────────────────────────────────
-  list: adminProcedure.query(async () => {
+  // ── جلب كل أوامر التشغيل (جلسة موظف admin أو production_manager) ─────
+  list: requireAnyStaffRole(WORK_ORDER_ADMIN_ROLES).query(async () => {
     return db.query.workOrders.findMany({
       orderBy: [desc(schema.workOrders.createdAt)],
     });
   }),
 
   // ── إنشاء أمر تشغيل جديد ────────────────────────────────
-  create: adminProcedure
+  // معاينة للقراءة فقط (بلا أقفال) لمعالج الإنشاء: المتبقي، المواصفات المشتقة، وهل التأكيدات مطلوبة.
+  // القرار النهائي دائماً داخل create تحت الأقفال.
+  creationPreview: requireAnyStaffRole(WORK_ORDER_ADMIN_ROLES)
+    .input(z.object({ orderId: z.number().int().positive() }).strict())
+    .query(async ({ input }) => readCreationPreview(db, input.orderId)),
+
+  // الخادم يملك: الحالة، التقدم، المهام، الكميات، المواصفات، القيمة، الرقم. العميل يرسل
+  // الطلب والتواريخ والأولوية والمشرف والملاحظات وتأكيدات التصنيع فقط (.strict()).
+  // لا يوجد مساران لتعديل التقدم أو الحالة: التقدم والإكمال من إجراءات أرضية المصنع فقط.
+  create: requireAnyStaffRole(WORK_ORDER_ADMIN_ROLES)
     .input(
-      z.object({
-        orderId: z.number().int().positive(),
-        woNumber: z.string().min(1),
-        poNumber: z.string().min(1),
-        distributorName: z.string().min(1),
-        distributorPhone: z.string().default(""),
-        issuedAt: z.number(),
-        startDate: z.string(),
-        dueDate: z.string(),
-        status: woStatusEnum,
-        priority: woPriorityEnum,
-        orderType: z.enum(["standard", "custom"]),
-        totalDoors: z.number().int().min(1),
-        totalValue: z.number().min(0),
-        doors: z.any(),
-        deptTasks: z.any(),
-        supervisorName: z.string().default(""),
-        notes: z.string().optional(),
-        progressPercent: z.number().int().min(0).max(100).default(0),
-      })
+      z
+        .object({
+          orderId: z.number().int().positive(),
+          quantity: z.number().int().positive().optional(),
+          startDate: isoDate,
+          dueDate: isoDate,
+          priority: woPriorityEnum,
+          supervisorName: z.string().trim().max(255).default(""),
+          notes: z.string().trim().max(2000).optional(),
+          manufactureConfirmations: z
+            .array(
+              z
+                .object({
+                  quantity: z.number().int().positive(),
+                  direction: z.enum(CONFIRMED_DIRECTIONS),
+                  frameType: z.enum(CONFIRMED_FRAME_TYPES),
+                  edgeType: z.enum(CONFIRMED_EDGE_TYPES),
+                  frameColor: z.string().trim().min(1).max(MAX_FRAME_COLOR_LENGTH),
+                })
+                .strict()
+            )
+            .min(1)
+            .max(200)
+            .optional(),
+        })
+        .strict()
+        .refine((value) => value.dueDate >= value.startDate, {
+          message: "تاريخ التسليم يجب ألا يسبق تاريخ البدء",
+          path: ["dueDate"],
+        })
     )
     .mutation(async ({ input, ctx }) => {
-      // Same door_orders row lock as commercial cancel/reject and legacy status updates.
-      // The locked read is the only eligibility decision, and the insert shares that transaction.
-      const now = Date.now();
       try {
-        await db.transaction(async (tx) => {
-          const [order] = await tx
-            .select({
-              id: schema.doorOrders.id,
-              canonicalNumber: schema.doorOrders.canonicalNumber,
-              status: schema.doorOrders.status,
-              totalDoors: schema.doorOrders.totalDoors,
-              commercialStatus: schema.doorOrders.commercialStatus,
-            })
-            .from(schema.doorOrders)
-            .where(eq(schema.doorOrders.id, input.orderId))
-            .for("update")
-            .limit(1);
-          const refusal = workOrderLinkRefusal(order ?? null);
-          if (refusal) throw refusalError(refusal);
-          const [existingRelease] = await tx
-            .select({ id: schema.commercialReleases.id })
-            .from(schema.commercialReleases)
-            .where(eq(schema.commercialReleases.doorOrderId, input.orderId))
-            .for("update")
-            .limit(1);
-          if (existingRelease) {
-            throw new TRPCError({
-              code: "CONFLICT",
-              message: "لا يمكن إنشاء أمر تشغيل جديد لطلب صدر له إذن صرف تجاري",
-            });
-          }
-          await tx.insert(schema.workOrders).values({
-            orderId: input.orderId,
-            woNumber: input.woNumber,
-            poNumber: input.poNumber,
-            distributorName: input.distributorName,
-            distributorPhone: input.distributorPhone,
-            issuedAt: input.issuedAt,
-            startDate: input.startDate,
-            dueDate: input.dueDate,
-            status: input.status,
-            priority: input.priority,
-            orderType: input.orderType,
-            totalDoors: input.totalDoors,
-            totalValue: input.totalValue,
-            doors: input.doors,
-            deptTasks: input.deptTasks,
-            supervisorName: input.supervisorName,
-            notes: input.notes ?? null,
-            progressPercent: input.progressPercent,
-            createdAt: now,
-            updatedAt: now,
-          });
-
-          if (Array.isArray(input.doors) && input.doors.length > 0) {
-            await ensureOrderDoors(tx, input.orderId, input.doors, {
-              actorStaffUserId: (ctx as { staff?: { userId?: number } })?.staff?.userId,
-              canonicalNumber: order?.canonicalNumber || undefined,
-              now,
-              lockedOrder: order
-                ? {
-                    id: order.id,
-                    canonicalNumber: order.canonicalNumber,
-                    commercialStatus: order.commercialStatus,
-                    status: order.status,
-                    totalDoors: input.totalDoors,
-                  }
-                : undefined,
-            });
-          }
-        });
+        const created = await db.transaction((tx) =>
+          createWorkOrder(tx, input, { userId: ctx.staff.userId })
+        );
+        return {
+          success: true,
+          id: created.id,
+          woNumber: created.woNumber,
+          totalDoors: created.totalDoors,
+          orderDoors: created.orderDoors,
+        };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
         if (error instanceof OrderDoorDomainError) {
           throw new TRPCError({ code: error.code, message: error.message });
         }
+        if (isDuplicateKeyError(error)) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "تعارض في رقم أمر التشغيل أو هوية باب مسجلة؛ أعد المحاولة",
+          });
+        }
         if (isUnlinkedOrderInsertError(error)) throw refusalError("missing");
         throw error;
       }
-      return { success: true };
     }),
 
-  // ── تحديث تقدم الأقسام ───────────────────────────────────
-  updateProgress: adminProcedure
-    .input(
-      z.object({
-        id: z.number(),
-        deptTasks: z.any(),
-        progressPercent: z.number().int().min(0).max(100),
-        status: woStatusEnum,
-      })
-    )
-    .mutation(async ({ input }) => {
-      await db
-        .update(schema.workOrders)
-        .set({
-          deptTasks: input.deptTasks,
-          progressPercent: input.progressPercent,
-          status: input.status,
-          updatedAt: Date.now(),
-        })
-        .where(eq(schema.workOrders.id, input.id));
-      return { success: true };
-    }),
-
-  // ── تحديث الحالة فقط ─────────────────────────────────────
-  updateStatus: adminProcedure
-    .input(z.object({ id: z.number(), status: woStatusEnum }))
-    .mutation(async ({ input }) => {
-      await db
-        .update(schema.workOrders)
-        .set({ status: input.status, updatedAt: Date.now() })
-        .where(eq(schema.workOrders.id, input.id));
-      return { success: true };
-    }),
-
-  // ── إلغاء أمر التشغيل مع تسجيل السبب والقائم بالإلغاء ووقتها ────
   // ── طابور أرضية المصنع (الفرق الخمسة) ─────────────────────────
   floorQueue: requireAnyStaffRole([
     "admin",
@@ -683,26 +579,26 @@ export const workOrdersRouter = router({
     }),
 
 
-  cancel: adminProcedure
+  // ── إلغاء أمر التشغيل: سبب إلزامي، فاعل من الجلسة، معاملة وتدقيق ───────
+  // يُمنع بعد صرف المواد أو الإصدار التجاري أو التسليم. لا إعادة مواد تلقائية.
+  cancel: requireAnyStaffRole(WORK_ORDER_ADMIN_ROLES)
     .input(
-      z.object({
-        id: z.number(),
-        cancelReason: z.string().min(1, "سبب الإلغاء مطلوب"),
-        cancelledBy: z.string().min(1, "اسم القائم بالإلغاء مطلوب"),
-      })
-    )
-    .mutation(async ({ input }) => {
-      await db
-        .update(schema.workOrders)
-        .set({
-          status: "cancelled",
-          cancelReason: input.cancelReason,
-          cancelledBy: input.cancelledBy,
-          cancelledAt: Date.now(),
-          updatedAt: Date.now(),
+      z
+        .object({
+          id: z.number().int().positive(),
+          cancelReason: z.string().trim().min(1, "سبب الإلغاء مطلوب").max(2000),
         })
-        .where(eq(schema.workOrders.id, input.id));
-      return { success: true };
+        .strict()
+    )
+    .mutation(async ({ input, ctx }) => {
+      const result = await db.transaction((tx) =>
+        cancelWorkOrder(
+          tx,
+          { workOrderId: input.id, reason: input.cancelReason },
+          { userId: ctx.staff.userId, name: ctx.staff.name }
+        )
+      );
+      return { success: true, applied: result.applied };
     }),
 
   // Demonstration rows are refused. There is no verifiable demo-order marker,

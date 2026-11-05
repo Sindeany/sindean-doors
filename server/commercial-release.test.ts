@@ -985,20 +985,10 @@ describe("Commercial Release Engine (0012)", () => {
     await expect(
       admin.workOrders.create({
         orderId: 1,
-        woNumber: "WO-2026-9999",
-        poNumber: "PO-999",
-        distributorName: "شركة البناء الحديث",
-        distributorPhone: "0501234567",
-        issuedAt: Date.now(),
         startDate: "2026-11-01",
         dueDate: "2026-11-15",
-        status: "issued",
         priority: "normal",
-        orderType: "standard",
-        totalDoors: 5,
-        totalValue: 5000,
-        doors: [],
-        deptTasks: [],
+        supervisorName: "مشرف",
       })
     ).rejects.toThrow("لا يمكن إنشاء أمر تشغيل جديد لطلب صدر له إذن صرف تجاري");
   });

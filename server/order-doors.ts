@@ -90,9 +90,16 @@ export function expandDoorSpecifications(
 
   for (let i = 0; i < specs.length; i++) {
     const item = specs[i];
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    const width = Math.round(Number(item.width));
-    const height = Math.round(Number(item.height));
+    // No silent coercion: a missing quantity means one door; anything else must be a positive integer.
+    const qty = item.quantity === undefined || item.quantity === null ? 1 : item.quantity;
+    if (typeof qty !== "number" || !Number.isInteger(qty) || qty <= 0) {
+      throw new OrderDoorDomainError(
+        "BAD_REQUEST",
+        `كمية الأبواب في البند رقم ${i + 1} يجب أن تكون عدداً صحيحاً موجباً`
+      );
+    }
+    const width = Number(item.width);
+    const height = Number(item.height);
 
     if (!Number.isFinite(width) || width <= 0) {
       throw new OrderDoorDomainError(
@@ -104,6 +111,13 @@ export function expandDoorSpecifications(
       throw new OrderDoorDomainError(
         "BAD_REQUEST",
         `ارتفاع الباب غير صالح في البند رقم ${i + 1}`
+      );
+    }
+    // order_doors.width/height are integer columns: a fractional size is refused, never rounded.
+    if (!Number.isInteger(width) || !Number.isInteger(height)) {
+      throw new OrderDoorDomainError(
+        "BAD_REQUEST",
+        `مقاس الباب في البند رقم ${i + 1} كسري ولا يمكن تسجيله دون تقريب؛ صحّح المقاس`
       );
     }
 
@@ -251,9 +265,15 @@ export async function ensureOrderDoors(
     );
   }
 
-  // 4. Validate quantity matches approved order totalDoors
+  // 4. Validate quantity matches approved order totalDoors (a missing or invalid contract count is refused)
   const approvedTotal = order.totalDoors;
-  if (approvedTotal != null && approvedTotal > 0 && expanded.length !== approvedTotal) {
+  if (approvedTotal == null || !Number.isInteger(approvedTotal) || approvedTotal <= 0) {
+    throw new OrderDoorDomainError(
+      "BAD_REQUEST",
+      "عدد الأبواب التعاقدي للطلب غير محدد أو غير صالح؛ لا يمكن تسجيل الأبواب"
+    );
+  }
+  if (expanded.length !== approvedTotal) {
     throw new OrderDoorDomainError(
       "BAD_REQUEST",
       `عدد الأبواب في المواصفات (${expanded.length}) لا يطابق العدد المعتمد للطلب (${approvedTotal})`

@@ -571,67 +571,15 @@ function DoorsTab({ wo }: { wo: WorkOrder }) {
 }
 
 // ─── تبويب تسجيل التقدم ──────────────────────────────────────
-function ProgressTab({
-  wo,
-  onSave,
-}: {
-  wo: WorkOrder;
-  onSave: (updates: ProgressEntry[]) => void;
-}) {
-  const [entries, setEntries] = useState<ProgressEntry[]>(
-    wo.deptTasks.map(t => ({
-      deptId: t.deptId,
-      completedQty: t.completedQty,
-      status: t.status,
-      note: t.notes ?? "",
-    }))
-  );
-  const [dirty, setDirty] = useState(false);
-
-  function update(
-    deptId: DeptId,
-    field: keyof ProgressEntry,
-    value: string | number
-  ) {
-    setEntries(prev =>
-      prev.map(e => (e.deptId === deptId ? { ...e, [field]: value } : e))
-    );
-    setDirty(true);
-  }
-
-  function increment(deptId: DeptId, max: number) {
-    setEntries(prev =>
-      prev.map(e =>
-        e.deptId === deptId
-          ? { ...e, completedQty: Math.min(e.completedQty + 1, max) }
-          : e
-      )
-    );
-    setDirty(true);
-  }
-
-  function decrement(deptId: DeptId) {
-    setEntries(prev =>
-      prev.map(e =>
-        e.deptId === deptId
-          ? { ...e, completedQty: Math.max(e.completedQty - 1, 0) }
-          : e
-      )
-    );
-    setDirty(true);
-  }
-
-  function reset() {
-    setEntries(
-      wo.deptTasks.map(t => ({
-        deptId: t.deptId,
-        completedQty: t.completedQty,
-        status: t.status,
-        note: t.notes ?? "",
-      }))
-    );
-    setDirty(false);
-  }
+function ProgressTab({ wo }: { wo: WorkOrder }) {
+  // عرض فقط: تقدم الإنتاج وحالات الأقسام يُسجَّلان من شاشة أرضية المصنع (startTask/completeTask)
+  // ولا يُقبل أي تعديل يدوي من هذه الواجهة.
+  const entries: ProgressEntry[] = wo.deptTasks.map(t => ({
+    deptId: t.deptId,
+    completedQty: t.completedQty,
+    status: t.status,
+    note: t.notes ?? "",
+  }));
 
   const overallPct = (() => {
     const totalQty = wo.deptTasks.reduce((s, t) => s + t.quantity, 0);
@@ -649,7 +597,7 @@ function ProgressTab({
               التقدم الإجمالي لأمر التشغيل
             </div>
             <div className="text-xs text-gray-500 mt-0.5">
-              تحديث مباشر لجميع الأقسام
+              يُحسب من إجراءات أرضية المصنع ولا يُعدَّل يدوياً
             </div>
           </div>
           <div
@@ -754,158 +702,38 @@ function ProgressTab({
               </div>
             </div>
 
-            {/* حقول التحديث */}
-            <div className="px-5 py-4 bg-white space-y-4">
-              {/* الكمية المنجزة */}
-              <div>
-                <label className="text-xs font-bold text-gray-600 mb-2 block">
-                  الكمية المنجزة ({task.unit})
-                </label>
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => decrement(entry.deptId)}
-                    disabled={entry.completedQty <= 0}
-                    className="p-2 rounded-xl border border-gray-200 hover:bg-gray-50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <MinusCircle className="w-4 h-4 text-gray-600" />
-                  </button>
-                  <input
-                    type="number"
-                    min={0}
-                    max={task.quantity}
-                    value={entry.completedQty}
-                    onChange={e =>
-                      update(
-                        entry.deptId,
-                        "completedQty",
-                        Math.min(
-                          Math.max(0, Number(e.target.value)),
-                          task.quantity
-                        )
-                      )
-                    }
-                    className="flex-1 text-center text-xl font-bold border border-gray-200 rounded-xl py-2.5 focus:outline-none focus:ring-2 focus:border-transparent"
-                  />
-                  <button
-                    onClick={() => increment(entry.deptId, task.quantity)}
-                    disabled={entry.completedQty >= task.quantity}
-                    className="p-2 rounded-xl border border-gray-200 hover:bg-gray-50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <PlusCircle className="w-4 h-4 text-gray-600" />
-                  </button>
-                  <button
-                    onClick={() =>
-                      update(entry.deptId, "completedQty", task.quantity)
-                    }
-                    className="px-3 py-2 text-xs font-bold rounded-xl border-2 transition-colors hover:opacity-80"
-                    style={{ borderColor: dept.color, color: dept.color }}
-                  >
-                    مكتمل
-                  </button>
-                </div>
-                <div className="flex items-center justify-between mt-1.5 text-xs text-gray-400">
-                  <span>
-                    متبقي:{" "}
-                    <strong className="text-gray-700">{remaining}</strong>{" "}
-                    {task.unit}
+            {/* عرض فقط: لا تعديل يدوي للكمية أو الحالة */}
+            <div className="px-5 py-4 bg-white space-y-2">
+              <div className="flex items-center justify-between text-xs text-gray-500">
+                <span>
+                  الحالة:{" "}
+                  <strong style={{ color: WO_STATUS[entry.status].color }}>
+                    {WO_STATUS[entry.status].labelAr}
+                  </strong>
+                </span>
+                <span>
+                  متبقي: <strong className="text-gray-700">{remaining}</strong> {task.unit}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-gray-400">
+                {daysLeft < 0 && (
+                  <span className="text-red-500 font-semibold">تأخر {Math.abs(daysLeft)} يوم</span>
+                )}
+                {daysLeft >= 0 && daysLeft <= 3 && (
+                  <span className="text-amber-500 font-semibold">
+                    {daysLeft === 0 ? "الموعد اليوم" : `${daysLeft} يوم متبقي`}
                   </span>
-                  {daysLeft < 0 && (
-                    <span className="text-red-500 font-semibold">
-                      تأخر {Math.abs(daysLeft)} يوم
-                    </span>
-                  )}
-                  {daysLeft >= 0 && daysLeft <= 3 && (
-                    <span className="text-amber-500 font-semibold">
-                      {daysLeft === 0
-                        ? "الموعد اليوم"
-                        : `${daysLeft} يوم متبقي`}
-                    </span>
-                  )}
-                  {daysLeft > 3 && <span>موعد: {task.dueDate}</span>}
-                </div>
+                )}
+                {daysLeft > 3 && <span>موعد: {task.dueDate}</span>}
               </div>
-
-              {/* تغيير الحالة */}
-              <div>
-                <label className="text-xs font-bold text-gray-600 mb-2 block">
-                  حالة القسم
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {(
-                    [
-                      "draft",
-                      "issued",
-                      "in_progress",
-                      "completed",
-                      "on_hold",
-                    ] as WorkOrderStatus[]
-                  ).map(s => {
-                    const cfg = WO_STATUS[s];
-                    const isSelected = entry.status === s;
-                    return (
-                      <button
-                        key={s}
-                        onClick={() => update(entry.deptId, "status", s)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border-2 transition-all"
-                        style={
-                          isSelected
-                            ? {
-                                background: cfg.bg,
-                                color: cfg.color,
-                                borderColor: cfg.color,
-                              }
-                            : {
-                                background: "white",
-                                color: "#9CA3AF",
-                                borderColor: "#E5E7EB",
-                              }
-                        }
-                      >
-                        {cfg.icon} {cfg.labelAr}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* ملاحظة */}
-              <div>
-                <label className="text-xs font-bold text-gray-600 mb-2 block">
-                  ملاحظة (اختياري)
-                </label>
-                <textarea
-                  value={entry.note}
-                  onChange={e => update(entry.deptId, "note", e.target.value)}
-                  placeholder="أضف ملاحظة عن تقدم هذا القسم..."
-                  rows={2}
-                  className="w-full text-sm border border-gray-200 rounded-xl px-3 py-2.5 resize-none focus:outline-none focus:ring-2 focus:border-transparent text-right"
-                />
-              </div>
+              {entry.note && <div className="text-xs text-gray-500 text-right">{entry.note}</div>}
             </div>
           </motion.div>
         );
       })}
 
-      {/* أزرار الحفظ */}
-      <div className="flex items-center justify-between pt-2 border-t border-gray-100">
-        <button
-          onClick={reset}
-          disabled={!dirty}
-          className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-gray-500 hover:text-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-        >
-          <RotateCcw className="w-4 h-4" /> إلغاء التغييرات
-        </button>
-        <Button
-          disabled={!dirty}
-          onClick={() => {
-            onSave(entries);
-            setDirty(false);
-          }}
-          className="gap-2 px-6"
-          style={{ background: "oklch(0.38 0.06 160)" }}
-        >
-          <Save className="w-4 h-4" /> حفظ التقدم
-        </Button>
+      <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 text-right">
+        تقدم الإنتاج وحالات الأقسام تُسجَّل من شاشة أرضية المصنع (بدء المهمة وإتمامها) فقط، ولا يمكن تعديلها يدوياً من هذه الشاشة.
       </div>
     </div>
   );
@@ -1288,54 +1116,9 @@ export default function WorkOrderModal({
   
   const [showCancelDialog, setShowCancelDialog] = useState(false);
   const [cancelReasonInput, setCancelReasonInput] = useState("");
-  const [cancelledByInput, setCancelledByInput] = useState("المدير العام");
 
-  const updateProgressMutation = trpc.workOrders.updateProgress.useMutation();
+  // الإلغاء فقط من هذه الشاشة (الفاعل من جلسة الموظف على الخادم). لا تعديل يدوي للتقدم أو الحالة.
   const cancelWO = trpc.workOrders.cancel.useMutation();
-
-  function handleProgressSave(entries: ProgressEntry[]) {
-    // تحديث deptTasks بالكميات الجديدة
-    const updatedTasks = localWO.deptTasks.map(task => {
-      const entry = entries.find(e => e.deptId === task.deptId);
-      if (!entry) return task;
-      return {
-        ...task,
-        completedQty: entry.completedQty,
-        status: entry.status,
-        notes: entry.note || task.notes,
-      };
-    });
-    // حساب التقدم الإجمالي
-    const totalQty = updatedTasks.reduce((s, t) => s + t.quantity, 0);
-    const totalDone = updatedTasks.reduce((s, t) => s + t.completedQty, 0);
-    const progressPercent =
-      totalQty > 0 ? Math.round((totalDone / totalQty) * 100) : 0;
-    // تحديث حالة الأمر تلقائياً
-    const allDone = updatedTasks.every(t => t.status === "completed");
-    const anyInProgress = updatedTasks.some(t => t.status === "in_progress");
-    const newStatus: WorkOrderStatus = allDone
-      ? "completed"
-      : anyInProgress
-        ? "in_progress"
-        : localWO.status;
-    const updated: WorkOrder = {
-      ...localWO,
-      deptTasks: updatedTasks,
-      progressPercent,
-      status: newStatus,
-    };
-    if (localWO.dbId) {
-      updateProgressMutation.mutate({
-        id: localWO.dbId,
-        deptTasks: updatedTasks,
-        progressPercent,
-        status: newStatus,
-      });
-    }
-    setLocalWO(updated);
-    onUpdate?.(updated);
-    toast.success("تم حفظ التقدم بنجاح — تم تحديث شريط التقدم");
-  }
 
   const priorityColor =
     wo.priority === "urgent"
@@ -1481,7 +1264,7 @@ export default function WorkOrderModal({
                 {activeTab === "doors" && <DoorsTab wo={localWO} />}
                 {activeTab === "departments" && <DepartmentsTab wo={localWO} />}
                 {activeTab === "progress" && (
-                  <ProgressTab wo={localWO} onSave={handleProgressSave} />
+                  <ProgressTab wo={localWO} />
                 )}
                 {activeTab === "timeline" && <TimelineTab wo={localWO} />}
               </motion.div>
@@ -1586,19 +1369,10 @@ export default function WorkOrderModal({
               </div>
 
               <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-bold text-gray-500 mb-1">
-                    القائم بالإلغاء (اسم المسؤول) <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-transparent transition-all"
-                    value={cancelledByInput}
-                    onChange={e => setCancelledByInput(e.target.value)}
-                    placeholder="مثال: المدير العام، أحمد الحربي"
-                    required
-                  />
-                </div>
+                <p className="text-xs text-gray-500">
+                  يُسجَّل اسم القائم بالإلغاء تلقائياً من جلسة الموظف الحالية. لا يمكن الإلغاء بعد صرف المواد أو
+                  الإصدار التجاري أو التسليم.
+                </p>
 
                 <div>
                   <label className="block text-xs font-bold text-gray-500 mb-1">
@@ -1625,14 +1399,13 @@ export default function WorkOrderModal({
               <Button
                 size="sm"
                 className="bg-red-600 hover:bg-red-700 text-white gap-1.5"
-                disabled={!cancelledByInput.trim() || !cancelReasonInput.trim() || cancelWO.isPending}
+                disabled={!cancelReasonInput.trim() || cancelWO.isPending}
                 onClick={() => {
                   if (localWO.dbId) {
                     cancelWO.mutate(
                       {
                         id: localWO.dbId,
                         cancelReason: cancelReasonInput,
-                        cancelledBy: cancelledByInput,
                       },
                       {
                         onSuccess: () => {
@@ -1640,7 +1413,6 @@ export default function WorkOrderModal({
                             ...localWO,
                             status: "cancelled",
                             cancelReason: cancelReasonInput,
-                            cancelledBy: cancelledByInput,
                             cancelledAt: Date.now(),
                           };
                           setLocalWO(updated);

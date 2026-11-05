@@ -58,16 +58,17 @@ import {
 } from "@/stores/inventoryStore";
 import {
   assertSubmittableOrderId,
-  isLinkableCommercialOrder,
+  isWorkOrderEligibleOrder,
   orderSelectionError,
   parseOrderIdInput,
   selectedOrderId,
 } from "@/components/admin/workOrderLink";
+import type { ManufactureConfirmationGroup } from "@shared/manufacture-confirmations";
 import {
   commercialManufacturingBlock,
   CONFIRMED_FRAME_TYPES,
+  confirmationGroupsFromDoors,
   doorAfterConfigurationEdit,
-  doorsWithConfirmedManufacture,
   formAfterOrderSelection,
   readLivePrefillOrderId,
   submissionOrderId,
@@ -288,6 +289,69 @@ export function autoDistribute(
   return tasks;
 }
 
+// ─── ملخص المواصفات المشتقة على الخادم (للقراءة فقط) ───────────────────
+type CreationPreviewView = {
+  eligible: boolean;
+  blockers: string[];
+  totalDoors: number | null;
+  activeWorkOrderDoors: number;
+  remaining: number | null;
+  spec: { model: string; width: number; height: number; doorColor: string | null; lockType: string | null; hingeType: string | null } | null;
+  doorsRegistered: boolean;
+  registeredDoorsConsistent: boolean;
+  partialSplitAllowed: boolean | null;
+  confirmationsRequired: boolean;
+  confirmationsAllowed: boolean;
+};
+
+function ServerSpecBanner({
+  loading,
+  failed,
+  preview,
+}: {
+  loading: boolean;
+  failed: boolean;
+  preview: CreationPreviewView | undefined;
+}) {
+  if (loading) {
+    return <div className="mb-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600 text-right">جاري قراءة مواصفات الطلب المعتمد من الخادم...</div>;
+  }
+  if (failed || !preview) {
+    return <div className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 text-right">تعذر قراءة بيانات الطلب من الخادم. تأكد من تسجيل دخول موظف بدور admin أو production_manager.</div>;
+  }
+  return (
+    <div className="mb-3 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 text-right">
+      <div className="font-bold">المواصفات تُشتق من الطلب المعتمد على الخادم ولا تُعدَّل هنا</div>
+      {preview.spec && (
+        <div>
+          الموديل: {preview.spec.model} · العرض: {preview.spec.width} · الطول: {preview.spec.height} (كما هي مخزنة في الطلب)
+          {preview.spec.doorColor ? ` · اللون: ${preview.spec.doorColor}` : ""}
+          {preview.spec.lockType ? ` · القفل: ${preview.spec.lockType}` : ""}
+          {preview.spec.hingeType ? ` · المفصلات: ${preview.spec.hingeType}` : ""}
+        </div>
+      )}
+      {preview.totalDoors !== null && (
+        <div>
+          عدد أبواب العقد: {preview.totalDoors} · في أوامر نشطة: {preview.activeWorkOrderDoors} · المتبقي: {preview.remaining ?? "—"}
+          (يُنشأ الأمر بالمتبقي كاملاً)
+        </div>
+      )}
+      <div>
+        {preview.confirmationsRequired
+          ? "أكّد اتجاه الفتح ونوع الإطار ونوع الحافة ولون الإطار لكل باب؛ مجموع كميات الأبواب يجب أن يساوي عدد أبواب العقد."
+          : preview.doorsRegistered && preview.registeredDoorsConsistent
+            ? "هويات أبواب الطلب مسجلة مسبقاً ومتطابقة مع الطلب المعتمد: لا حاجة لإعادة إدخال التأكيدات، وتؤخذ من السجل."
+            : "تأكيدات التصنيع سُجّلت مسبقاً ولا تُرسل مجدداً."}
+      </div>
+      {!preview.eligible && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-2 text-red-800">
+          لا يمكن إصدار أمر التشغيل حالياً: {preview.blockers.join("؛ ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── مؤشر الخطوات ─────────────────────────────────────────────
 const STEPS = [
   { id: 1, label: "بيانات الطلب", icon: <FileText className="w-4 h-4" /> },
@@ -307,7 +371,7 @@ function Step1POData({
   orderLocked: boolean;
 }) {
   const { data: orders = [], isLoading, isError } = trpc.orders.list.useQuery(undefined);
-  const linkableOrders = orders.filter(order => isLinkableCommercialOrder(order));
+  const linkableOrders = orders.filter(order => isWorkOrderEligibleOrder(order));
 
   return (
     <div className="space-y-6">
@@ -815,6 +879,8 @@ function Step2Doors({
                           </label>
                           <select
                             value={door.model}
+                            disabled
+                            title="يُشتق من الطلب المعتمد على الخادم"
                             onChange={e =>
                               updateDoor(i, { model: e.target.value })
                             }
@@ -836,6 +902,8 @@ function Step2Doors({
                           <Input
                             type="number"
                             value={door.width}
+                            disabled
+                            title="يُشتق من الطلب المعتمد على الخادم"
                             onChange={e => {
                               updateDoor(i, { width: Number(e.target.value) });
                               onManufacturingDimensionEdit?.();
@@ -853,6 +921,8 @@ function Step2Doors({
                           <Input
                             type="number"
                             value={door.height}
+                            disabled
+                            title="يُشتق من الطلب المعتمد على الخادم"
                             onChange={e => {
                               updateDoor(i, { height: Number(e.target.value) });
                               onManufacturingDimensionEdit?.();
@@ -960,6 +1030,8 @@ function Step2Doors({
                           </label>
                           <select
                             value={door.doorColor}
+                            disabled
+                            title="يُشتق من الطلب المعتمد على الخادم"
                             onChange={e =>
                               updateDoor(i, { doorColor: e.target.value })
                             }
@@ -1000,6 +1072,8 @@ function Step2Doors({
                           </label>
                           <select
                             value={door.lockType}
+                            disabled
+                            title="يُشتق من الطلب المعتمد على الخادم"
                             onChange={e =>
                               updateDoor(i, { lockType: e.target.value })
                             }
@@ -1020,6 +1094,8 @@ function Step2Doors({
                           </label>
                           <select
                             value={door.hingeType}
+                            disabled
+                            title="يُشتق من الطلب المعتمد على الخادم"
                             onChange={e =>
                               updateDoor(i, { hingeType: e.target.value })
                             }
@@ -1223,7 +1299,13 @@ function Step3Departments({
         </div>
       </div>
 
-      {/* Dept Cards */}
+      <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 text-right">
+        يولّد الخادم الأقسام الخمسة وكمياتها وحالاتها ومواعيدها من الطلب المعتمد عند الإصدار؛ هذه الشاشة للعرض فقط
+        ولا يُرسل منها أي تعديل.
+      </div>
+
+      {/* Dept Cards (عرض فقط) */}
+      <fieldset disabled className="space-y-5 border-0 p-0 m-0">
       {data.deptTasks.map((task, i) => {
         const dept = DEPARTMENTS[task.deptId];
         return (
@@ -1358,6 +1440,7 @@ function Step3Departments({
           </motion.div>
         );
       })}
+      </fieldset>
     </div>
   );
 }
@@ -1654,6 +1737,9 @@ export default function CreateWorkOrderWizard({
   const isPrefilled = commercial || !!initialData?.poNumber;
 
   function manufacturingBlock(): string | null {
+    // Doors already registered and verified (or confirmations recorded with an earlier work order):
+    // the server needs nothing from this wizard, so unconfirmed direction/frame/edge must not block.
+    if (previewQuery.data && !previewQuery.data.confirmationsRequired) return null;
     return commercialManufacturingBlock({
       commercial,
       confirmedDimensions: initialData?.confirmedDimensions === true,
@@ -1687,17 +1773,26 @@ export default function CreateWorkOrderWizard({
       if (specBlock) return { valid: false, message: specBlock };
       if (form.doors.length === 0)
         return { valid: false, message: "أضف باباً واحداً على الأقل" };
-      const invalid = form.doors.find(d => !d.model || !d.code);
+      // الموديل يُشتق من الطلب المعتمد على الخادم، فلا يُشترط اختياره هنا.
+      const invalid = form.doors.find(d => !d.code);
       if (invalid)
         return {
           valid: false,
-          message: "تأكد من إدخال الكود والموديل لجميع الأبواب",
+          message: "تأكد من إدخال الكود لجميع الأبواب",
         };
     }
     return { valid: true };
   }
 
+  // معاينة للقراءة فقط: المتبقي والمواصفات المشتقة من الطلب المعتمد وموانع الإصدار.
+  const previewOrderId = lockedOrderId ?? form.orderId ?? 0;
+  const previewQuery = trpc.workOrders.creationPreview.useQuery(
+    { orderId: previewOrderId },
+    { enabled: previewOrderId > 0, retry: false, refetchOnWindowFocus: false }
+  );
+
   const createMutation = trpc.workOrders.create.useMutation();
+  const utils = trpc.useUtils();
   const recordedSession = readRecordedSession ?? (() => ({ mode: "manual" as const, generation: sessionGeneration }));
 
   function mutationIsCurrent(orderId: number) {
@@ -1740,12 +1835,6 @@ export default function CreateWorkOrderWizard({
       return;
     }
 
-    const specBlock = manufacturingBlock();
-    if (specBlock) {
-      toast.error(specBlock);
-      return;
-    }
-
     let orderId: number;
     try {
       orderId = submissionOrderId(assertSubmittableOrderId(form.orderId), lockedOrderId);
@@ -1758,10 +1847,46 @@ export default function CreateWorkOrderWizard({
       return;
     }
 
-    const issuedDoors = commercial ? doorsWithConfirmedManufacture(form.doors) : form.doors;
-    if (!issuedDoors) {
-      toast.error(specBlock ?? "أكد اتجاه الفتح ونوع الإطار ونوع الحافة لكل باب قبل الإصدار.");
+    // الخادم هو مصدر المواصفات والعدد والقيمة والرقم. المعاينة (قراءة فقط) تكشف الموانع قبل الإرسال،
+    // والقرار النهائي يُتخذ داخل create تحت الأقفال.
+    let preview: Awaited<ReturnType<typeof utils.workOrders.creationPreview.fetch>>;
+    try {
+      preview = await utils.workOrders.creationPreview.fetch({ orderId });
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "تعذر التحقق من الطلب التجاري. أعد المحاولة"
+      );
       return;
+    }
+    if (!mutationIsCurrent(orderId)) return;
+    if (!preview.eligible) {
+      toast.error(`لا يمكن إصدار أمر التشغيل: ${preview.blockers.join("؛ ")}`);
+      return;
+    }
+
+    // التأكيدات مطلوبة فقط عند أول تسجيل لأبواب الطلب. إذا كانت الأبواب مسجلة ومتطابقة (أو سُجّلت
+    // مع أمر سابق) يقرأها الخادم من السجل ولا تُعاد من المعالج، ولا يمنع فحص التصنيع هذا المسار.
+    const specBlock = preview.confirmationsRequired ? manufacturingBlock() : null;
+    if (specBlock) {
+      toast.error(specBlock);
+      return;
+    }
+
+    // تأكيدات التصنيع (اتجاه/إطار/حافة/لون إطار) فقط. العرض والطول والعدد واللون والقفل والمفصلات تُشتق من الطلب.
+    let manufactureConfirmations: ManufactureConfirmationGroup[] | undefined;
+    if (preview.confirmationsRequired) {
+      const confirmations = confirmationGroupsFromDoors(form.doors);
+      if (!confirmations.ok) {
+        toast.error(confirmations.message);
+        return;
+      }
+      if (preview.totalDoors !== null && confirmations.total !== preview.totalDoors) {
+        toast.error(
+          `مجموع الأبواب في جدول الأبواب (${confirmations.total}) لا يساوي عدد أبواب الطلب المعتمد (${preview.totalDoors})`
+        );
+        return;
+      }
+      manufactureConfirmations = confirmations.groups;
     }
 
     const submitOrigin = { generation: sessionGeneration, orderId };
@@ -1773,32 +1898,17 @@ export default function CreateWorkOrderWizard({
       return;
     }
 
-    // إنشاء رقم أمر التشغيل
-    const now = new Date();
-    const woNumber = `WO-${now.getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`;
-    const totalDoors = issuedDoors.reduce((s, d) => s + d.quantity, 0);
-
     // ── حفظ في DB ──────────────────────────────────────────────────────────────
+    let created: { woNumber: string; totalDoors: number };
     try {
-      await createMutation.mutateAsync({
+      created = await createMutation.mutateAsync({
         orderId,
-        woNumber,
-        poNumber: form.poNumber,
-        distributorName: form.distributorName,
-        distributorPhone: form.distributorPhone,
-        issuedAt: now.getTime(),
         startDate: form.startDate,
         dueDate: form.dueDate,
-        status: "issued",
         priority: form.priority,
-        orderType: form.orderType,
-        totalDoors,
-        totalValue: totalDoors * 1800,
-        doors: issuedDoors,
-        deptTasks: form.deptTasks,
         supervisorName: form.supervisorName,
         notes: form.notes || undefined,
-        progressPercent: 0,
+        ...(manufactureConfirmations ? { manufactureConfirmations } : {}),
       });
     } catch (error) {
       const failure = wizardMutationUiEffects({
@@ -1816,6 +1926,7 @@ export default function CreateWorkOrderWizard({
       return;
     }
 
+    const woNumber = created.woNumber;
     const success = wizardMutationUiEffects({
       recorded: recordedSession(),
       liveRequestedId: readLivePrefillOrderId(),
@@ -1832,7 +1943,7 @@ export default function CreateWorkOrderWizard({
 
     toast.success(`تم إنشاء أمر التشغيل ${woNumber} بنجاح`, {
       description:
-        `${totalDoors} باب · ${form.deptTasks.length} أقسام · صرف المواد يتم لاحقًا من خلال إصدار المواد.`,
+        `${created.totalDoors} باب · 5 أقسام · صرف المواد يتم لاحقًا من خلال إصدار المواد.`,
     });
 
     onClose();
@@ -2003,12 +2114,19 @@ export default function CreateWorkOrderWizard({
                 />
               )}
               {step === 2 && (
-                <Step2Doors
-                  data={form}
-                  onChange={updateForm}
-                  explicitSpecs={commercial}
-                  onManufacturingDimensionEdit={() => setDimensionsEdited(true)}
-                />
+                <>
+                  <ServerSpecBanner
+                    loading={previewQuery.isLoading}
+                    failed={previewQuery.isError}
+                    preview={previewQuery.data}
+                  />
+                  <Step2Doors
+                    data={form}
+                    onChange={updateForm}
+                    explicitSpecs={commercial}
+                    onManufacturingDimensionEdit={() => setDimensionsEdited(true)}
+                  />
+                </>
               )}
               {step === 3 && (
                 <Step3Departments data={form} onChange={updateForm} />

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
 import { BomDomainError, evaluateOrderBomReadiness } from "./bom-rules.js";
@@ -273,6 +273,25 @@ export async function applyCommercialCommand(
       throw new CommercialOrderError(
         "CONFLICT",
         "لا يمكن إلغاء الطلب بعد بدء حجز المواد"
+      );
+    }
+  }
+
+  // Work orders are never cancelled automatically: an order with active work orders can be
+  // neither cancelled nor rejected until staff cancel those work orders first.
+  // door_orders is already locked, so this read follows the global door_orders -> work_orders order.
+  if (command === "cancel" || command === "reject") {
+    const activeWorkOrders = await tx
+      .select({ id: schema.workOrders.id, woNumber: schema.workOrders.woNumber })
+      .from(schema.workOrders)
+      .where(and(eq(schema.workOrders.orderId, order.id), ne(schema.workOrders.status, "cancelled")))
+      .for("update");
+    if (activeWorkOrders.length > 0) {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        command === "cancel"
+          ? "لا يمكن إلغاء الطلب مع وجود أوامر تشغيل نشطة؛ ألغِ أوامر التشغيل أولاً"
+          : "لا يمكن رفض الطلب مع وجود أوامر تشغيل نشطة؛ ألغِ أوامر التشغيل أولاً"
       );
     }
   }

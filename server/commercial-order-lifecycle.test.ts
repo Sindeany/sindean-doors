@@ -50,6 +50,7 @@ const state = vi.hoisted(() => ({
   childOrderIds: [] as number[],
   childCanonicalNumbers: [] as string[],
   reservationOrderIds: [] as number[],
+  workOrders: [] as Array<{ id: number; orderId: number; woNumber: string; status: string }>,
   payments: [] as Array<{ id: number; doorOrderId: number; amountMinor: bigint }>,
   lineages: [
     {
@@ -218,6 +219,13 @@ function orderTx() {
                     return eventType == null || row.eventType === eventType;
                   });
                   return matched.slice(0, 1).map((row) => ({ id: 1, ...row }));
+                }
+                if (table === schema.workOrders) {
+                  // The query asks for the order's work orders that are not cancelled.
+                  const orderId = values.find((value) => typeof value === "number");
+                  return state.workOrders
+                    .filter((row) => row.orderId === orderId && row.status !== "cancelled")
+                    .map((row) => ({ id: row.id, woNumber: row.woNumber }));
                 }
                 const numericId = values.find((value) => typeof value === "number");
                 const canonical = values.find((value) => typeof value === "string" && value.startsWith("SD-"));
@@ -443,6 +451,7 @@ beforeEach(() => {
   state.childOrderIds = [];
   state.childCanonicalNumbers = [];
   state.reservationOrderIds = [];
+  state.workOrders = [];
   state.payments = [];
   state.lineages = [
     { id: 1, lineageCode: "factory-door", scopeKind: "factory", productId: null, scopeKey: "factory" },
@@ -744,6 +753,45 @@ describe("approval material invariant and audit idempotency", () => {
     expect(state.orders.get(7)?.commercialStatus).toBe("approved");
     expect(state.orders.get(7)?.priorityAt).toBe(50);
     expect(state.audits).toHaveLength(0);
+  });
+
+  it("refuses to cancel or reject an order that has an active work order, and never cancels it for them", async () => {
+    const admin = caller(staff(["admin"]));
+    state.workOrders = [{ id: 1, orderId: 7, woNumber: "SD-2026-0001-WO1", status: "issued" }];
+
+    seed({ commercialStatus: "approved", materialState: "not_started" });
+    await expect(admin.orders.cancel({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("أوامر تشغيل نشطة"),
+    });
+    expect(state.orders.get(7)?.commercialStatus).toBe("approved");
+    expect(state.audits).toHaveLength(0);
+
+    seed({ commercialStatus: "admin_review", materialState: "not_started" });
+    await expect(admin.orders.reject({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("أوامر تشغيل نشطة"),
+    });
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+    expect(state.audits).toHaveLength(0);
+
+    // The work order itself is never touched.
+    expect(state.workOrders[0].status).toBe("issued");
+  });
+
+  it("allows cancel and reject when the order has no work orders or only cancelled ones", async () => {
+    const admin = caller(staff(["admin"]));
+    state.workOrders = [{ id: 1, orderId: 7, woNumber: "SD-2026-0001-WO1", status: "cancelled" }];
+    seed({ commercialStatus: "approved", materialState: "not_started" });
+    await expect(admin.orders.cancel({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "cancelled",
+    });
+    state.workOrders = [];
+    seed({ commercialStatus: "admin_review", materialState: "not_started" });
+    state.audits.length = 0;
+    await expect(admin.orders.reject({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "rejected",
+    });
   });
 
   it("fails closed when the target status has no matching audit", async () => {

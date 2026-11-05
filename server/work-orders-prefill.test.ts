@@ -439,7 +439,19 @@ describe("wizard order isolation and submission", () => {
     const submitStart = wizard.indexOf("async function handleSubmit");
     const submit = wizard.slice(submitStart, wizard.indexOf("onCreated({ woNumber })", submitStart));
     expect(submit).toContain("manufacturingBlock()");
-    expect(submit).toContain("doorsWithConfirmedManufacture");
+    // Only the staff-confirmed fields are sent; width/height/quantity/colors/lock/hinge come from the server.
+    expect(submit).toContain("confirmationGroupsFromDoors");
+    expect(submit).toContain("creationPreview");
+    expect(submit).not.toContain("totalValue");
+    expect(submit).not.toContain("deptTasks");
+    expect(submit).not.toContain("Math.random");
+    // Pre-registered, consistent doors: confirmations are asked for only on the first registration,
+    // and the manufacturing block must not stop the legitimate path.
+    expect(submit).toContain("preview.confirmationsRequired ? manufacturingBlock() : null");
+    expect(submit).toContain("if (preview.confirmationsRequired) {");
+    expect(submit).not.toContain("confirmationsAllowed");
+    expect(wizard).toContain("previewQuery.data && !previewQuery.data.confirmationsRequired");
+    expect(wizard).toContain("registeredDoorsConsistent");
     expect(submit).toContain("wizardMutationUiEffects");
     expect(submit.indexOf("wizardMayStartMutation")).toBeGreaterThan(-1);
     expect(submit.indexOf("wizardMayStartMutation")).toBeLessThan(submit.indexOf("mutateAsync"));

@@ -643,11 +643,24 @@ export default function AdminWorkOrders() {
   }
 
   // ── جلب الطلبات من DB ──
+  // الإدارة (القائمة والإنشاء والإلغاء) لجلسات الموظفين بدور admin أو production_manager فقط.
+  const meQuery = trpc.staffAuth.me.useQuery(undefined, {
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const staffRoles: readonly string[] = meQuery.data?.roles ?? [];
+  const canManageWorkOrders =
+    staffRoles.includes("admin") || staffRoles.includes("production_manager");
+  const staffGateResolved = !meQuery.isLoading;
   const {
     data: dbRows = [],
-    isLoading,
+    isLoading: listLoading,
     refetch,
-  } = trpc.workOrders.list.useQuery();
+  } = trpc.workOrders.list.useQuery(undefined, {
+    enabled: canManageWorkOrders,
+    retry: false,
+  });
+  const isLoading = meQuery.isLoading || (canManageWorkOrders && listLoading);
   const seedMutation = trpc.workOrders.seed.useMutation({
     onSuccess: () => refetch(),
   });
@@ -754,7 +767,14 @@ export default function AdminWorkOrders() {
         </div>
       )}
 
-      {!isLoading && workOrders.length === 0 && (
+      {staffGateResolved && !canManageWorkOrders && (
+        <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+          إدارة أوامر التشغيل (العرض والإنشاء والإلغاء) تتطلب تسجيل دخول موظف بدور admin أو production_manager.
+          سجّل الدخول من لوحة هوية الموظف في الأعلى ثم أعد تحميل الصفحة.
+        </div>
+      )}
+
+      {!isLoading && canManageWorkOrders && workOrders.length === 0 && (
         <div className="flex flex-col items-center justify-center py-20 gap-4">
           <ClipboardList className="w-12 h-12 opacity-20 text-gray-400" />
           <p className="text-gray-400 text-sm">لا توجد أوامر تشغيل بعد</p>
@@ -771,7 +791,7 @@ export default function AdminWorkOrders() {
         </div>
       )}
 
-      {!isLoading && workOrders.length > 0 && (
+      {!isLoading && canManageWorkOrders && workOrders.length > 0 && (
         <>
           {/* ── KPIs ───────────────────────────────────────────── */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">

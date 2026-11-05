@@ -159,6 +159,76 @@ export async function lockProductionContext(
   return { workOrder, order: order as LockedOrderFacts, mode: decision.mode };
 }
 
+export type MutationContext = {
+  workOrder: LockedWorkOrder;
+  order: LockedOrderFacts & { canonicalNumber: string | null };
+  /** The commercial release row when `commercialRelease` was requested, otherwise null. */
+  commercialRelease: { id: number } | null;
+};
+
+/**
+ * Lock helper for work-order administration (cancel) that must not apply the execution policy.
+ * The order is fixed inside this helper and cannot be changed by the caller:
+ *   work_orders (peek, no lock) -> door_orders FOR UPDATE
+ *   -> commercial_releases FOR UPDATE (when requested) -> work_orders FOR UPDATE -> link re-check.
+ * It never locks work_orders before commercial_releases, matching issueCommercialRelease.
+ */
+export async function lockWorkOrderForMutation(
+  tx: ProductionGateTx,
+  workOrderId: number,
+  options: { commercialRelease: boolean }
+): Promise<MutationContext> {
+  const [peek] = await tx
+    .select({ orderId: schema.workOrders.orderId })
+    .from(schema.workOrders)
+    .where(eq(schema.workOrders.id, workOrderId))
+    .limit(1);
+  if (!peek) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
+  }
+
+  const [order] = await tx
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      status: schema.doorOrders.status,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, peek.orderId))
+    .for("update")
+    .limit(1);
+  if (!order) {
+    throw new TRPCError({ code: "CONFLICT", message: PRODUCTION_BLOCK_MESSAGES.orderMissing });
+  }
+
+  let commercialRelease: { id: number } | null = null;
+  if (options.commercialRelease) {
+    const [release] = await tx
+      .select({ id: schema.commercialReleases.id })
+      .from(schema.commercialReleases)
+      .where(eq(schema.commercialReleases.doorOrderId, order.id))
+      .for("update")
+      .limit(1);
+    commercialRelease = release ?? null;
+  }
+
+  const [workOrder] = await tx
+    .select()
+    .from(schema.workOrders)
+    .where(eq(schema.workOrders.id, workOrderId))
+    .for("update")
+    .limit(1);
+  if (!workOrder) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
+  }
+  if (workOrder.orderId !== peek.orderId) {
+    throw new TRPCError({ code: "CONFLICT", message: PRODUCTION_BLOCK_MESSAGES.linkChanged });
+  }
+  return { workOrder, order, commercialRelease };
+}
+
 // ── Task quantities ────────────────────────────────────────────────────
 
 export type QuantityTask = {

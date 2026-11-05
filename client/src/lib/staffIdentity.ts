@@ -23,6 +23,10 @@ const STAFF_GATED_ADMIN_PROCEDURES = new Set([
   "orders.create",
   "advance.setAcceptedTotal",
   "advance.recordPayment",
+  "workOrders.list",
+  "workOrders.creationPreview",
+  "workOrders.create",
+  "workOrders.cancel",
 ]);
 
 export function isStaffGatedAdminProcedure(path: string | undefined): boolean {
