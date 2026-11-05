@@ -24,7 +24,11 @@ type MockDoorOrder = {
   commercialStatus: string | null;
   acceptedTotalMinor: bigint | null;
   status: string;
+  materialState: string | null;
+  totalDoors: number | null;
 };
+
+type MockOrderDoor = { id: number; orderId: number; doorNumber: number };
 
 type MockWorkOrder = {
   id: number;
@@ -99,6 +103,7 @@ type MockAuditEvent = {
 const store = {
   doorOrders: [] as MockDoorOrder[],
   workOrders: [] as MockWorkOrder[],
+  orderDoors: [] as MockOrderDoor[],
   qcInspections: [] as MockQCInspection[],
   orderPayments: [] as MockPayment[],
   commercialReleases: [] as MockCommercialRelease[],
@@ -284,6 +289,12 @@ vi.mock("./db.js", async () => {
       if (id != null) rows = rows.filter((w) => w.orderId === id || w.id === id);
       return rows.slice(0, limit);
     }
+    if (tableName === "order_doors") {
+      let rows = [...store.orderDoors];
+      const id = values.find((v) => typeof v === "number");
+      if (id != null) rows = rows.filter((d) => d.orderId === id);
+      return rows.slice(0, limit);
+    }
     if (tableName === "qc_inspections") {
       let rows = [...store.qcInspections];
       const id = values.find((v) => typeof v === "number");
@@ -356,6 +367,7 @@ describe("Commercial Release Engine (0012)", () => {
   beforeEach(() => {
     store.doorOrders = [];
     store.workOrders = [];
+    store.orderDoors = [];
     store.qcInspections = [];
     store.orderPayments = [];
     store.commercialReleases = [];
@@ -373,7 +385,13 @@ describe("Commercial Release Engine (0012)", () => {
       commercialStatus: "approved",
       acceptedTotalMinor: 5000000n, // 50,000 SAR
       status: "in_production",
+      materialState: "released",
+      totalDoors: 10,
     });
+
+    for (let i = 1; i <= 10; i++) {
+      store.orderDoors.push({ id: orderId * 1000 + i, orderId, doorNumber: i });
+    }
 
     store.workOrders.push({
       id: 101,
@@ -697,6 +715,207 @@ describe("Commercial Release Engine (0012)", () => {
         idempotencyKey: VALID_UUID,
       })
     ).rejects.toThrow("لا توجد أوامر تشغيل مؤهلة (غير ملغاة) للطلب");
+  });
+
+  // ── P0 Phase 1: material release + door-count integrity ─────────
+  function expectNoReleaseWrites() {
+    expect(store.commercialReleases).toHaveLength(0);
+    expect(store.auditEvents).toHaveLength(0);
+  }
+
+  it("rejects commercial release when materials are not released, with no writes", async () => {
+    for (const materialState of ["not_started", "pending_materials", "partially_reserved", "fully_reserved", null]) {
+      store.doorOrders = [];
+      store.workOrders = [];
+      store.orderDoors = [];
+      store.qcInspections = [];
+      store.orderPayments = [];
+      setupReadyOrder(1);
+      store.doorOrders[0].materialState = materialState;
+
+      const coordinator = caller(makeStaff(["sales_coordinator"]));
+      await expect(
+        coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+      ).rejects.toThrow("قبل صرف المواد");
+      expectNoReleaseWrites();
+    }
+  });
+
+  it("rejects commercial release when registered doors differ from the contract count", async () => {
+    setupReadyOrder(1);
+    store.orderDoors = store.orderDoors.slice(0, 7); // 7 registered, contract = 10
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    await expect(
+      coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+    ).rejects.toThrow("عدد الأبواب المسجلة (7) لا يطابق العدد التعاقدي (10)");
+    expectNoReleaseWrites();
+  });
+
+  it("rejects commercial release when more doors are registered than the contract", async () => {
+    setupReadyOrder(1);
+    store.orderDoors.push({ id: 1999, orderId: 1, doorNumber: 11 });
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    await expect(
+      coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+    ).rejects.toThrow("عدد الأبواب المسجلة (11) لا يطابق العدد التعاقدي (10)");
+    expectNoReleaseWrites();
+  });
+
+  it("rejects commercial release when active work-order doors differ from the contract", async () => {
+    setupReadyOrder(1);
+    store.workOrders[0].totalDoors = 8; // contract 10, registered 10, work orders 8
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    await expect(
+      coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+    ).rejects.toThrow("أوامر التشغيل النشطة (8) لا يطابق العدد التعاقدي (10)");
+    expectNoReleaseWrites();
+  });
+
+  it("accepts a contract split across several active work orders that sums to the contract count", async () => {
+    setupReadyOrder(1);
+    store.workOrders[0].totalDoors = 6;
+    store.workOrders.push({
+      id: 102,
+      orderId: 1,
+      woNumber: "WO-2026-0102",
+      poNumber: "PO-102",
+      distributorName: "شركة البناء الحديث",
+      status: "completed",
+      totalDoors: 4,
+    });
+    store.qcInspections.push({
+      ...store.qcInspections[0],
+      id: 2,
+      orderNumber: "WO-2026-0102",
+      sourceId: 102,
+      totalDoors: 4,
+    });
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    const res = await coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID });
+    expect(res.id).toBe(1);
+    expect(store.commercialReleases).toHaveLength(1);
+  });
+
+  it("rejects commercial release when the contract door count is missing", async () => {
+    setupReadyOrder(1);
+    store.doorOrders[0].totalDoors = null;
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    await expect(
+      coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+    ).rejects.toThrow("عدد الأبواب التعاقدي للطلب غير محدد أو غير صالح");
+    expectNoReleaseWrites();
+  });
+
+  it("rejects commercial release when an active work order has an invalid totalDoors", async () => {
+    for (const bad of [0, -2, 2.5, null, Number.NaN]) {
+      store.doorOrders = [];
+      store.workOrders = [];
+      store.orderDoors = [];
+      store.qcInspections = [];
+      store.orderPayments = [];
+      setupReadyOrder(1);
+      store.workOrders[0].totalDoors = bad as unknown as number;
+
+      const coordinator = caller(makeStaff(["sales_coordinator"]));
+      await expect(
+        coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+      ).rejects.toThrow("عدد الأبواب في أمر التشغيل WO-2026-0101 غير صالح");
+      expectNoReleaseWrites();
+    }
+  });
+
+  it("an invalid total on a split work order is not masked by a sum that equals the contract", async () => {
+    setupReadyOrder(1);
+    store.workOrders[0].totalDoors = 12; // valid
+    store.workOrders.push({
+      id: 102,
+      orderId: 1,
+      woNumber: "WO-2026-0102",
+      poNumber: "PO-102",
+      distributorName: "شركة البناء الحديث",
+      status: "completed",
+      totalDoors: -2, // 12 + (-2) = 10 would wrongly match the contract
+    });
+    store.qcInspections.push({ ...store.qcInspections[0], id: 2, orderNumber: "WO-2026-0102", sourceId: 102 });
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    await expect(
+      coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+    ).rejects.toThrow("عدد الأبواب في أمر التشغيل WO-2026-0102 غير صالح");
+    expectNoReleaseWrites();
+  });
+
+  it("ignores totalDoors of cancelled work orders when validating", async () => {
+    setupReadyOrder(1);
+    store.workOrders.push({
+      id: 102,
+      orderId: 1,
+      woNumber: "WO-2026-0102",
+      poNumber: "PO-102",
+      distributorName: "شركة البناء الحديث",
+      status: "cancelled",
+      totalDoors: 0,
+    });
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    const res = await coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID });
+    expect(res.id).toBe(1);
+  });
+
+  it("eligibility query reports an invalid work-order door count", async () => {
+    setupReadyOrder(1);
+    store.workOrders[0].totalDoors = 0;
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    const elig = await coordinator.commercialRelease.eligibility({ orderId: 1 });
+    expect(elig.canIssue).toBe(false);
+    expect(elig.doors.isConsistent).toBe(false);
+    expect(elig.ineligibilityReasons).toContain(
+      "عدد الأبواب في أمر التشغيل WO-2026-0101 غير صالح (يجب أن يكون عدداً صحيحاً موجباً)"
+    );
+  });
+
+  it("eligibility query explains material and door-count ineligibility", async () => {
+    setupReadyOrder(1);
+    store.doorOrders[0].materialState = "fully_reserved";
+    store.orderDoors = store.orderDoors.slice(0, 3);
+    store.workOrders[0].totalDoors = 9;
+
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    const elig = await coordinator.commercialRelease.eligibility({ orderId: 1 });
+
+    expect(elig.canIssue).toBe(false);
+    expect(elig.materialState).toBe("fully_reserved");
+    expect(elig.doors).toEqual({
+      contractTotalDoors: 10,
+      registeredDoors: 3,
+      activeWorkOrderDoors: 9,
+      isConsistent: false,
+    });
+    expect(elig.ineligibilityReasons).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("لم يتم صرف المواد"),
+        "عدد الأبواب المسجلة (3) لا يطابق العدد التعاقدي (10)",
+        "إجمالي الأبواب في أوامر التشغيل النشطة (9) لا يطابق العدد التعاقدي (10)",
+      ])
+    );
+    expectNoReleaseWrites();
+  });
+
+  it("eligibility query reports consistent doors for a ready order", async () => {
+    setupReadyOrder(1);
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    const elig = await coordinator.commercialRelease.eligibility({ orderId: 1 });
+    expect(elig.materialState).toBe("released");
+    expect(elig.doors).toEqual({
+      contractTotalDoors: 10,
+      registeredDoors: 10,
+      activeWorkOrderDoors: 10,
+      isConsistent: true,
+    });
   });
 
   it("rejects admin caller if they do not hold sales_coordinator role", async () => {

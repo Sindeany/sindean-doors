@@ -103,6 +103,21 @@ export function conflictFromDeliveryDatabaseError(
   return null;
 }
 
+/** Contract door count: a positive integer, otherwise null (unverifiable). */
+function contractDoorTotal(totalDoors: unknown): number | null {
+  return typeof totalDoors === "number" && Number.isInteger(totalDoors) && totalDoors > 0
+    ? totalDoors
+    : null;
+}
+
+function materialNotReleasedMessage(materialState: string | null | undefined): string {
+  return `لم يتم صرف المواد للطلب بعد (حالة المواد: ${materialState ?? "غير محددة"})`;
+}
+
+function doorMismatchMessage(registered: number, contract: number): string {
+  return `عدد الأبواب المسجلة (${registered}) لا يطابق العدد التعاقدي (${contract})`;
+}
+
 export type DeliveryState =
   | "not_ready"
   | "ready_for_delivery"
@@ -185,6 +200,7 @@ export async function readOrderDeliveryStatus(
       customerName: schema.doorOrders.customerName,
       customerPhone: schema.doorOrders.customerPhone,
       commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
       status: schema.doorOrders.status,
       totalDoors: schema.doorOrders.totalDoors,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
@@ -210,6 +226,11 @@ export async function readOrderDeliveryStatus(
     ineligibilityReasons.push(
       `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة: ${order.commercialStatus ?? "غير محددة"})`
     );
+  }
+
+  // 1b. Material issue (release) must be complete
+  if (order.materialState !== "released") {
+    ineligibilityReasons.push(materialNotReleasedMessage(order.materialState));
   }
 
   // 2. Commercial Release
@@ -306,8 +327,13 @@ export async function readOrderDeliveryStatus(
     .from(schema.orderDoors)
     .where(eq(schema.orderDoors.orderId, orderId));
 
+  const contractTotal = contractDoorTotal(order.totalDoors);
   if (allOrderDoors.length === 0) {
     ineligibilityReasons.push("لم يتم تسجيل هويات الأبواب الفردية لهذا الطلب بعد");
+  } else if (contractTotal == null) {
+    ineligibilityReasons.push("عدد الأبواب التعاقدي للطلب غير محدد أو غير صالح");
+  } else if (allOrderDoors.length !== contractTotal) {
+    ineligibilityReasons.push(doorMismatchMessage(allOrderDoors.length, contractTotal));
   }
 
   // Load existing deliveries
@@ -359,9 +385,21 @@ export async function readOrderDeliveryStatus(
       })),
   }));
 
-  const totalDoorsCount = allOrderDoors.length;
+  // The contract (door_orders.totalDoors) is the source of truth for totals and
+  // remaining counts; registered order_doors rows never redefine it. When the
+  // contract count is unusable we fall back to the registered count for display
+  // only, and the order can never be reported as completed.
   const deliveredDoorsCount = deliveredDoorIdSet.size;
-  const remainingDoorsCount = remainingDoors.length;
+  if (contractTotal != null && deliveredDoorsCount > contractTotal) {
+    ineligibilityReasons.push(
+      `عدد الأبواب المسلمة (${deliveredDoorsCount}) يتجاوز العدد التعاقدي (${contractTotal}) — بيانات غير متسقة`
+    );
+  }
+  const totalDoorsCount = contractTotal ?? allOrderDoors.length;
+  const remainingDoorsCount =
+    contractTotal != null
+      ? Math.max(0, contractTotal - deliveredDoorsCount)
+      : remainingDoors.length;
 
   let deliveryState: DeliveryState = "not_ready";
   if (ineligibilityReasons.length > 0 && deliveredDoorsCount === 0) {
@@ -370,7 +408,7 @@ export async function readOrderDeliveryStatus(
     deliveryState = "ready_for_delivery";
   } else if (deliveredDoorsCount > 0 && remainingDoorsCount > 0) {
     deliveryState = "partially_delivered";
-  } else if (totalDoorsCount > 0 && remainingDoorsCount === 0) {
+  } else if (contractTotal != null && deliveredDoorsCount === contractTotal) {
     deliveryState = "completed";
   }
 
@@ -576,7 +614,8 @@ type DeliveryTx = Pick<
  *    - Lock selected order_doors rows FOR UPDATE.
  *    - Lock delivery_doors rows FOR UPDATE to prevent double-delivery.
  * 2. Re-verifies all eligibility preconditions:
- *    - Active approved commercial order.
+ *    - Active approved commercial order with materialState === "released".
+ *    - Registered order_doors count equals door_orders.totalDoors (contract).
  *    - Approved commercial release exists.
  *    - Fully paid (confirmed payments >= accepted total).
  *    - All active work orders have passed final QC.
@@ -584,8 +623,9 @@ type DeliveryTx = Pick<
  *    - Selected doorIds belong to this order.
  *    - None of the selected doors have been delivered previously.
  * 4. Derives delivery type:
- *    - If all order doors are delivered -> deliveryType = "final", updates door_orders.status = "delivered".
- *    - If subset delivered -> deliveryType = "partial".
+ *    - If cumulative delivered doors reach the contractual totalDoors -> deliveryType = "final",
+ *      updates door_orders.status = "delivered".
+ *    - Otherwise -> deliveryType = "partial"; remaining is measured against the contract count.
  * 5. Appends audit event: order.delivery.recorded.
  */
 export async function recordDelivery(
@@ -606,6 +646,7 @@ export async function recordDelivery(
       id: schema.doorOrders.id,
       canonicalNumber: schema.doorOrders.canonicalNumber,
       commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
       status: schema.doorOrders.status,
       totalDoors: schema.doorOrders.totalDoors,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
@@ -643,6 +684,13 @@ export async function recordDelivery(
     .limit(1);
 
   if (existingDelivery) {
+    // A key may only replay a delivery of this same order; never leak another order's record.
+    if (existingDelivery.doorOrderId !== orderId) {
+      throw new DeliveryDomainError(
+        "CONFLICT",
+        "مفتاح منع التكرار مستخدم مسبقاً لتسليم طلب آخر"
+      );
+    }
     // Delivery already executed with this idempotency key
     const doors = await tx
       .select({
@@ -663,7 +711,10 @@ export async function recordDelivery(
       .from(schema.deliveryDoors)
       .where(eq(schema.deliveryDoors.doorOrderId, orderId));
 
-    const remainingCount = Math.max(0, allDoors.length - allDelivered.length);
+    const remainingCount = Math.max(
+      0,
+      (contractDoorTotal(order.totalDoors) ?? allDoors.length) - allDelivered.length
+    );
 
     return {
       delivery: {
@@ -681,6 +732,15 @@ export async function recordDelivery(
       isCompleted: existingDelivery.deliveryType === "final",
       remainingDoorsCount: remainingCount,
     };
+  }
+
+  // 2b. Material issue is required for every NEW delivery. It is checked after the
+  // idempotent replay above so a historical delivery can still be returned unchanged.
+  if (order.materialState !== "released") {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      `لا يمكن تسجيل التسليم قبل صرف المواد للطلب. ${materialNotReleasedMessage(order.materialState)}`
+    );
   }
 
   // 3. Lock and Verify Commercial Release
@@ -759,6 +819,26 @@ export async function recordDelivery(
     }
   }
 
+  // 5b. Door-count integrity: registered order_doors must equal the contract count.
+  // (Plain read; the selected rows are locked FOR UPDATE below, preserving lock order.)
+  const contractTotal = contractDoorTotal(order.totalDoors);
+  if (contractTotal == null) {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      "عدد الأبواب التعاقدي للطلب غير محدد أو غير صالح"
+    );
+  }
+  const allOrderDoors = await tx
+    .select({ id: schema.orderDoors.id })
+    .from(schema.orderDoors)
+    .where(eq(schema.orderDoors.orderId, orderId));
+  if (allOrderDoors.length !== contractTotal) {
+    throw new DeliveryDomainError(
+      "PRECONDITION_FAILED",
+      `لا يمكن التسليم: ${doorMismatchMessage(allOrderDoors.length, contractTotal)}`
+    );
+  }
+
   // 6. Lock and Validate Order Doors
   const sortedDoorIds = [...new Set(input.doorIds)].sort((a, b) => a - b);
   const foundDoors = await tx
@@ -798,11 +878,6 @@ export async function recordDelivery(
   }
 
   // 8. Calculate delivery type and progress
-  const allOrderDoors = await tx
-    .select({ id: schema.orderDoors.id })
-    .from(schema.orderDoors)
-    .where(eq(schema.orderDoors.orderId, orderId));
-
   const priorDeliveries = await tx
     .select({ id: schema.deliveries.id })
     .from(schema.deliveries)
@@ -813,9 +888,16 @@ export async function recordDelivery(
     .from(schema.deliveryDoors)
     .where(eq(schema.deliveryDoors.doorOrderId, orderId));
 
-  const totalOrderDoorsCount = allOrderDoors.length;
+  // Progress is measured against the contract count, never the registered count.
+  const totalOrderDoorsCount = contractTotal;
   const newCumulativeDelivered = priorDeliveredDoors.length + foundDoors.length;
-  const isFinalBatch = newCumulativeDelivered >= totalOrderDoorsCount;
+  if (newCumulativeDelivered > totalOrderDoorsCount) {
+    throw new DeliveryDomainError(
+      "CONFLICT",
+      `إجمالي الأبواب المسلمة (${newCumulativeDelivered}) سيتجاوز العدد التعاقدي (${totalOrderDoorsCount})؛ بيانات التسليم غير متسقة`
+    );
+  }
+  const isFinalBatch = newCumulativeDelivered === totalOrderDoorsCount;
   const deliveryType = isFinalBatch ? "final" : "partial";
 
   const deliveryIndex = priorDeliveries.length + 1;

@@ -61,6 +61,7 @@ describe("recordDelivery domain engine", () => {
     id: 10,
     canonicalNumber: "SND-2026-0010",
     commercialStatus: "approved",
+    materialState: "released",
     status: "in_production",
     totalDoors: 3,
     acceptedTotalMinor: "300000", // 3,000 SAR
@@ -474,9 +475,362 @@ describe("recordDelivery domain engine", () => {
     expect(tx._data.updatedOrders).toHaveLength(1);
     expect(tx._data.updatedOrders[0].status).toBe("delivered");
   });
+
+  // ── P0 Phase 1: material release + contractual door count ─────────
+  const tenDoors = Array.from({ length: 10 }, (_, i) => ({
+    id: 201 + i,
+    orderId: 10,
+    doorNumber: i + 1,
+    doorCode: `SND-2026-0010-D${String(i + 1).padStart(2, "0")}`,
+  }));
+  const contractTenOrder = { ...baseOrder, totalDoors: 10, acceptedTotalMinor: "300000" };
+  const deliveryInput = (doorIds: number[], key: string) => ({
+    orderId: 10,
+    doorIds,
+    recipientName: "سالم المري",
+    recipientPhone: "0555555555",
+    idempotencyKey: key,
+  });
+  function expectNoWrites(tx: any) {
+    expect(tx.insert).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(tx._data.insertedDeliveries).toHaveLength(0);
+    expect(tx._data.insertedDeliveryDoors).toHaveLength(0);
+    expect(tx._data.insertedAuditEvents).toHaveLength(0);
+    expect(tx._data.updatedOrders).toHaveLength(0);
+  }
+
+  it("rejects delivery when materials are not released, with no writes", async () => {
+    for (const materialState of ["not_started", "pending_materials", "partially_reserved", "fully_reserved", null]) {
+      const tx = createMockTx({ order: { ...baseOrder, materialState } });
+      await expect(
+        recordDelivery(tx, deliveryInput([101], "test-idemp-material-123456"), { userId: 2 })
+      ).rejects.toMatchObject({
+        name: "DeliveryDomainError",
+        code: "PRECONDITION_FAILED",
+        message: expect.stringContaining("صرف المواد"),
+      });
+      expectNoWrites(tx);
+    }
+  });
+
+  it("rejects delivery when contract is 10 doors but only 3 are registered, with no writes", async () => {
+    const tx = createMockTx({ order: contractTenOrder, doors: orderDoors });
+    await expect(
+      recordDelivery(tx, deliveryInput([101, 102, 103], "test-idemp-mismatch-123456"), { userId: 2 })
+    ).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: expect.stringContaining("عدد الأبواب المسجلة (3) لا يطابق العدد التعاقدي (10)"),
+    });
+    expectNoWrites(tx);
+  });
+
+  it("rejects delivery when more doors are registered than the contract count", async () => {
+    const tx = createMockTx({ order: { ...baseOrder, totalDoors: 2 }, doors: orderDoors });
+    await expect(
+      recordDelivery(tx, deliveryInput([101], "test-idemp-excess-123456"), { userId: 2 })
+    ).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: expect.stringContaining("لا يطابق العدد التعاقدي (2)"),
+    });
+    expectNoWrites(tx);
+  });
+
+  it("rejects delivery when the contract door count is missing", async () => {
+    const tx = createMockTx({ order: { ...baseOrder, totalDoors: null } });
+    await expect(
+      recordDelivery(tx, deliveryInput([101], "test-idemp-nocontract-123456"), { userId: 2 })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expectNoWrites(tx);
+  });
+
+  it("delivers 4 doors partially then the final 6 doors; order is delivered only after the second batch", async () => {
+    // Batch 1: 4 of 10
+    const tx1 = createMockTx({ order: contractTenOrder, doors: tenDoors });
+    const first = await recordDelivery(
+      tx1,
+      deliveryInput([201, 202, 203, 204], "test-idemp-batch-1-123456"),
+      { userId: 2 }
+    );
+    expect(first.delivery.deliveryType).toBe("partial");
+    expect(first.isCompleted).toBe(false);
+    expect(first.remainingDoorsCount).toBe(6);
+    expect(tx1._data.updatedOrders).toHaveLength(0); // order NOT marked delivered
+    expect(tx1._data.insertedDeliveryDoors).toHaveLength(4);
+
+    // Batch 2: remaining 6 (state of DB after batch 1 reproduced in the mock)
+    const tx2 = createMockTx({
+      order: contractTenOrder,
+      doors: tenDoors,
+      existingDeliveries: [
+        { id: 1, deliveryNumber: "SND-2026-0010-DEL-01", deliveryType: "partial", doorOrderId: 10 },
+      ],
+      existingDeliveryDoors: tx1._data.insertedDeliveryDoors,
+    });
+    const second = await recordDelivery(
+      tx2,
+      deliveryInput([205, 206, 207, 208, 209, 210], "test-idemp-batch-2-123456"),
+      { userId: 2 }
+    );
+    expect(second.delivery.deliveryType).toBe("final");
+    expect(second.delivery.deliveryNumber).toBe("SND-2026-0010-DEL-02");
+    expect(second.isCompleted).toBe(true);
+    expect(second.remainingDoorsCount).toBe(0);
+    expect(tx2._data.updatedOrders).toEqual([{ status: "delivered" }]);
+  });
+
+  it("does not mark the order delivered when 5 of 10 contractual doors are delivered", async () => {
+    const tx = createMockTx({ order: contractTenOrder, doors: tenDoors });
+    const res = await recordDelivery(
+      tx,
+      deliveryInput([201, 202, 203, 204, 205], "test-idemp-half-123456"),
+      { userId: 2 }
+    );
+    expect(res.isCompleted).toBe(false);
+    expect(res.remainingDoorsCount).toBe(5);
+    expect(tx._data.updatedOrders).toHaveLength(0);
+  });
+
+  it("idempotent retry computes remaining doors from the contract count", async () => {
+    const existingDelivery = {
+      id: 1,
+      doorOrderId: 10,
+      deliveryNumber: "SND-2026-0010-DEL-01",
+      deliveryType: "partial",
+      status: "completed",
+      deliveredDoorsCount: 4,
+      recipientName: "سالم المري",
+      recipientPhone: "0555555555",
+      deliveredAt: 1_700_000_100_000,
+      idempotencyKey: "same-idemp-key-123456",
+    };
+    const delivered = [201, 202, 203, 204].map((id) => ({ orderDoorId: id, doorOrderId: 10, doorCode: `D${id}` }));
+    const tx = createMockTx({ order: contractTenOrder, doors: tenDoors });
+    tx.select = vi.fn((fields?: any) => ({
+      from: vi.fn((table: any) => {
+        const tableName = getTableName(table as never);
+        return {
+          where: vi.fn(() => ({
+            for: vi.fn(() => ({
+              limit: vi.fn(async () => (tableName === "door_orders" ? [contractTenOrder] : [existingDelivery])),
+            })),
+            then: (resolve: any) =>
+              resolve(tableName === "order_doors" ? tenDoors : tableName === "delivery_doors" ? delivered : []),
+          })),
+        };
+      }),
+    }));
+    const result = await recordDelivery(tx, deliveryInput([201], "same-idemp-key-123456"), { userId: 2 });
+    expect(result.isExisting).toBe(true);
+    expect(result.remainingDoorsCount).toBe(6);
+    expect(tx.insert).not.toHaveBeenCalled();
+  });
+
+  // ── Review corrections: idempotent replay vs material state, overflow ──
+  function replayTx(order: any, existingDelivery: any, deliveredDoors: any[]) {
+    const tx = createMockTx({ order, doors: tenDoors });
+    tx.select = vi.fn(() => ({
+      from: vi.fn((table: any) => {
+        const tableName = getTableName(table as never);
+        return {
+          where: vi.fn(() => ({
+            for: vi.fn(() => ({
+              limit: vi.fn(async () => (tableName === "door_orders" ? [order] : [existingDelivery])),
+            })),
+            then: (resolve: any) =>
+              resolve(tableName === "order_doors" ? tenDoors : tableName === "delivery_doors" ? deliveredDoors : []),
+          })),
+        };
+      }),
+    }));
+    return tx;
+  }
+  const historicalDelivery = {
+    id: 1,
+    doorOrderId: 10,
+    deliveryNumber: "SND-2026-0010-DEL-01",
+    deliveryType: "partial",
+    status: "completed",
+    deliveredDoorsCount: 4,
+    recipientName: "سالم المري",
+    recipientPhone: "0555555555",
+    deliveredAt: 1_700_000_100_000,
+    idempotencyKey: "same-idemp-key-123456",
+  };
+  const historicalDoors = [201, 202, 203, 204].map((id) => ({ orderDoorId: id, doorOrderId: 10, doorCode: `D${id}` }));
+
+  it("replays a historical delivery for the same order and key even if materialState is no longer released", async () => {
+    const tx = replayTx({ ...contractTenOrder, materialState: "pending_materials" }, historicalDelivery, historicalDoors);
+    const result = await recordDelivery(tx, deliveryInput([201], "same-idemp-key-123456"), { userId: 2 });
+    expect(result.isExisting).toBe(true);
+    expect(result.delivery.deliveryNumber).toBe("SND-2026-0010-DEL-01");
+    expect(result.remainingDoorsCount).toBe(6);
+    expect(tx.insert).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to replay a key that belongs to a different order", async () => {
+    const tx = replayTx(contractTenOrder, { ...historicalDelivery, doorOrderId: 99 }, historicalDoors);
+    await expect(
+      recordDelivery(tx, deliveryInput([201], "same-idemp-key-123456"), { userId: 2 })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.insert).not.toHaveBeenCalled();
+  });
+
+  it("still rejects a NEW delivery (unknown key) before materials are released", async () => {
+    const tx = createMockTx({ order: { ...contractTenOrder, materialState: "fully_reserved" }, doors: tenDoors });
+    await expect(
+      recordDelivery(tx, deliveryInput([201], "brand-new-idemp-key-123456"), { userId: 2 })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: expect.stringContaining("صرف المواد") });
+    expectNoWrites(tx);
+  });
+
+  it("rejects a batch that would push cumulative deliveries past the contract (inconsistent data), with no writes", async () => {
+    // Contract = 3 and 3 doors registered, but 3 delivery_doors rows already exist for other door ids.
+    const staleDeliveryDoors = [901, 902, 903].map((id) => ({ orderDoorId: id, doorOrderId: 10, doorCode: `X${id}` }));
+    const tx = createMockTx({ existingDeliveryDoors: staleDeliveryDoors });
+    await expect(
+      recordDelivery(tx, deliveryInput([101], "test-idemp-overflow-123456"), { userId: 2 })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("سيتجاوز العدد التعاقدي (3)"),
+    });
+    expectNoWrites(tx);
+  });
+
+  it("marks final only on exact match: the 10th door completes after 9 delivered", async () => {
+    const nine = tenDoors.slice(0, 9).map((d) => ({ orderDoorId: d.id, doorOrderId: 10, doorCode: d.doorCode }));
+    const tx = createMockTx({ order: contractTenOrder, doors: tenDoors, existingDeliveryDoors: nine });
+    const res = await recordDelivery(tx, deliveryInput([210], "test-idemp-tenth-123456"), { userId: 2 });
+    expect(res.delivery.deliveryType).toBe("final");
+    expect(res.remainingDoorsCount).toBe(0);
+    expect(tx._data.updatedOrders).toEqual([{ status: "delivered" }]);
+  });
 });
 
 describe("readOrderDeliveryStatus query", () => {
+  function makeReader(opts: {
+    order: Record<string, unknown>;
+    registeredDoors: number;
+    deliveredDoorIds?: number[];
+  }) {
+    const doors = Array.from({ length: opts.registeredDoors }, (_, i) => ({
+      id: i + 1,
+      doorNumber: i + 1,
+      doorCode: `SND-2026-0010-D${String(i + 1).padStart(2, "0")}`,
+      model: "WPC",
+      width: 90,
+      height: 210,
+      direction: "right",
+    }));
+    const deliveryDoors = (opts.deliveredDoorIds ?? []).map((id) => ({
+      id,
+      deliveryId: 1,
+      doorOrderId: 10,
+      orderDoorId: id,
+      doorNumber: id,
+      doorCode: `SND-2026-0010-D${String(id).padStart(2, "0")}`,
+    }));
+    const base = {
+      id: 10,
+      canonicalNumber: "SND-2026-0010",
+      customerName: "عميل",
+      customerPhone: "0500000000",
+      commercialStatus: "approved",
+      materialState: "released",
+      status: "in_production",
+      acceptedTotalMinor: "200000",
+    };
+    return {
+      select: vi.fn(() => ({
+        from: vi.fn((table: any) => {
+          const tableName = getTableName(table as never);
+          return {
+            where: vi.fn(() => ({
+              limit: vi.fn(async () => {
+                if (tableName === "door_orders") return [{ ...base, ...opts.order }];
+                if (tableName === "commercial_releases") return [{ id: 1, releasedAt: 1000, releasedByStaffUserId: 1 }];
+                return [];
+              }),
+              orderBy: vi.fn(() =>
+                Object.assign(Promise.resolve([]), {
+                  limit: vi.fn(async () => [{ id: 1, result: "pass" }]),
+                })
+              ),
+              then: (resolve: any) => {
+                if (tableName === "order_payments") return resolve([{ amountMinor: "200000" }]);
+                if (tableName === "work_orders") return resolve([{ id: 1, woNumber: "WO-1", status: "completed" }]);
+                if (tableName === "order_doors") return resolve(doors);
+                if (tableName === "delivery_doors") return resolve(deliveryDoors);
+                return resolve([]);
+              },
+            })),
+          };
+        }),
+      })),
+    } as any;
+  }
+
+  it("is not ready when materials are not released", async () => {
+    const status = await readOrderDeliveryStatus(
+      makeReader({ order: { totalDoors: 2, materialState: "fully_reserved" }, registeredDoors: 2 }),
+      10
+    );
+    expect(status.canDeliver).toBe(false);
+    expect(status.deliveryState).toBe("not_ready");
+    expect(status.ineligibilityReasons.join(" | ")).toContain("لم يتم صرف المواد");
+  });
+
+  it("is not deliverable when registered doors differ from the contract count", async () => {
+    const status = await readOrderDeliveryStatus(
+      makeReader({ order: { totalDoors: 10 }, registeredDoors: 3 }),
+      10
+    );
+    expect(status.canDeliver).toBe(false);
+    expect(status.totalDoorsCount).toBe(10);
+    expect(status.remainingDoorsCount).toBe(10);
+    expect(status.ineligibilityReasons.join(" | ")).toContain("عدد الأبواب المسجلة (3) لا يطابق العدد التعاقدي (10)");
+  });
+
+  it("never reports completed when all registered doors are delivered but fewer than the contract", async () => {
+    const status = await readOrderDeliveryStatus(
+      makeReader({ order: { totalDoors: 10 }, registeredDoors: 3, deliveredDoorIds: [1, 2, 3] }),
+      10
+    );
+    expect(status.deliveryState).toBe("partially_delivered");
+    expect(status.deliveredDoorsCount).toBe(3);
+    expect(status.remainingDoorsCount).toBe(7);
+    expect(status.canDeliver).toBe(false);
+  });
+
+  it("never reports completed when delivered doors exceed the contract count", async () => {
+    const status = await readOrderDeliveryStatus(
+      makeReader({ order: { totalDoors: 3 }, registeredDoors: 3, deliveredDoorIds: [1, 2, 3, 4] }),
+      10
+    );
+    expect(status.deliveryState).not.toBe("completed");
+    expect(status.canDeliver).toBe(false);
+    expect(status.ineligibilityReasons.join(" | ")).toContain("يتجاوز العدد التعاقدي (3)");
+  });
+
+  it("stays partially_delivered after 4 of 10 doors and completed only after all 10", async () => {
+    const partial = await readOrderDeliveryStatus(
+      makeReader({ order: { totalDoors: 10 }, registeredDoors: 10, deliveredDoorIds: [1, 2, 3, 4] }),
+      10
+    );
+    expect(partial.deliveryState).toBe("partially_delivered");
+    expect(partial.remainingDoorsCount).toBe(6);
+    expect(partial.canDeliver).toBe(true);
+
+    const done = await readOrderDeliveryStatus(
+      makeReader({ order: { totalDoors: 10 }, registeredDoors: 10, deliveredDoorIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }),
+      10
+    );
+    expect(done.deliveryState).toBe("completed");
+    expect(done.remainingDoorsCount).toBe(0);
+    expect(done.canDeliver).toBe(false);
+  });
+
   it("derives ready_for_delivery when release is issued, fully paid, QC passed, and 0 doors delivered", async () => {
     const mockReader: any = {
       select: vi.fn((fields?: any) => ({
@@ -493,6 +847,7 @@ describe("readOrderDeliveryStatus query", () => {
                       customerName: "عميل",
                       customerPhone: "0500000000",
                       commercialStatus: "approved",
+                      materialState: "released",
                       status: "in_production",
                       totalDoors: 2,
                       acceptedTotalMinor: "200000",

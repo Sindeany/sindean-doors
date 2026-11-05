@@ -67,12 +67,66 @@ export function conflictFromCommercialDatabaseError(error: unknown): CommercialR
   return null;
 }
 
+/**
+ * Door-count integrity between the contract (door_orders.totalDoors), the
+ * registered per-door identities (order_doors) and the active work orders.
+ * Every active work order must carry a positive integer totalDoors before the
+ * sum is trusted. Returns Arabic reasons (empty = the three counts agree) and
+ * the sum of the valid work-order door counts.
+ */
+export function doorCountIntegrity(input: {
+  contractTotalDoors: number | null | undefined;
+  registeredDoors: number;
+  activeWorkOrders: Array<{ woNumber: string; totalDoors: unknown }>;
+}): { reasons: string[]; activeWorkOrderDoors: number } {
+  const reasons: string[] = [];
+  let activeWorkOrderDoors = 0;
+  let workOrdersValid = true;
+  for (const wo of input.activeWorkOrders) {
+    const n = wo.totalDoors;
+    if (typeof n === "number" && Number.isInteger(n) && n > 0) {
+      activeWorkOrderDoors += n;
+    } else {
+      workOrdersValid = false;
+      reasons.push(`عدد الأبواب في أمر التشغيل ${wo.woNumber} غير صالح (يجب أن يكون عدداً صحيحاً موجباً)`);
+    }
+  }
+
+  const contract = input.contractTotalDoors;
+  if (contract == null || !Number.isInteger(contract) || contract <= 0) {
+    reasons.push("عدد الأبواب التعاقدي للطلب غير محدد أو غير صالح");
+    return { reasons, activeWorkOrderDoors };
+  }
+  if (input.registeredDoors !== contract) {
+    reasons.push(
+      `عدد الأبواب المسجلة (${input.registeredDoors}) لا يطابق العدد التعاقدي (${contract})`
+    );
+  }
+  if (workOrdersValid && activeWorkOrderDoors !== contract) {
+    reasons.push(
+      `إجمالي الأبواب في أوامر التشغيل النشطة (${activeWorkOrderDoors}) لا يطابق العدد التعاقدي (${contract})`
+    );
+  }
+  return { reasons, activeWorkOrderDoors };
+}
+
+function materialNotReleasedReason(materialState: string | null | undefined): string {
+  return `لم يتم صرف المواد للطلب بعد (حالة المواد: ${materialState ?? "غير محددة"})`;
+}
+
 export type CommercialReleaseEligibility = {
   orderId: number;
   canonicalNumber: string | null;
   customerName: string;
   customerPhone: string;
   commercialStatus: string | null;
+  materialState: string | null;
+  doors: {
+    contractTotalDoors: number | null;
+    registeredDoors: number;
+    activeWorkOrderDoors: number;
+    isConsistent: boolean;
+  };
   alreadyReleased: boolean;
   releasedAt: number | null;
   releasedByStaffUserId: number | null;
@@ -123,6 +177,8 @@ export async function readCommercialReleaseEligibility(
       customerName: schema.doorOrders.customerName,
       customerPhone: schema.doorOrders.customerPhone,
       commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+      totalDoors: schema.doorOrders.totalDoors,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
     })
     .from(schema.doorOrders)
@@ -152,6 +208,10 @@ export async function readCommercialReleaseEligibility(
     );
   }
 
+  if (order.materialState !== "released") {
+    ineligibilityReasons.push(materialNotReleasedReason(order.materialState));
+  }
+
   const accepted = parseExactMinor(order.acceptedTotalMinor);
   if (accepted == null || accepted <= 0n) {
     ineligibilityReasons.push("لم يتم تحديد إجمالي تعاقدي مقبول موجب للطلب");
@@ -175,6 +235,7 @@ export async function readCommercialReleaseEligibility(
       id: schema.workOrders.id,
       woNumber: schema.workOrders.woNumber,
       status: schema.workOrders.status,
+      totalDoors: schema.workOrders.totalDoors,
     })
     .from(schema.workOrders)
     .where(eq(schema.workOrders.orderId, orderId));
@@ -182,6 +243,19 @@ export async function readCommercialReleaseEligibility(
   const activeWos = wos.filter((w: any) => w.status !== "cancelled");
   const completedWos = activeWos.filter((w: any) => w.status === "completed");
   const isProductionComplete = activeWos.length > 0 && completedWos.length === activeWos.length;
+
+  const registeredDoorRows =
+    (await reader
+      .select({ id: schema.orderDoors.id })
+      .from(schema.orderDoors)
+      .where(eq(schema.orderDoors.orderId, orderId))) || [];
+  const registeredDoors = Array.isArray(registeredDoorRows) ? registeredDoorRows.length : 0;
+  const { reasons: doorReasons, activeWorkOrderDoors } = doorCountIntegrity({
+    contractTotalDoors: order.totalDoors,
+    registeredDoors,
+    activeWorkOrders: activeWos,
+  });
+  ineligibilityReasons.push(...doorReasons);
 
   if (activeWos.length === 0) {
     ineligibilityReasons.push("لا توجد أوامر تشغيل مؤهلة (غير ملغاة) مرتبطة بهذا الطلب");
@@ -256,6 +330,13 @@ export async function readCommercialReleaseEligibility(
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     commercialStatus: order.commercialStatus,
+    materialState: order.materialState ?? null,
+    doors: {
+      contractTotalDoors: order.totalDoors ?? null,
+      registeredDoors,
+      activeWorkOrderDoors,
+      isConsistent: doorReasons.length === 0,
+    },
     alreadyReleased,
     releasedAt: existingRelease?.releasedAt ?? null,
     releasedByStaffUserId: existingRelease?.releasedByStaffUserId ?? null,
@@ -321,6 +402,8 @@ export async function issueCommercialRelease(
           id: schema.doorOrders.id,
           canonicalNumber: schema.doorOrders.canonicalNumber,
           commercialStatus: schema.doorOrders.commercialStatus,
+          materialState: schema.doorOrders.materialState,
+          totalDoors: schema.doorOrders.totalDoors,
           acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
         })
         .from(schema.doorOrders)
@@ -376,6 +459,12 @@ export async function issueCommercialRelease(
           "لا يمكن إصدار إذن الصرف التجاري إلا لطلب معتمد تجارياً برقم موحد"
         );
       }
+      if (order.materialState !== "released") {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          `لا يمكن إصدار إذن الصرف التجاري قبل صرف المواد للطلب. ${materialNotReleasedReason(order.materialState)}`
+        );
+      }
       if (order.acceptedTotalMinor == null) {
         throw new CommercialReleaseError("CONFLICT", "لم يتم تحديد إجمالي تعاقدي مقبول للطلب");
       }
@@ -390,6 +479,7 @@ export async function issueCommercialRelease(
           id: schema.workOrders.id,
           woNumber: schema.workOrders.woNumber,
           status: schema.workOrders.status,
+          totalDoors: schema.workOrders.totalDoors,
         })
         .from(schema.workOrders)
         .where(eq(schema.workOrders.orderId, input.orderId))
@@ -407,6 +497,26 @@ export async function issueCommercialRelease(
         throw new CommercialReleaseError(
           "CONFLICT",
           `لا يمكن إصدار إذن الصرف: يوجد أوامر تشغيل غير مكتملة التصنيع (${uncompleted.map((w) => w.woNumber).join(", ")})`
+        );
+      }
+
+      // 7b. Door-count integrity: contract == registered order_doors == active work-order doors.
+      // door_orders is already locked above, so locking order_doors here keeps the global
+      // door_orders -> ... -> order_doors ordering used by order-doors.ts and delivery.ts.
+      const registeredDoorRows = await tx
+        .select({ id: schema.orderDoors.id })
+        .from(schema.orderDoors)
+        .where(eq(schema.orderDoors.orderId, input.orderId))
+        .for("update");
+      const { reasons: doorReasons } = doorCountIntegrity({
+        contractTotalDoors: order.totalDoors,
+        registeredDoors: registeredDoorRows.length,
+        activeWorkOrders: activeWos,
+      });
+      if (doorReasons.length > 0) {
+        throw new CommercialReleaseError(
+          "CONFLICT",
+          `لا يمكن إصدار إذن الصرف: ${doorReasons.join("؛ ")}`
         );
       }
 
