@@ -81,9 +81,18 @@ type MockWorkOrder = {
   deptTasks: Array<{
     deptId: string;
     status: string;
+    quantity?: number;
+    completedQty?: number;
   }>;
   createdAt: number;
   updatedAt: number;
+};
+
+type MockDoorOrder = {
+  id: number;
+  status: string;
+  commercialStatus: string | null;
+  materialState: string;
 };
 
 type MockOrderDoor = {
@@ -98,6 +107,7 @@ type MockOrderDoor = {
 
 const mockStore = {
   workOrders: [] as MockWorkOrder[],
+  doorOrders: [] as MockDoorOrder[],
   qcInspections: [] as MockQCInspection[],
   reworkTickets: [] as MockReworkTicket[],
   orderDoors: [] as MockOrderDoor[],
@@ -288,6 +298,9 @@ vi.mock("./db.js", async () => {
       if (numIds.length > 0) return mockStore.workOrders.filter((w) => w.id === numIds[0]);
       return [...mockStore.workOrders];
     }
+    if (table === schema.doorOrders) {
+      return mockStore.doorOrders.filter((o) => o.id === numIds[0]);
+    }
     if (table === schema.orderDoors || table?._?.name === "order_doors") {
       if (numIds.length > 0) return mockStore.orderDoors.filter((d) => d.id === numIds[0]);
       return [...mockStore.orderDoors];
@@ -358,6 +371,10 @@ function caller(identity: StaffIdentity | null) {
 describe("Rework Management & QC Integration", () => {
   beforeEach(() => {
     mockStore.workOrders = [];
+    // Approved commercial order with released materials, as the production gate requires.
+    mockStore.doorOrders = [
+      { id: 50, status: "in_production", commercialStatus: "approved", materialState: "released" },
+    ];
     mockStore.qcInspections = [];
     mockStore.reworkTickets = [];
     mockStore.orderDoors = [];
@@ -372,18 +389,18 @@ describe("Rework Management & QC Integration", () => {
       poNumber: "PO-50",
       distributorName: "شركة البصائر للتجارة",
       priority: "normal",
-      status: "in_production",
-      progressPercent: 90,
+      status: "completed",
+      progressPercent: 100,
       totalDoors: 3,
       startDate: "2026-11-01",
       dueDate: "2026-11-05",
       doors: [],
       deptTasks: [
-        { deptId: "laminating", status: "completed" },
-        { deptId: "cutting", status: "completed" },
-        { deptId: "auto_line", status: "completed" },
-        { deptId: "frame_architrave", status: "completed" },
-        { deptId: "packing", status: "in_progress" },
+        { deptId: "laminating", status: "completed", quantity: 3, completedQty: 3 },
+        { deptId: "cutting", status: "completed", quantity: 3, completedQty: 3 },
+        { deptId: "auto_line", status: "completed", quantity: 3, completedQty: 3 },
+        { deptId: "frame_architrave", status: "completed", quantity: 3, completedQty: 3 },
+        { deptId: "packing", status: "completed", quantity: 3, completedQty: 3 },
       ],
       createdAt: Date.now() - 3600_000,
       updatedAt: Date.now(),

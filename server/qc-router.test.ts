@@ -57,6 +57,8 @@ type MockWorkOrder = {
   deptTasks: Array<{
     deptId: string;
     status: string;
+    quantity?: number;
+    completedQty?: number;
   }>;
   createdAt: number;
   updatedAt: number;
@@ -68,6 +70,8 @@ type MockDoorOrder = {
   customerPhone: string;
   productName: string;
   status: string;
+  commercialStatus: string | null;
+  materialState: string;
 };
 
 const mockStore = {
@@ -110,6 +114,46 @@ vi.mock("./db.js", async () => {
     schema,
     pool: {},
     db: {
+      // The transaction callback receives the same mock, so the production gate
+      // (door_orders -> work_orders) runs through the real select()/for() chain.
+      async transaction(this: unknown, work: (tx: unknown) => Promise<unknown>) {
+        return await work(this);
+      },
+      select() {
+        return {
+          from(table: unknown) {
+            return {
+              where(cond: unknown) {
+                const rows = async () => {
+                  const ids = boundNumbers(cond);
+                  if (table === schema.doorOrders) {
+                    return mockStore.doorOrders.filter((o) => o.id === ids[0]);
+                  }
+                  if (table === schema.workOrders) {
+                    return mockStore.workOrders.filter((w) => w.id === ids[0]);
+                  }
+                  if (table === schema.qcInspections) {
+                    return mockStore.qcInspections
+                      .filter((i) => i.sourceId === ids[0] && i.qcType === "final")
+                      .sort((a, b) => b.id - a.id);
+                  }
+                  return []; // reworkTickets / orderDoors: none in this suite
+                };
+                const query = {
+                  // Awaiting the chain without limit() (e.g. reworkTickets) resolves to the rows.
+                  then: (resolve: (value: unknown[]) => void) => {
+                    void rows().then(resolve);
+                  },
+                  for: () => query,
+                  orderBy: () => query,
+                  limit: async (n: number) => (await rows()).slice(0, n).map((r) => JSON.parse(JSON.stringify(r))),
+                };
+                return query;
+              },
+            };
+          },
+        };
+      },
       query: {
         workOrders: {
           findMany: vi.fn(async ({ where, limit }: { where?: unknown; limit?: number } = {}) => {
@@ -226,6 +270,17 @@ beforeEach(() => {
       customerPhone: "0555555555",
       productName: "باب سنديان ملكي WPC",
       status: "in_production",
+      commercialStatus: "approved",
+      materialState: "released",
+    },
+    {
+      id: 502,
+      customerName: "عميل قيد التصنيع",
+      customerPhone: "0566666666",
+      productName: "باب قيد التصنيع",
+      status: "in_production",
+      commercialStatus: "approved",
+      materialState: "released",
     },
   ];
 
@@ -238,8 +293,8 @@ beforeEach(() => {
       distributorName: "مؤسسة الأبواب الراقية",
       distributorPhone: "0500000001",
       priority: "high",
-      status: "in_progress",
-      progressPercent: 85,
+      status: "completed",
+      progressPercent: 100,
       totalDoors: 10,
       startDate: "2026-11-01",
       dueDate: "2026-11-05",
@@ -255,11 +310,11 @@ beforeEach(() => {
         },
       ],
       deptTasks: [
-        { deptId: "laminating", status: "completed" },
-        { deptId: "cutting", status: "completed" },
-        { deptId: "auto_line", status: "completed" },
-        { deptId: "frame_architrave", status: "completed" },
-        { deptId: "packing", status: "in_progress" },
+        { deptId: "laminating", status: "completed", quantity: 10, completedQty: 10 },
+        { deptId: "cutting", status: "completed", quantity: 10, completedQty: 10 },
+        { deptId: "auto_line", status: "completed", quantity: 10, completedQty: 10 },
+        { deptId: "frame_architrave", status: "completed", quantity: 10, completedQty: 10 },
+        { deptId: "packing", status: "completed", quantity: 10, completedQty: 10 },
       ],
       createdAt: 1792900000000,
       updatedAt: 1792900000000,
@@ -302,7 +357,7 @@ describe("Final QC Desk (qc.router)", () => {
     const wo101 = res.queue.find((w) => w.id === 101);
     expect(wo101).toBeDefined();
 
-    // Packing is in_progress, so it is ready for final inspection
+    // Work order completed with every task fully done and materials released: ready
     expect(wo101?.isStageReady).toBe(true);
     expect(wo101?.qcStatus).toBe("pending"); // no inspection recorded yet
     expect(wo101?.commercialOrder).toBeDefined();

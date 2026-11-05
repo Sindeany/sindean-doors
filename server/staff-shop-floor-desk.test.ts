@@ -46,8 +46,16 @@ type MockWorkOrder = {
   updatedAt: number;
 };
 
+type MockDoorOrder = {
+  id: number;
+  status: string;
+  commercialStatus: string | null;
+  materialState: string;
+};
+
 const mockStore = {
   workOrders: [] as MockWorkOrder[],
+  doorOrders: [] as MockDoorOrder[],
 };
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -88,18 +96,21 @@ vi.mock("./db.js", async () => {
         const tx = {
           select() {
             return {
-              from() {
+              from(table: unknown) {
                 return {
                   where(cond: unknown) {
+                    const rows = async () => {
+                      const ids = boundNumbers(cond);
+                      const source: Array<{ id: number }> =
+                        table === schema.doorOrders ? mockStore.doorOrders : mockStore.workOrders;
+                      return source
+                        .filter((r) => r.id === ids[0])
+                        .map((r) => JSON.parse(JSON.stringify(r)));
+                    };
                     return {
+                      limit: rows,
                       for() {
-                        return {
-                          async limit() {
-                            const ids = boundNumbers(cond);
-                            const found = mockStore.workOrders.filter((w) => w.id === ids[0]);
-                            return found.map((w) => JSON.parse(JSON.stringify(w)));
-                          },
-                        };
+                        return { limit: rows };
                       },
                     };
                   },
@@ -128,6 +139,14 @@ vi.mock("./db.js", async () => {
         return await work(tx);
       },
       query: {
+        doorOrders: {
+          findMany: vi.fn(async ({ where }: { where?: unknown } = {}) => {
+            const ids = boundNumbers(where);
+            return mockStore.doorOrders
+              .filter((o) => ids.includes(o.id))
+              .map((o) => JSON.parse(JSON.stringify(o)));
+          }),
+        },
         workOrders: {
           findMany: vi.fn(async ({ where, limit }: { where?: unknown; limit?: number } = {}) => {
             let result = [...mockStore.workOrders];
@@ -189,6 +208,12 @@ function caller(identity: StaffIdentity | null) {
 beforeEach(() => {
   sessions.clear();
   validateStaffSession.mockReset();
+  mockStore.doorOrders = [
+    // 501: modern commercial order, approved with released materials.
+    { id: 501, status: "in_production", commercialStatus: "approved", materialState: "released" },
+    // 502: legacy order (commercialStatus NULL), not cancelled.
+    { id: 502, status: "in_production", commercialStatus: null, materialState: "not_started" },
+  ];
   mockStore.workOrders = [
     {
       id: 101,

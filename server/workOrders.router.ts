@@ -1,9 +1,14 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { db, schema } from "./db.js";
-import { eq, desc, ne } from "drizzle-orm";
+import { eq, desc, ne, inArray } from "drizzle-orm";
 import { router, adminProcedure, requireAnyStaffRole } from "./trpc.js";
 import { ensureOrderDoors, OrderDoorDomainError } from "./order-doors.js";
+import {
+  evaluateProductionExecution,
+  lockProductionContext,
+  requiredTaskQuantity,
+} from "./production-gate.js";
 
 /**
  * Cancelled legacy orders are already hidden from the admin order list and from
@@ -379,6 +384,23 @@ export const workOrdersRouter = router({
         orderBy: [desc(schema.workOrders.createdAt)],
       });
 
+      // Read-only snapshot of the parent orders. The authoritative decision is re-made
+      // under row locks by lockProductionContext in startTask/completeTask.
+      const parentIds = [...new Set(rows.map((wo) => wo.orderId))];
+      const parentOrders =
+        parentIds.length > 0
+          ? await db.query.doorOrders.findMany({
+              where: inArray(schema.doorOrders.id, parentIds),
+              columns: {
+                id: true,
+                status: true,
+                commercialStatus: true,
+                materialState: true,
+              },
+            })
+          : [];
+      const parentById = new Map(parentOrders.map((o) => [o.id, o]));
+
       const userRoles = ctx.staff.roles;
       const requestedTeam = input?.teamId ?? "all";
       const statusFilter = input?.status ?? "all";
@@ -398,6 +420,21 @@ export const workOrdersRouter = router({
         const tasksRaw = Array.isArray(wo.deptTasks) ? (wo.deptTasks as TaskJson[]) : [];
         if (tasksRaw.length === 0) continue;
 
+        const parent = parentById.get(wo.orderId) ?? null;
+        // Cancelled work orders are filtered by the query. Work orders whose parent order
+        // is cancelled or rejected are terminal and are not listed as work to do.
+        if (
+          parent &&
+          (parent.status === "cancelled" ||
+            parent.commercialStatus === "cancelled" ||
+            parent.commercialStatus === "rejected")
+        ) {
+          continue;
+        }
+        const decision = evaluateProductionExecution(wo, parent);
+        const executionBlocked = !decision.ok;
+        const executionBlockedReason = decision.ok ? null : decision.message;
+
         const allDeptTasks = tasksRaw.map((t) => ({ deptId: t.deptId, status: t.status }));
         const matchedTasks = [];
 
@@ -410,7 +447,7 @@ export const workOrdersRouter = router({
             continue;
           }
 
-          const canAct = mayPerformTeamAction(userRoles, t.deptId);
+          const canAct = !executionBlocked && mayPerformTeamAction(userRoles, t.deptId);
           matchedTasks.push({
             deptId: t.deptId,
             teamId: mappedTeam,
@@ -437,6 +474,8 @@ export const workOrdersRouter = router({
             distributorPhone: wo.distributorPhone,
             priority: wo.priority,
             status: wo.status,
+            executionBlocked,
+            executionBlockedReason,
             totalDoors: wo.totalDoors,
             progressPercent: wo.progressPercent,
             startDate: wo.startDate,
@@ -479,19 +518,8 @@ export const workOrdersRouter = router({
       }
 
       return await db.transaction(async (tx) => {
-        const [wo] = await tx
-          .select()
-          .from(schema.workOrders)
-          .where(eq(schema.workOrders.id, input.workOrderId))
-          .for("update")
-          .limit(1);
-
-        if (!wo) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
-        }
-        if (wo.status === "cancelled") {
-          throw new TRPCError({ code: "CONFLICT", message: "أمر التشغيل ملغى" });
-        }
+        // door_orders FOR UPDATE, then work_orders FOR UPDATE, then policy checks.
+        const { workOrder: wo } = await lockProductionContext(tx, input.workOrderId);
 
         const tasks = Array.isArray(wo.deptTasks) ? ([...wo.deptTasks] as TaskJson[]) : [];
         const taskIndex = tasks.findIndex((t) => t.deptId === input.deptId);
@@ -576,19 +604,8 @@ export const workOrdersRouter = router({
       }
 
       return await db.transaction(async (tx) => {
-        const [wo] = await tx
-          .select()
-          .from(schema.workOrders)
-          .where(eq(schema.workOrders.id, input.workOrderId))
-          .for("update")
-          .limit(1);
-
-        if (!wo) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
-        }
-        if (wo.status === "cancelled") {
-          throw new TRPCError({ code: "CONFLICT", message: "أمر التشغيل ملغى" });
-        }
+        // door_orders FOR UPDATE, then work_orders FOR UPDATE, then policy checks.
+        const { workOrder: wo } = await lockProductionContext(tx, input.workOrderId);
 
         const tasks = Array.isArray(wo.deptTasks) ? ([...wo.deptTasks] as TaskJson[]) : [];
         const taskIndex = tasks.findIndex((t) => t.deptId === input.deptId);
@@ -615,8 +632,30 @@ export const workOrdersRouter = router({
           });
         }
 
+        // الكمية المطلوبة مرتبطة بعدد أبواب أمر التشغيل لمهام (باب/طقم)، والمنجز يجب أن يساويها تماماً.
+        const required = requiredTaskQuantity(targetTask, wo);
+        if (!required.ok) {
+          throw new TRPCError({ code: "PRECONDITION_FAILED", message: required.reason });
+        }
+        const completedQty = input.completedQty ?? required.required;
+        if (completedQty <= 0) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "لا يمكن إتمام مهمة بكمية منجزة صفر أو أقل",
+          });
+        }
+        if (completedQty !== required.required) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              completedQty < required.required
+                ? `الكمية المنجزة (${completedQty}) أقل من الكمية المطلوبة (${required.required})`
+                : `الكمية المنجزة (${completedQty}) أكبر من الكمية المطلوبة (${required.required})`,
+          });
+        }
+
         targetTask.status = "completed";
-        targetTask.completedQty = input.completedQty ?? targetTask.quantity ?? wo.totalDoors;
+        targetTask.completedQty = completedQty;
         if (input.notes && input.notes.trim()) {
           targetTask.notes = targetTask.notes
             ? `${targetTask.notes} | ${input.notes.trim()}`

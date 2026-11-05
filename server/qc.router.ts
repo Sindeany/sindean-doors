@@ -9,6 +9,7 @@ import {
   ReworkDomainError,
   REWORK_TEAMS,
 } from "./rework.js";
+import { finalInspectionBlockers, lockProductionContext } from "./production-gate.js";
 
 export type QCStatus = "not_ready" | "pending" | "passed" | "failed";
 
@@ -49,11 +50,33 @@ export const qcRouter = router({
         }
 
         const tasks = Array.isArray(wo.deptTasks) ? (wo.deptTasks as Array<{ deptId: string; status: string }>) : [];
-        const packingTask = tasks.find((t) => t.deptId === "packing" || t.deptId === "qc");
-        const isStageReady =
-          wo.status === "completed" ||
-          (packingTask && (packingTask.status === "in_progress" || packingTask.status === "completed")) ||
-          wo.progressPercent >= 75;
+
+        // Fetch associated commercial order if linked (also feeds the readiness gate)
+        let commercialOrder: { id: number; customerName: string; customerPhone: string; productName: string } | null = null;
+        let orderFacts: { status: string | null; commercialStatus: string | null; materialState: string | null } | null = null;
+        if (wo.orderId) {
+          const [co] = await db.query.doorOrders.findMany({
+            where: eq(schema.doorOrders.id, wo.orderId),
+            limit: 1,
+          });
+          if (co) {
+            commercialOrder = {
+              id: co.id,
+              customerName: co.customerName,
+              customerPhone: co.customerPhone,
+              productName: co.productName,
+            };
+            orderFacts = {
+              status: co.status,
+              commercialStatus: co.commercialStatus,
+              materialState: co.materialState,
+            };
+          }
+        }
+
+        // Real readiness: material released + order active + WO completed + every task completed with full quantity.
+        const inspectionBlockers = finalInspectionBlockers(wo, orderFacts);
+        const isStageReady = inspectionBlockers.length === 0;
 
         // Inspections for this specific work order
         const woInspections = allInspections.filter(
@@ -72,23 +95,6 @@ export const qcRouter = router({
           continue;
         }
 
-        // Fetch associated commercial order if linked
-        let commercialOrder: { id: number; customerName: string; customerPhone: string; productName: string } | null = null;
-        if (wo.orderId) {
-          const [co] = await db.query.doorOrders.findMany({
-            where: eq(schema.doorOrders.id, wo.orderId),
-            limit: 1,
-          });
-          if (co) {
-            commercialOrder = {
-              id: co.id,
-              customerName: co.customerName,
-              customerPhone: co.customerPhone,
-              productName: co.productName,
-            };
-          }
-        }
-
         queue.push({
           id: wo.id,
           woNumber: wo.woNumber,
@@ -105,6 +111,7 @@ export const qcRouter = router({
           doors: Array.isArray(wo.doors) ? wo.doors : [],
           tasks,
           isStageReady,
+          inspectionBlockers,
           qcStatus,
           inspectionCount: woInspections.length,
           latestInspection: latestInspection
@@ -197,47 +204,16 @@ export const qcRouter = router({
     .mutation(async ({ input, ctx }) => {
       const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb: any) => cb(db);
       return await runTx(async (tx: any) => {
-        let wo: any;
-        if (typeof (tx as any).select === "function") {
-          const rows = await tx
-            .select()
-            .from(schema.workOrders)
-            .where(eq(schema.workOrders.id, input.workOrderId))
-            .for("update")
-            .limit(1);
-          wo = rows[0];
-        } else if ((tx as any).query?.workOrders) {
-          const rows = await (tx as any).query.workOrders.findMany({
-            where: eq(schema.workOrders.id, input.workOrderId),
-            limit: 1,
-          });
-          wo = rows[0];
-        } else {
-          const rows = await db.query.workOrders.findMany({
-            where: eq(schema.workOrders.id, input.workOrderId),
-            limit: 1,
-          });
-          wo = rows[0];
-        }
+        // door_orders FOR UPDATE, then work_orders FOR UPDATE. Rejects cancelled/on_hold work
+        // orders, cancelled/rejected orders, and commercial orders without released materials.
+        const { workOrder: wo, order: lockedOrder } = await lockProductionContext(tx, input.workOrderId);
 
-        if (!wo) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "أمر التشغيل غير موجود" });
-        }
-        if (wo.status === "cancelled") {
-          throw new TRPCError({ code: "CONFLICT", message: "أمر التشغيل ملغى ولا يمكن فحصه" });
-        }
-
-        const tasks = Array.isArray(wo.deptTasks) ? (wo.deptTasks as Array<{ deptId: string; status: string }>) : [];
-        const packingTask = tasks.find((t) => t.deptId === "packing" || t.deptId === "qc");
-        const isStageReady =
-          wo.status === "completed" ||
-          (packingTask && (packingTask.status === "in_progress" || packingTask.status === "completed")) ||
-          wo.progressPercent >= 75;
-
-        if (!isStageReady) {
+        // Applies to both pass and fail: the work order must be completed with every task fully done.
+        const inspectionBlockers = finalInspectionBlockers(wo, lockedOrder);
+        if (inspectionBlockers.length > 0) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
-            message: "أمر التشغيل لم يصل إلى مرحلة الفحص النهائي بعد (يلزم وصوله إلى خط التغليف والفحص)",
+            message: `أمر التشغيل لم يصل إلى مرحلة الفحص النهائي بعد: ${inspectionBlockers.join("؛ ")}`,
           });
         }
 
