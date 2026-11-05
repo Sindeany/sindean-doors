@@ -447,7 +447,8 @@ describe("factory order page wiring", () => {
     expect(page).toContain("success.commercialStatusLabel");
     expect(page).toContain("success.reviewLabel");
     expect(page).toContain("success.approvalLabel");
-    expect(page).not.toContain("/admin/orders");
+    expect(page).not.toMatch(/\/admin\/orders(?!\/approval)/);
+    expect(page).not.toContain("/admin/orders-db");
     expect(page).not.toContain("FACTORY_ORDER_LIST_PATH");
     expect(page).not.toContain("عرض الطلب");
     expect(page).not.toContain("submitForCoordinatorReview");

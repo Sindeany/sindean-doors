@@ -6,20 +6,22 @@ import { createServer } from "http";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
-import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import { appRouter } from "./routers.js";
 import { handleImageUpload } from "./upload-handler.js";
-import { staffSessionTokenFromRequest } from "./staff-sessions.js";
+import { mountTrpcApi } from "./trpc-http.js";
+import { resolveTrustProxyHops } from "./trpc-auth-guard.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  app.set("trust proxy", 1);
+  // Hops of trusted reverse proxy (Coolify/Traefik = 1). Client IPs used by rate
+  // limiting come from this setting only; set TRUST_PROXY_HOPS=0 if exposed directly.
+  app.set("trust proxy", resolveTrustProxyHops(process.env.TRUST_PROXY_HOPS));
 
   // Guard against unhandled URIError on malformed requests
   app.use((req, res, next) => {
@@ -60,18 +62,8 @@ async function startServer() {
     skip: shouldSkipRateLimit,
   });
 
-  // Rate Limiting - Strict for auth endpoints
-  const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 20, // limit each IP to 20 requests per windowMs
-    message: {
-      error: "Too many authentication attempts, please try again later.",
-      retryAfter: "15 minutes",
-    },
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: shouldSkipRateLimit,
-  });
+  // Auth rate limiting is applied per tRPC procedure in mountTrpcApi (trpc-auth-guard.ts).
+  // Express path mounts such as "/api/trpc/staffAuth" do not match "/api/trpc/staffAuth.login".
 
   // Rate Limiting - Upload endpoint
   const uploadLimiter = rateLimit({
@@ -87,14 +79,6 @@ async function startServer() {
 
   // Apply general rate limiting to all API routes
   app.use("/api", generalLimiter);
-
-  // Apply stricter rate limiting to auth-related routes
-  app.use("/api/trpc/adminAuth", authLimiter);
-  app.use("/api/trpc/staffAuth", authLimiter);
-  app.use("/api/trpc/users", authLimiter);
-  app.use("/api/trpc/suppliers", authLimiter);
-  app.use("/api/trpc/distributors", authLimiter);
-  app.use("/api/trpc/distributorsAdmin", authLimiter);
 
   // Apply upload rate limiting
   app.use("/api/upload", uploadLimiter);
@@ -113,30 +97,13 @@ async function startServer() {
     void handleImageUpload(req, res, uploadsDir);
   });
 
-  // tRPC API
-  app.use(
-    "/api/trpc",
-    createExpressMiddleware({
-      router: appRouter,
-      createContext: ({ req, res }) => ({
-        // Admin: httpOnly cookie (preferred) or header (backward compat for tooling)
-        adminToken:
-          (req.cookies?.adminSession as string | undefined) ??
-          (req.headers["x-admin-token"] as string | undefined),
-        // User, supplier, distributor: httpOnly cookies only (Batch 2/3 auth hardening)
-        userToken: req.cookies?.userSession as string | undefined,
-        supplierToken: req.cookies?.supplierSession as string | undefined,
-        distributorToken: req.cookies?.distributorSession as string | undefined,
-        staffToken: staffSessionTokenFromRequest(req),
-        req,
-        res,
-      }),
-      onError({ path, error }) {
-        console.error(`[tRPC error] ${path}:`, error.message, error.cause);
-      },
-    })
-  );
-
+  // tRPC API: auth rate limiting (per procedure), batch size limit, and request context.
+  mountTrpcApi(app, appRouter, {
+    authGuard: { bypass: shouldSkipRateLimit },
+    onError({ path, error }) {
+      console.error(`[tRPC error] ${path}:`, error.message, error.cause);
+    },
+  });
   // Serve static files from dist/public in production
   const staticPath =
     process.env.NODE_ENV === "production"

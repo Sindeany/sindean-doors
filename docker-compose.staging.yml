@@ -11,8 +11,8 @@ services:
     image: sindian-doors:staging
     container_name: sindian-doors-staging-app
     restart: unless-stopped
-    ports:
-      - "${PORT:-3000}:3000"
+    expose:
+      - "3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
