@@ -27,13 +27,23 @@ type CommentsViewer =
   | { kind: "supplier"; supplierId: number };
 
 /**
+ * Returns the viewer typed as the full union. Assigning a literal to a
+ * `CommentsViewer` variable would narrow it to one member, which made the
+ * middleware infer a context containing only `{ kind: "admin" }`.
+ */
+function toViewer(viewer: CommentsViewer): CommentsViewer {
+  return viewer;
+}
+
+/**
  * Resolves the reader from server-side sessions only.
  * An admin session wins; otherwise an active supplier session is required.
  */
 const commentsViewerProcedure = t.procedure.use(async ({ ctx, next }) => {
   if (ctx.adminToken && (await validateAdminSession(ctx.adminToken))) {
-    const viewer: CommentsViewer = { kind: "admin" };
-    return next({ ctx: { ...ctx, commentsViewer: viewer } });
+    return next({
+      ctx: { ...ctx, commentsViewer: toViewer({ kind: "admin" }) },
+    });
   }
 
   if (ctx.supplierToken) {
@@ -48,8 +58,12 @@ const commentsViewerProcedure = t.procedure.use(async ({ ctx, next }) => {
         where: eq(schema.suppliers.id, session.supplierId),
       });
       if (supplier && supplier.status === "active") {
-        const viewer: CommentsViewer = { kind: "supplier", supplierId: supplier.id };
-        return next({ ctx: { ...ctx, commentsViewer: viewer } });
+        return next({
+          ctx: {
+            ...ctx,
+            commentsViewer: toViewer({ kind: "supplier", supplierId: supplier.id }),
+          },
+        });
       }
     }
   }
@@ -93,8 +107,7 @@ export const commentsRouter = router({
   listByRfq: commentsViewerProcedure
     .input(z.object({ rfqId: z.number().int().positive() }))
     .query(async ({ input, ctx }) => {
-      const viewer = (ctx as typeof ctx & { commentsViewer: CommentsViewer })
-        .commentsViewer;
+      const viewer = ctx.commentsViewer;
       const isAdminViewer = viewer.kind === "admin";
 
       if (viewer.kind === "supplier") {
