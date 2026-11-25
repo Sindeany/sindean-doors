@@ -17,6 +17,7 @@ import {
   commercialConflictFromDatabaseError,
   deleteDoorOrderIfEligible,
   type CommercialCommand,
+  manufacturingApprovalProblems,
 } from "./commercial-order-lifecycle.js";
 import { suppliersRouter } from "./suppliers.router.js";
 import { rfqRouter } from "./rfq.router.js";
@@ -351,6 +352,8 @@ const ordersRouter = router({
           approvedBomRuleSetId: row.approvedBomRuleSetId,
           dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
           selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
+          notes: row.notes ?? null,
+          manufacturingProblems: manufacturingApprovalProblems(row),
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         }));
@@ -399,6 +402,9 @@ const ordersRouter = router({
         approvedBomRuleSetId: order.approvedBomRuleSetId,
         dimensions: typeof order.dimensions === "string" ? JSON.parse(order.dimensions || "{}") : order.dimensions,
         selections: typeof order.selections === "string" ? JSON.parse(order.selections || "{}") : order.selections,
+        notes: order.notes ?? null,
+        // Same rule as orders.approve and workOrders.create: the desk shows exactly what blocks them.
+        manufacturingProblems: manufacturingApprovalProblems(order),
         bomReadiness,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,

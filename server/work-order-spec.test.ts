@@ -51,9 +51,9 @@ describe("deriveApprovedSpec", () => {
     const verdict = deriveApprovedSpec({
       productName: " Door ",
       dimensions: JSON.stringify({ door_leaf_width: 800, height: 2100 }),
-      selections: JSON.stringify({}),
+      selections: JSON.stringify({ color_choice: "beige" }),
     });
-    expect(verdict).toMatchObject({ ok: true, value: { model: "Door", width: 800, height: 2100, doorColor: null } });
+    expect(verdict).toMatchObject({ ok: true, value: { model: "Door", width: 800, height: 2100, doorColor: "beige" } });
   });
 
   it("refuses missing, conflicting, invalid and fractional dimensions with the data to fix", () => {
@@ -73,13 +73,31 @@ describe("deriveApprovedSpec", () => {
     }
   });
 
-  it("refuses a missing product name and non-text selections, but stores absent selections as null", () => {
+  it("refuses a missing product name and non-text selections, but stores absent lock and hinge as null", () => {
     expect(deriveApprovedSpec({ ...goodOrder, productName: "  " }).ok).toBe(false);
-    expect(deriveApprovedSpec({ ...goodOrder, selections: { lock: 5 } }).ok).toBe(false);
-    expect(deriveApprovedSpec({ ...goodOrder, selections: {} })).toMatchObject({
+    expect(deriveApprovedSpec({ ...goodOrder, selections: { color_choice: "beige", lock: 5 } }).ok).toBe(false);
+    expect(deriveApprovedSpec({ ...goodOrder, selections: { color_choice: "beige" } })).toMatchObject({
       ok: true,
-      value: { doorColor: null, lockType: null, hingeType: null },
+      value: { doorColor: "beige", lockType: null, hingeType: null },
     });
+  });
+
+  it("requires the door color and never substitutes a default for it", () => {
+    for (const selections of [{}, { color_choice: "" }, { color_choice: "   " }, { lock: "mortise" }]) {
+      const verdict = deriveApprovedSpec({ ...goodOrder, selections });
+      expect(verdict.ok).toBe(false);
+      if (!verdict.ok) expect(verdict.problems.join(" ")).toContain("color_choice");
+    }
+    const numeric = deriveApprovedSpec({ ...goodOrder, selections: { color_choice: 7 } });
+    expect(numeric.ok).toBe(false);
+    if (!numeric.ok) expect(numeric.problems.filter((p) => p.includes("color_choice"))).toHaveLength(1);
+  });
+
+  it("keeps the ordered color exactly as stored (beige stays beige, never White)", () => {
+    for (const color of ["beige", "Beige", "بيج"]) {
+      const verdict = deriveApprovedSpec({ ...goodOrder, selections: { color_choice: color } });
+      expect(verdict).toMatchObject({ ok: true, value: { doorColor: color } });
+    }
   });
 });
 

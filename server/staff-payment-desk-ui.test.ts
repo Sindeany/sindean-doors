@@ -416,6 +416,7 @@ describe("payment desk page wiring", () => {
     );
     expect([...used].sort()).toEqual([
       "advance.paymentDesk",
+      "advance.paymentWorklist",
       "advance.recordPayment",
       "advance.setAcceptedTotal",
       "staffAuth.me",
@@ -1116,5 +1117,31 @@ describe("payment desk page wiring", () => {
       expect(errorBlock).toContain("attemptKind.current === \"initial\" && shouldClearIntentAfterInitialError");
       expect(errorBlock).not.toContain("shouldClearIntentAfterRecoveryError");
     });
+  });
+});
+
+describe("payment desk worklist and contract total source (recovery)", () => {
+  const page = readFileSync("client/src/pages/admin/StaffOrderPaymentDesk.tsx", "utf8");
+
+  it("lists orders awaiting the coordinator instead of relying only on a typed order number", () => {
+    expect(page).toContain("trpc.advance.paymentWorklist.useQuery");
+    expect(page).toContain('data-testid="payment-worklist"');
+    expect(page).toContain("onSelect(row.canonicalNumber)");
+    // Search stays available as a secondary path.
+    expect(page).toContain('data-testid="payment-desk-lookup"');
+    // Loading, error and empty states are explicit.
+    expect(page).toContain("جارٍ تحميل الطلبات...");
+    expect(page).toContain("تعذر تحميل قائمة الطلبات");
+    expect(page).toContain("لا توجد طلبات تنتظر إجراءً من مكتب الدفعات.");
+  });
+
+  it("prefills the accepted total from the order's recorded price, shows its source, and still requires review", () => {
+    expect(page).toContain("minorToSarInput(desk.draftTotalMinor)");
+    expect(page).toContain('data-testid="accepted-total-source"');
+    // Prefill never overwrites what the coordinator typed and never submits by itself.
+    expect(page).toContain('current.trim() === "" ? minorToSarInput(desk.draftTotalMinor) : current');
+    const effect = page.slice(page.indexOf("prefilledFor.current = desk.canonicalNumber"), page.indexOf("if (!desk) {"));
+    expect(effect).not.toContain("setAcceptedTotal.mutate");
+    expect(effect).not.toContain("setPendingTotalMinor");
   });
 });

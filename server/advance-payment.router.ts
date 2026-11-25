@@ -8,6 +8,7 @@ import {
   publishAdvancePolicy,
   readAdvanceEligibility,
   readPaymentDesk,
+  readPaymentWorklist,
   recordConfirmedPayment,
   setOrderAcceptedTotal,
 } from "./advance-payment.js";
@@ -112,6 +113,20 @@ export const advanceRouter = router({
     .query(async ({ input }) => {
       try {
         return await db.transaction((tx) => readPaymentDesk(tx, input.canonicalNumber));
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
+  /**
+   * Orders that need the sales coordinator at the payment desk (accepted total to fix, open
+   * balance to collect, or financial data to verify). Read-only; mutations re-check under lock.
+   */
+  paymentWorklist: requireStaffRole("sales_coordinator")
+    .input(z.object({ search: z.string().trim().max(64).optional() }).strict().optional())
+    .query(async ({ input }) => {
+      try {
+        return await readPaymentWorklist(db, { search: input?.search });
       } catch (error) {
         rethrow(error);
       }

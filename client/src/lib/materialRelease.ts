@@ -60,7 +60,7 @@ export function materialStateMeta(state: string): {
         color: "text-emerald-700",
         bg: "bg-emerald-50",
         border: "border-emerald-200",
-        description: "جميع المواد محجوزة بنجاح من المخزون، والطلب جاهز لإصدار أمر الصرف.",
+        description: "جميع بنود لقطة BOM المعتمدة محجوزة من المخزون، والطلب جاهز لإصدار أمر الصرف. الحجز لا يشمل مكوناً لم تُنتجه قواعد BOM؛ راجع تنبيهات التغطية إن وُجدت.",
       };
     case "partially_reserved":
       return {

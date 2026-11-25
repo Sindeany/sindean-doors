@@ -124,6 +124,16 @@ export function parseSarToMinor(
 }
 
 /** Halala text to SAR text with two decimals and grouped thousands. */
+/**
+ * Halalas as the exact text parseSarToMinor accepts ("1250.00"), with no grouping separators and no
+ * floating point. Used to prefill the accepted-total field from the order's recorded price.
+ */
+export function minorToSarInput(minor: string | null | undefined): string {
+  if (minor == null || !/^\d+$/.test(minor)) return "";
+  const digits = BigInt(minor).toString(10).padStart(3, "0");
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}
+
 export function formatMinorAsSar(minor: string | null | undefined): string {
   if (minor == null || !/^\d+$/.test(minor)) return "—";
   const digits = BigInt(minor).toString(10).padStart(3, "0");

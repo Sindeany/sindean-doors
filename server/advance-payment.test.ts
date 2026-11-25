@@ -43,6 +43,10 @@ type OrderRow = {
   status: string;
   updatedAt: number;
   customerName: string;
+  productName?: string;
+  totalDoors?: number;
+  selections?: Record<string, string>;
+  dimensions?: Record<string, number>;
 };
 
 type PolicyRow = {
@@ -147,9 +151,9 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
           {
             ...row,
             productId: "interior-door",
-            totalDoors: 1,
-            selections: {},
-            dimensions: {},
+            totalDoors: row.totalDoors ?? 1,
+            selections: row.selections ?? {},
+            dimensions: row.dimensions ?? {},
             approvedBomRuleSetId: row.approvedBomRuleSetId ?? null,
           },
         ]
@@ -505,6 +509,11 @@ function seed(partial: Partial<OrderRow> = {}) {
     status: partial.status ?? "new",
     updatedAt: partial.updatedAt ?? 1,
     customerName: "عميل سري",
+    // Manufacturable by default: approval requires width, door leaf height and door color.
+    productName: partial.productName ?? "باب WPC",
+    totalDoors: partial.totalDoors ?? 1,
+    selections: partial.selections ?? { color_choice: "beige" },
+    dimensions: partial.dimensions ?? { width: 90, door_leaf_height: 210 },
   });
 }
 

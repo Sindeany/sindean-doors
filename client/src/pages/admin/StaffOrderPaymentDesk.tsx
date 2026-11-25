@@ -12,6 +12,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
@@ -32,6 +33,7 @@ import {
   dispatchNewPayment,
   dispatchRecovery,
   formatMinorAsSar,
+  minorToSarInput,
   formatReceivedAt,
   generatePaymentIdempotencyKey,
   loadPaymentIntent,
@@ -146,6 +148,16 @@ export default function StaffOrderPaymentDesk() {
 
         {access === "allowed" && (
           <>
+            <PaymentWorklist
+              selected={lookup}
+              disabled={deskBusy}
+              onSelect={(canonicalNumber) => {
+                if (deskBusy) return;
+                setLookupError(null);
+                setLookupInput(canonicalNumber);
+                setLookup(canonicalNumber);
+              }}
+            />
             <form
               className="rounded-xl border border-gray-200 bg-white p-4 space-y-3"
               onSubmit={onLookup}
@@ -153,7 +165,7 @@ export default function StaffOrderPaymentDesk() {
               data-testid="payment-desk-lookup"
             >
               <label className="block text-sm font-medium text-gray-900" htmlFor="payment-desk-canonical">
-                الرقم المرجعي للطلب
+                بحث برقم الطلب (اختياري — الطلبات التي تنتظر إجراءك معروضة أعلاه)
               </label>
               <div className="flex gap-2">
                 <Input
@@ -333,6 +345,9 @@ function OrderPaymentDesk({
   // Accepted-total state
   const totalBusy = useRef(false);
   const [totalInput, setTotalInput] = useState("");
+  // Prefill once per order from the commercial price already recorded on it. The coordinator still
+  // reviews and confirms; nothing is fixed automatically.
+  const prefilledFor = useRef<string | null>(null);
   const [totalError, setTotalError] = useState<string | null>(null);
   const [pendingTotalMinor, setPendingTotalMinor] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
@@ -509,6 +524,13 @@ function OrderPaymentDesk({
     onBusyChange?.(true);
     setAcceptedTotal.mutate({ orderId: desk.orderId, acceptedTotalMinor: pendingTotalMinor });
   };
+
+  useEffect(() => {
+    if (!desk || !desk.canSetAcceptedTotal || !desk.draftTotalMinor) return;
+    if (prefilledFor.current === desk.canonicalNumber) return;
+    prefilledFor.current = desk.canonicalNumber;
+    setTotalInput((current) => (current.trim() === "" ? minorToSarInput(desk.draftTotalMinor) : current));
+  }, [desk?.canonicalNumber, desk?.canSetAcceptedTotal, desk?.draftTotalMinor]);
 
   if (!desk) {
     return (
@@ -705,12 +727,32 @@ function OrderPaymentDesk({
         </div>
       )}
 
+      <OrderSpecificationPanel
+          productName={desk.productName}
+          totalDoors={desk.totalDoors}
+          selections={desk.selections}
+          dimensions={desk.dimensions}
+          notes={desk.notes}
+          source={specificationSourceFor(desk.commercialStatus, desk.materialState)}
+        />
+
       {desk.canSetAcceptedTotal && (
         <section
           className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 space-y-3"
           data-testid="accepted-total-section"
         >
           <h2 className="text-sm font-semibold text-gray-900">تحديد الإجمالي التعاقدي (مرة واحدة)</h2>
+          {desk.draftTotalMinor ? (
+            <p className="text-xs text-sky-900 leading-6" data-testid="accepted-total-source">
+              القيمة المقترحة مأخوذة من سعر الطلب التجاري المسجّل عند إنشائه:{" "}
+              <span className="font-semibold" dir="ltr">{formatMinorAsSar(desk.draftTotalMinor)}</span> ر.س. راجعها مع العقد
+              ثم ثبّتها؛ أي اختلاف عن سعر الطلب يُسجَّل في سجل التدقيق.
+            </p>
+          ) : (
+            <p className="text-xs text-amber-800 leading-6" data-testid="accepted-total-source">
+              لا يوجد سعر مسجّل في الطلب التجاري؛ أدخل الإجمالي التعاقدي من العقد.
+            </p>
+          )}
           <p className="text-xs text-gray-600 leading-6">
             هذا الإجمالي هو أساس الدفعات المؤكدة. يُحدد قبل الاعتماد أو بعده، ولا يمكن تعديله بعد الحفظ.
           </p>
@@ -1052,5 +1094,116 @@ function Amount({
         {formatMinorAsSar(minor)} <span className="text-xs font-normal text-gray-500">SAR</span>
       </dd>
     </div>
+  );
+}
+
+const WORKLIST_ACTION_LABEL: Record<string, string> = {
+  set_accepted_total: "تثبيت الإجمالي التعاقدي",
+  record_payment: "تسجيل دفعة (رصيد مفتوح)",
+  verify_financials: "مراجعة البيانات المالية",
+};
+
+/**
+ * Orders that need the sales coordinator, from the server (advance.paymentWorklist). The coordinator
+ * opens an order from here instead of memorizing or receiving order numbers outside the system.
+ */
+function PaymentWorklist({
+  selected,
+  disabled,
+  onSelect,
+}: {
+  selected: string | null;
+  disabled: boolean;
+  onSelect: (canonicalNumber: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<"all" | "set_accepted_total" | "record_payment" | "verify_financials">("all");
+  const worklist = trpc.advance.paymentWorklist.useQuery(
+    search.trim() ? { search: search.trim() } : undefined,
+    { retry: false, refetchOnWindowFocus: false }
+  );
+  const rows = (worklist.data?.rows ?? []).filter((row) => filter === "all" || row.action === filter);
+
+  return (
+    <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-3" data-testid="payment-worklist">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-gray-900">
+          طلبات تنتظر إجراءك
+          <button
+            type="button"
+            onClick={() => void worklist.refetch()}
+            disabled={worklist.isFetching}
+            className="mr-2 text-xs font-normal text-blue-600 hover:text-blue-800 disabled:opacity-50"
+          >
+            {worklist.isFetching ? "جارٍ التحديث..." : "تحديث"}
+          </button>
+        </h2>
+        <div className="flex gap-2">
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="بحث بالرقم أو العميل أو الجوال"
+            className="h-8 w-56 text-xs"
+            maxLength={64}
+            aria-label="تصفية قائمة الطلبات"
+          />
+          <select
+            value={filter}
+            onChange={(event) => setFilter(event.target.value as typeof filter)}
+            className="h-8 rounded-md border border-gray-200 bg-white px-2 text-xs"
+            aria-label="نوع الإجراء"
+          >
+            <option value="all">كل الإجراءات</option>
+            <option value="set_accepted_total">تثبيت الإجمالي</option>
+            <option value="record_payment">تسجيل دفعة</option>
+            <option value="verify_financials">مراجعة مالية</option>
+          </select>
+        </div>
+      </div>
+      {worklist.isLoading ? (
+        <p className="text-xs text-gray-500" role="status">جارٍ تحميل الطلبات...</p>
+      ) : worklist.isError ? (
+        <p className="text-xs text-red-700" role="alert">
+          تعذر تحميل قائمة الطلبات: {worklist.error.message}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="text-xs text-gray-500">لا توجد طلبات تنتظر إجراءً من مكتب الدفعات.</p>
+      ) : (
+        <div className="max-h-72 overflow-y-auto divide-y divide-gray-100 rounded-lg border border-gray-100">
+          {rows.map((row) => (
+            <button
+              key={row.orderId}
+              type="button"
+              disabled={disabled}
+              onClick={() => onSelect(row.canonicalNumber)}
+              className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-right text-xs hover:bg-gray-50 disabled:opacity-50 ${
+                selected === row.canonicalNumber ? "bg-blue-50" : ""
+              }`}
+              data-testid="payment-worklist-row"
+            >
+              <span className="min-w-0">
+                <span className="block font-mono font-semibold text-gray-900" dir="ltr">{row.canonicalNumber}</span>
+                <span className="block truncate text-gray-600">
+                  {row.customerName} · {commercialStatusLabelAr(row.commercialStatus)}
+                </span>
+              </span>
+              <span className="shrink-0 text-left">
+                <span className="block font-medium text-blue-800">{WORKLIST_ACTION_LABEL[row.action] ?? row.action}</span>
+                <span className="block text-gray-500" dir="ltr">
+                  {row.acceptedTotalMinor
+                    ? `${formatMinorAsSar(row.remainingMinor)} / ${formatMinorAsSar(row.acceptedTotalMinor)} SAR`
+                    : row.draftTotalMinor
+                      ? `سعر الطلب ${formatMinorAsSar(row.draftTotalMinor)} SAR`
+                      : "بلا سعر مسجل"}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {worklist.data?.truncated && (
+        <p className="text-xs text-amber-700">تُعرض أحدث الطلبات فقط؛ استخدم البحث لتضييق القائمة.</p>
+      )}
+    </section>
   );
 }

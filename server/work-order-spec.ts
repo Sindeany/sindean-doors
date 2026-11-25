@@ -109,8 +109,10 @@ function readSelectionText(
 }
 
 /**
- * Derives the door specification from the approved order. Width and height are required and
- * copied exactly (no unit conversion, no rounding). opening_height is never used as a door height.
+ * Derives the door specification from the approved order. Width, door leaf height and door color
+ * are required (manufacturing-mandatory) and copied exactly (no unit conversion, no rounding, no
+ * default). opening_height is never used as a door height. Commercial approval runs this same
+ * rule, so an order that cannot produce a work order cannot be approved.
  */
 export function deriveApprovedSpec(order: {
   productName: unknown;
@@ -146,6 +148,11 @@ export function deriveApprovedSpec(order: {
     problems.push("خيارات الطلب غير موجودة أو تعذر قراءتها");
   } else {
     doorColor = readSelectionText(selections, "color_choice", "لون الباب", problems);
+    // Laminating applies the ordered color: a door without it cannot be manufactured, and no
+    // default color may stand in for it. Lock and hinge stay optional (a door may ship without).
+    if (doorColor === null && !problems.some((problem) => problem.includes("(color_choice)"))) {
+      problems.push("لون الباب (color_choice) غير محدد في الطلب ولا يُستبدل بلون افتراضي");
+    }
     lockType = readSelectionText(selections, "lock", "القفل", problems);
     hingeType = readSelectionText(selections, "hinge", "المفصلات", problems);
   }

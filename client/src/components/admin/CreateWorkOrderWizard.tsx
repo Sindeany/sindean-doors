@@ -54,9 +54,6 @@ import type {
 } from "@/pages/admin/AdminWorkOrders";
 import { DEPARTMENTS } from "@/pages/admin/AdminWorkOrders";
 import {
-  checkMaterialAvailability,
-} from "@/stores/inventoryStore";
-import {
   assertSubmittableOrderId,
   isWorkOrderEligibleOrder,
   orderSelectionError,
@@ -98,20 +95,23 @@ interface WizardFormData {
   deptTasks: DeptTask[];
 }
 
-// ─── قيم افتراضية لباب جديد ───────────────────────────────────
+// ─── باب جديد بلا قيم افتراضية ────────────────────────────────
+// مواصفات الباب (الموديل والمقاس واللون والقفل والمفصلات والكمية) تُشتق من الطلب المعتمد على
+// الخادم وتُعرض للقراءة فقط. تأكيدات التصنيع (الاتجاه ونوع الإطار والحافة ولون الإطار) تبدأ فارغة
+// ويجب اختيارها صراحة: لا يُرسل للخادم أي «أبيض» أو «يمين» أو «Standard» لم يختره الموظف.
 const EMPTY_DOOR: DoorItem = {
   code: "",
   model: "",
-  width: 90,
-  height: 210,
-  direction: "right",
-  frameType: "Standard",
-  edgeType: "ABS",
-  doorColor: "White",
-  frameColor: "White",
-  lockType: "Mortise",
-  hingeType: "3 مفصلات",
-  quantity: 1,
+  width: 0,
+  height: 0,
+  direction: "",
+  frameType: "",
+  edgeType: "",
+  doorColor: "",
+  frameColor: "",
+  lockType: "",
+  hingeType: "",
+  quantity: 0,
   specialReqs: "",
 };
 
@@ -145,13 +145,6 @@ const LOCK_TYPES = [
   "Magnetic",
 ];
 const HINGE_TYPES = ["3 مفصلات", "4 مفصلات", "مفصلات مخفية", "مفصلات بيانو"];
-const SUPERVISORS = [
-  "م. خالد العتيبي",
-  "م. سعد الغامدي",
-  "م. فهد الحربي",
-  "م. عبدالله الزهراني",
-  "م. محمد العسيري",
-];
 
 // ─── حساب توزيع الأقسام تلقائياً ─────────────────────────────
 export function autoDistribute(
@@ -289,6 +282,13 @@ export function autoDistribute(
   return tasks;
 }
 
+type CreationPreviewHeader = {
+  canonicalNumber: string | null;
+  customerName: string;
+  customerPhone: string;
+  notes: string | null;
+};
+
 // ─── ملخص المواصفات المشتقة على الخادم (للقراءة فقط) ───────────────────
 type CreationPreviewView = {
   eligible: boolean;
@@ -365,10 +365,14 @@ function Step1POData({
   data,
   onChange,
   orderLocked,
+  header,
+  headerLoading,
 }: {
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
   orderLocked: boolean;
+  header: CreationPreviewHeader | null;
+  headerLoading: boolean;
 }) {
   const { data: orders = [], isLoading, isError } = trpc.orders.list.useQuery(undefined);
   const linkableOrders = orders.filter(order => isWorkOrderEligibleOrder(order));
@@ -426,70 +430,58 @@ function Step1POData({
         )}
       </div>
 
-      {/* PO + Distributor */}
+      {/* بيانات الطلب المعتمد: تُقرأ من الخادم ولا يُعاد إدخالها */}
+      <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4 text-right">
+        <div className="flex items-center gap-2 mb-2 text-sm font-bold text-gray-700">
+          <Building2 className="w-4 h-4 text-gray-500" />
+          بيانات الطلب المعتمد (للقراءة فقط — مصدرها الطلب التجاري على الخادم)
+        </div>
+        {data.orderId == null ? (
+          <p className="text-xs text-gray-500">اختر الطلب التجاري لعرض بياناته.</p>
+        ) : headerLoading ? (
+          <p className="text-xs text-gray-500">جارٍ قراءة بيانات الطلب من الخادم...</p>
+        ) : !header ? (
+          <p className="text-xs text-red-700">
+            تعذر قراءة بيانات الطلب من الخادم. لا تُستخدم قيم محلية أو افتراضية بدلاً منها.
+          </p>
+        ) : (
+          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+            <div>
+              <dt className="text-xs text-gray-500 flex items-center gap-1"><Hash className="w-3 h-3" /> رقم الطلب (يصبح مرجع أمر التشغيل)</dt>
+              <dd className="font-bold text-gray-900" dir="ltr">{header.canonicalNumber ?? "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-500 flex items-center gap-1"><User className="w-3 h-3" /> العميل</dt>
+              <dd className="font-bold text-gray-900">{header.customerName || "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-500 flex items-center gap-1"><Phone className="w-3 h-3" /> الجوال</dt>
+              <dd className="font-bold text-gray-900" dir="ltr">{header.customerPhone || "—"}</dd>
+            </div>
+            {header.notes && (
+              <div className="sm:col-span-3">
+                <dt className="text-xs text-gray-500">ملاحظات الطلب التجاري</dt>
+                <dd className="text-gray-800 whitespace-pre-wrap">{header.notes}</dd>
+              </div>
+            )}
+          </dl>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label className="block text-sm font-bold text-gray-700 mb-1.5">
-            رقم أمر الشراء (PO) <span className="text-red-500">*</span>
-          </label>
-          <div className="relative">
-            <Hash className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <Input
-              value={data.poNumber}
-              onChange={e => onChange({ poNumber: e.target.value })}
-              placeholder="ORD-2026-0001"
-              className="pr-9 text-right"
-              dir="ltr"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="block text-sm font-bold text-gray-700 mb-1.5">
-            اسم الموزع / الشركة <span className="text-red-500">*</span>
-          </label>
-          <div className="relative">
-            <Building2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <Input
-              value={data.distributorName}
-              onChange={e => onChange({ distributorName: e.target.value })}
-              placeholder="شركة الأفق للمقاولات"
-              className="pr-9 text-right"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="block text-sm font-bold text-gray-700 mb-1.5">
-            رقم الجوال
-          </label>
-          <div className="relative">
-            <Phone className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <Input
-              value={data.distributorPhone}
-              onChange={e => onChange({ distributorPhone: e.target.value })}
-              placeholder="05xxxxxxxx"
-              className="pr-9 text-right"
-              dir="ltr"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="block text-sm font-bold text-gray-700 mb-1.5">
-            المشرف المسؤول <span className="text-red-500">*</span>
+            المشرف المسؤول (اختياري)
           </label>
           <div className="relative">
             <User className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <select
+            <Input
               value={data.supervisorName}
               onChange={e => onChange({ supervisorName: e.target.value })}
-              className="w-full pr-9 pl-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="">اختر المشرف...</option>
-              {SUPERVISORS.map(s => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
+              placeholder="اسم المشرف على التنفيذ"
+              maxLength={255}
+              className="pr-9 text-right"
+            />
           </div>
         </div>
       </div>
@@ -636,39 +628,53 @@ function catalogOptions(catalog: readonly string[], current: string): string[] {
   return [...catalog];
 }
 
+type ServerDoorSpec = {
+  model: string;
+  width: number;
+  height: number;
+  doorColor: string | null;
+  lockType: string | null;
+  hingeType: string | null;
+};
+
+/** The read-only fields of a door row, copied exactly from the approved order spec on the server. */
+export function derivedDoorFields(spec: ServerDoorSpec): Pick<
+  DoorItem,
+  "model" | "width" | "height" | "doorColor" | "lockType" | "hingeType"
+> {
+  return {
+    model: spec.model,
+    width: spec.width,
+    height: spec.height,
+    doorColor: spec.doorColor ?? "",
+    lockType: spec.lockType ?? "",
+    hingeType: spec.hingeType ?? "",
+  };
+}
+
 function Step2Doors({
   data,
   onChange,
   onManufacturingDimensionEdit,
   explicitSpecs,
+  serverSpec,
 }: {
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
   onManufacturingDimensionEdit?: () => void;
   explicitSpecs?: boolean;
+  serverSpec?: ServerDoorSpec | null;
 }) {
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
 
   function addDoor() {
     const idx = data.doors.length + 1;
-    const newDoor: DoorItem = explicitSpecs
-      ? {
-          ...EMPTY_DOOR,
-          code: `D-${String(idx).padStart(3, "0")}`,
-          model: "",
-          width: 0,
-          height: 0,
-          doorColor: "",
-          frameColor: "",
-          lockType: "",
-          hingeType: "",
-          quantity: 0,
-          ...unconfirmedCommercialManufacture(),
-        }
-      : {
-          ...EMPTY_DOOR,
-          code: `D-${String(idx).padStart(3, "0")}`,
-        };
+    const newDoor: DoorItem = {
+      ...EMPTY_DOOR,
+      code: `D-${String(idx).padStart(3, "0")}`,
+      ...(serverSpec ? derivedDoorFields(serverSpec) : {}),
+      ...unconfirmedCommercialManufacture(),
+    };
     onChange({ doors: [...data.doors, newDoor] });
     setExpandedIdx(data.doors.length);
   }
@@ -1168,9 +1174,11 @@ function Step2Doors({
 function Step3Departments({
   data,
   onChange,
+  orderId,
 }: {
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
+  orderId: number | null;
 }) {
   function updateTask(deptId: DeptId, updates: Partial<DeptTask>) {
     const updated = data.deptTasks.map(t =>
@@ -1180,108 +1188,89 @@ function Step3Departments({
   }
   const totalDoors = data.doors.reduce((s, d) => s + d.quantity, 0);
 
-  // ── فحص توفر المواد الخام ──────────────────────────────────
-  const materialCheck = useMemo(() => {
-    if (totalDoors === 0) return [];
-    const doorColors = data.doors.map(d => d.doorColor);
-    const frameColors = data.doors.map(d => d.frameColor);
-    const lockTypes = data.doors.map(d => d.lockType);
-    const hingeTypes = data.doors.map(d => d.hingeType);
-    const edgeTypes = data.doors.map(d => d.edgeType);
-    const hasFilm = data.doors.some(d => d.edgeType === "film");
-    return checkMaterialAvailability({
-      totalDoors,
-      doorColors,
-      frameColors,
-      lockTypes,
-      hingeTypes,
-      edgeTypes,
-      hasFilm,
-    });
-  }, [totalDoors, data.doors]);
-
-  const shortages = materialCheck.filter(m => !m.sufficient);
-  const allSufficient = shortages.length === 0;
+  // ── المواد: من لقطة BOM المعتمدة وحالة الحجز على الخادم فقط ─────────────
+  // لا تُحسب المواد هنا بمعادلة محلية ولا من مخزون محفوظ في المتصفح: مصدر الحقيقة هو لقطة BOM
+  // المعتمدة للطلب وحجوزاتها، وهو نفسه ما يستخدمه مكتب صرف المواد.
+  const materials = trpc.materialRelease.deskDetails.useQuery(
+    { orderId: orderId ?? 0 },
+    { enabled: (orderId ?? 0) > 0, retry: false, refetchOnWindowFocus: false }
+  );
+  const snapshot = materials.data?.snapshot ?? null;
+  const shortLines = snapshot ? snapshot.lines.filter(line => !line.isReserved) : [];
+  const coverageGaps = materials.data?.coverageGaps ?? [];
+  const materialsOk = snapshot !== null && shortLines.length === 0 && coverageGaps.length === 0;
 
   return (
     <div className="space-y-5">
-      {/* ── لوحة فحص المخزون ──────────────────────────────────── */}
+      {/* ── لوحة المواد من الخادم ─────────────────────────────── */}
       <div
         className={`rounded-2xl border p-4 ${
-          allSufficient
-            ? "bg-green-50 border-green-100"
-            : shortages.length === materialCheck.length
-              ? "bg-red-50 border-red-100"
-              : "bg-amber-50 border-amber-100"
+          materialsOk ? "bg-green-50 border-green-100" : "bg-amber-50 border-amber-100"
         }`}
       >
         <div className="flex items-center gap-2 mb-3">
-          {allSufficient ? (
+          {materialsOk ? (
             <ShieldCheck className="w-4 h-4 text-green-600" />
           ) : (
-            <ShieldAlert className="w-4 h-4 text-red-600" />
+            <ShieldAlert className="w-4 h-4 text-amber-600" />
           )}
-          <span
-            className={`text-sm font-bold ${
-              allSufficient ? "text-green-800" : "text-red-800"
-            }`}
-          >
-            {allSufficient
-              ? `✅ المخزون كافٍ لتنفيذ الطلب (${totalDoors} باب)`
-              : `⚠️ نقص في ${shortages.length} مادة من أصل ${materialCheck.length} — راجع التفاصيل أدناه`}
+          <span className={`text-sm font-bold ${materialsOk ? "text-green-800" : "text-amber-900"}`}>
+            {materials.isLoading
+              ? "جارٍ قراءة لقطة BOM المعتمدة وحالة الحجز من الخادم..."
+              : materials.isError
+                ? "تعذر قراءة مواد الطلب من الخادم. لا تُعرض تقديرات محلية بدلاً منها."
+                : !snapshot
+                  ? "لم تُنشأ لقطة BOM لهذا الطلب بعد — تُنشأ وتُحجز موادها من مكتب صرف المواد"
+                  : materialsOk
+                    ? `جميع بنود لقطة BOM المعتمدة (${snapshot.lines.length}) محجوزة`
+                    : `بنود غير محجوزة بالكامل: ${shortLines.length} من ${snapshot.lines.length}`}
           </span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {materialCheck.map(m => (
-            <div
-              key={m.materialId}
-              className={`flex items-center gap-2 rounded-xl px-3 py-2 ${
-                m.sufficient ? "bg-white/70" : "bg-red-100/60"
-              }`}
-            >
+        {snapshot && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {snapshot.lines.map(line => (
               <div
-                className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                  m.sufficient ? "bg-green-500" : "bg-red-500"
+                key={line.snapshotLineId}
+                className={`flex items-center gap-2 rounded-xl px-3 py-2 ${
+                  line.isReserved ? "bg-white/70" : "bg-red-100/60"
                 }`}
-              />
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-bold text-gray-800 truncate">
-                  {m.materialName}
+              >
+                <div className={`w-2 h-2 rounded-full flex-shrink-0 ${line.isReserved ? "bg-green-500" : "bg-red-500"}`} />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-bold text-gray-800 truncate">
+                    {line.itemName} <span className="font-normal text-gray-500" dir="ltr">({line.itemCode})</span>
+                  </div>
+                  <div className="text-xs text-gray-500">
+                    مطلوب: <span className="font-bold">{line.requiredQty}</span> {line.unit} · محجوز:{" "}
+                    <span className={`font-bold ${line.isReserved ? "text-green-700" : "text-red-700"}`}>
+                      {line.reservedQty}
+                    </span>{" "}
+                    {line.unit}
+                    {line.shortageQty > 0 && (
+                      <span className="text-red-600 font-bold"> · متبقٍ: {line.shortageQty} {line.unit}</span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-xs text-gray-500">
-                  مطلوب: <span className="font-bold">{m.required}</span>{" "}
-                  {m.unit} · متوفر:{" "}
-                  <span
-                    className={`font-bold ${m.sufficient ? "text-green-700" : "text-red-700"}`}
-                  >
-                    {m.available}
-                  </span>{" "}
-                  {m.unit}
-                  {!m.sufficient && (
-                    <span className="text-red-600 font-bold">
-                      {" "}
-                      · نقص: {m.shortage} {m.unit}
-                    </span>
-                  )}
-                </div>
+                {line.isReserved ? (
+                  <Check className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
+                ) : (
+                  <TrendingDown className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />
+                )}
               </div>
-              {m.sufficient ? (
-                <Check className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
-              ) : (
-                <TrendingDown className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />
-              )}
-            </div>
-          ))}
-        </div>
-        {!allSufficient && (
-          <div className="mt-3 flex items-start gap-2 bg-amber-100/60 rounded-xl px-3 py-2">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 flex-shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-800">
-              يمكنك إنشاء أمر التشغيل مع وجود نقص في المخزون، لكن يُنصح بتأمين
-              المواد قبل بدء الإنتاج. صرف المواد يتم لاحقًا من خلال إصدار المواد.
-            </p>
+            ))}
           </div>
         )}
+        {coverageGaps.length > 0 && (
+          <ul className="mt-3 list-disc pr-4 text-xs text-amber-900">
+            {coverageGaps.map(gap => <li key={gap}>{gap}</li>)}
+          </ul>
+        )}
+        <div className="mt-3 flex items-start gap-2 bg-white/60 rounded-xl px-3 py-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-700 flex-shrink-0 mt-0.5" />
+          <p className="text-xs text-gray-700">
+            إنشاء أمر التشغيل لا يحجز ولا يصرف المواد. بدء الإنتاج يبقى ممنوعاً على الخادم حتى صرف المواد من مكتب صرف المواد.
+          </p>
+        </div>
       </div>
 
       {/* Auto-distribution notice */}
@@ -1294,7 +1283,7 @@ function Step3Departments({
           <p className="text-xs text-green-700 mt-0.5">
             بناءً على {totalDoors} باب إجمالي والمدة من {data.startDate} إلى{" "}
             {data.dueDate}، تم حساب الكميات والمواصفات والجدول الزمني لكل قسم
-            تلقائياً. يمكنك تعديل أي قيمة.
+            تلقائياً للعرض فقط؛ الخادم يولّد المهام الفعلية عند الإصدار.
           </p>
         </div>
       </div>
@@ -1350,6 +1339,8 @@ function Step3Departments({
                   </label>
                   <div className="flex items-center gap-2">
                     <Input
+                    readOnly
+                    aria-readonly="true"
                       type="number"
                       value={task.quantity}
                       onChange={e =>
@@ -1371,6 +1362,8 @@ function Step3Departments({
                     المسؤول
                   </label>
                   <Input
+                    readOnly
+                    aria-readonly="true"
                     value={task.assignedTo}
                     onChange={e =>
                       updateTask(task.deptId, { assignedTo: e.target.value })
@@ -1384,6 +1377,8 @@ function Step3Departments({
                     تاريخ البدء
                   </label>
                   <Input
+                    readOnly
+                    aria-readonly="true"
                     type="date"
                     value={task.startDate}
                     onChange={e =>
@@ -1398,6 +1393,8 @@ function Step3Departments({
                     الموعد النهائي
                   </label>
                   <Input
+                    readOnly
+                    aria-readonly="true"
                     type="date"
                     value={task.dueDate}
                     onChange={e =>
@@ -1412,6 +1409,8 @@ function Step3Departments({
                     المواصفات المطلوبة
                   </label>
                   <Input
+                    readOnly
+                    aria-readonly="true"
                     value={task.specs}
                     onChange={e =>
                       updateTask(task.deptId, { specs: e.target.value })
@@ -1425,6 +1424,8 @@ function Step3Departments({
                     ملاحظات للقسم (اختياري)
                   </label>
                   <Input
+                    readOnly
+                    aria-readonly="true"
                     value={task.notes || ""}
                     onChange={e =>
                       updateTask(task.deptId, {
@@ -1672,38 +1673,21 @@ export default function CreateWorkOrderWizard({
     ? selectedOrderId(initialData.orderId)
     : null;
 
-  // التحويل اليدوي يحتفظ بقوالب النموذج. التعبئة من طلب تجاري تنقل القيم الموجودة فقط.
-  const prefillDoors: DoorItem[] = (initialData?.doors ?? []).map((d, i) =>
-    commercial
-      ? {
-          code: d.code || `DOOR-${String(i + 1).padStart(3, "0")}`,
-          model: d.model ?? "",
-          width: typeof d.width === "number" ? d.width : 0,
-          height: typeof d.height === "number" ? d.height : 0,
-          ...unconfirmedCommercialManufacture(),
-          doorColor: d.doorColor ?? "",
-          frameColor: d.frameColor ?? "",
-          lockType: d.lockType ?? "",
-          hingeType: d.hingeType ?? "",
-          quantity: typeof d.quantity === "number" ? d.quantity : 0,
-          specialReqs: d.specialReqs ?? "",
-        }
-      : {
-          code: d.code || `DOOR-${String(i + 1).padStart(3, "0")}`,
-          model: d.model || MODELS[0],
-          width: d.width || 90,
-          height: d.height || 210,
-          direction: d.direction || "right",
-          frameType: d.frameType || "Standard",
-          edgeType: d.edgeType || "ABS",
-          doorColor: d.doorColor || "White",
-          frameColor: d.frameColor || "White",
-          lockType: d.lockType || "Mortise",
-          hingeType: d.hingeType || "3 مفصلات",
-          quantity: d.quantity || 1,
-          specialReqs: d.specialReqs || "",
-        }
-  );
+  // لا قوالب افتراضية في أي مسار: المواصفات المشتقة تأتي من الطلب المعتمد على الخادم (انظر
+  // مزامنة previewQuery أدناه)، وتأكيدات التصنيع تبدأ فارغة حتى يختارها الموظف صراحة.
+  const prefillDoors: DoorItem[] = (initialData?.doors ?? []).map((d, i) => ({
+    code: d.code || `DOOR-${String(i + 1).padStart(3, "0")}`,
+    model: d.model ?? "",
+    width: typeof d.width === "number" ? d.width : 0,
+    height: typeof d.height === "number" ? d.height : 0,
+    ...unconfirmedCommercialManufacture(),
+    doorColor: d.doorColor ?? "",
+    frameColor: "",
+    lockType: d.lockType ?? "",
+    hingeType: d.hingeType ?? "",
+    quantity: typeof d.quantity === "number" ? d.quantity : 0,
+    specialReqs: d.specialReqs ?? "",
+  }));
 
   const [step, setStep] = useState(1);
   const [dimensionsEdited, setDimensionsEdited] = useState(
@@ -1736,29 +1720,79 @@ export default function CreateWorkOrderWizard({
 
   const isPrefilled = commercial || !!initialData?.poNumber;
 
+  // معاينة للقراءة فقط: المتبقي والمواصفات المشتقة من الطلب المعتمد وموانع الإصدار.
+  const previewOrderId = lockedOrderId ?? form.orderId ?? 0;
+  const previewQuery = trpc.workOrders.creationPreview.useQuery(
+    { orderId: previewOrderId },
+    { enabled: previewOrderId > 0, retry: false, refetchOnWindowFocus: false }
+  );
+
   function manufacturingBlock(): string | null {
+    const preview = previewQuery.data;
+    if (!preview || preview.orderId !== previewOrderId) {
+      return "لم تُقرأ مواصفات الطلب المعتمد من الخادم بعد. لا تُستخدم قيم افتراضية بدلاً منها.";
+    }
     // Doors already registered and verified (or confirmations recorded with an earlier work order):
     // the server needs nothing from this wizard, so unconfirmed direction/frame/edge must not block.
-    if (previewQuery.data && !previewQuery.data.confirmationsRequired) return null;
+    if (!preview.confirmationsRequired) return null;
+    if (!preview.spec) {
+      return `مواصفات الطلب المعتمد ناقصة ولا يمكن التصنيع بها: ${preview.specProblems.join("؛ ")}`;
+    }
     return commercialManufacturingBlock({
-      commercial,
-      confirmedDimensions: initialData?.confirmedDimensions === true,
-      dimensionsEdited,
+      commercial: true,
+      confirmedDimensions: true,
+      dimensionsEdited: true,
       doors: form.doors,
     });
   }
+
+  // المواصفات المشتقة (الموديل، المقاس، لون الباب، القفل، المفصلات) تُنسخ من الطلب المعتمد على الخادم
+  // إلى كل صف باب، فلا يظهر في الجدول أو المراجعة لون غير لون الطلب. الكمية الابتدائية = عدد أبواب العقد.
+  const serverPreview =
+    previewQuery.data && previewQuery.data.orderId === previewOrderId ? previewQuery.data : null;
+  const serverSpecKey = serverPreview?.spec ? JSON.stringify(serverPreview.spec) : null;
+  const serverTotalDoors = serverPreview?.totalDoors ?? null;
+  useEffect(() => {
+    if (!serverSpecKey) return;
+    const derived = derivedDoorFields(JSON.parse(serverSpecKey) as ServerDoorSpec);
+    setForm(prev => {
+      const doors =
+        prev.doors.length > 0
+          ? prev.doors.map(door => ({ ...door, ...derived }))
+          : [
+              {
+                ...EMPTY_DOOR,
+                code: "D-001",
+                ...derived,
+                ...unconfirmedCommercialManufacture(),
+                quantity: serverTotalDoors ?? 0,
+              },
+            ];
+      return { ...prev, doors };
+    });
+  }, [serverSpecKey, serverTotalDoors, serverPreview?.orderId]);
+
+  // بيانات العميل ورقم الطلب تُقرأ من الطلب المعتمد على الخادم (الخادم يخزنها في أمر التشغيل منه).
+  const serverHeader = serverPreview?.header ?? null;
+  useEffect(() => {
+    if (!serverHeader) return;
+    setForm(prev => ({
+      ...prev,
+      poNumber: serverHeader.canonicalNumber ?? "",
+      distributorName: serverHeader.customerName ?? "",
+      distributorPhone: serverHeader.customerPhone ?? "",
+    }));
+  }, [serverPreview?.orderId, serverHeader?.canonicalNumber, serverHeader?.customerName, serverHeader?.customerPhone]);
 
   // ── التحقق من صحة كل خطوة ────────────────────────────────────
   function validateStep(s: number): { valid: boolean; message?: string } {
     if (s === 1) {
       const selectionError = orderSelectionError(form.orderId);
       if (selectionError) return { valid: false, message: selectionError };
-      if (!form.poNumber.trim())
-        return { valid: false, message: "أدخل رقم أمر الشراء" };
-      if (!form.distributorName.trim())
-        return { valid: false, message: "أدخل اسم الموزع" };
-      if (!form.supervisorName)
-        return { valid: false, message: "اختر المشرف المسؤول" };
+      if (previewQuery.isError)
+        return { valid: false, message: "تعذر قراءة الطلب المعتمد من الخادم. تحقق من صلاحية الدخول ثم أعد المحاولة" };
+      if (!serverPreview)
+        return { valid: false, message: "انتظر قراءة بيانات الطلب المعتمد من الخادم" };
       if (!form.startDate)
         return { valid: false, message: "حدد تاريخ بدء الإنتاج" };
       if (!form.dueDate) return { valid: false, message: "حدد الموعد النهائي" };
@@ -1784,12 +1818,6 @@ export default function CreateWorkOrderWizard({
     return { valid: true };
   }
 
-  // معاينة للقراءة فقط: المتبقي والمواصفات المشتقة من الطلب المعتمد وموانع الإصدار.
-  const previewOrderId = lockedOrderId ?? form.orderId ?? 0;
-  const previewQuery = trpc.workOrders.creationPreview.useQuery(
-    { orderId: previewOrderId },
-    { enabled: previewOrderId > 0, retry: false, refetchOnWindowFocus: false }
-  );
 
   const createMutation = trpc.workOrders.create.useMutation();
   const utils = trpc.useUtils();
@@ -2111,6 +2139,8 @@ export default function CreateWorkOrderWizard({
                   data={form}
                   onChange={updateForm}
                   orderLocked={lockedOrderId !== null}
+                  header={serverHeader}
+                  headerLoading={previewOrderId > 0 && previewQuery.isLoading}
                 />
               )}
               {step === 2 && (
@@ -2123,13 +2153,14 @@ export default function CreateWorkOrderWizard({
                   <Step2Doors
                     data={form}
                     onChange={updateForm}
-                    explicitSpecs={commercial}
+                    explicitSpecs
+                    serverSpec={previewQuery.data?.spec ?? null}
                     onManufacturingDimensionEdit={() => setDimensionsEdited(true)}
                   />
                 </>
               )}
               {step === 3 && (
-                <Step3Departments data={form} onChange={updateForm} />
+                <Step3Departments data={form} onChange={updateForm} orderId={lockedOrderId ?? form.orderId} />
               )}
               {step === 4 && <Step4Review data={form} />}
             </motion.div>

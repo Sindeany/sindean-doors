@@ -8,6 +8,8 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
+import { formatMinorAsSar } from "@/lib/staffOrderPayment";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -467,6 +469,17 @@ export default function StaffCommercialApprovalDesk() {
                       </div>
                     </div>
 
+                    {/* المواصفات التي يعتمدها الموظف: المقاسات، اللون، الشكل، القفل، المفصلات، الملاحظات */}
+                    <OrderSpecificationPanel
+                      productName={activeOrder.productName}
+                      totalDoors={activeOrder.totalDoors}
+                      selections={activeOrder.selections}
+                      dimensions={activeOrder.dimensions}
+                      notes={activeOrder.notes}
+                      source={specificationSourceFor(activeOrder.commercialStatus, activeOrder.materialState)}
+                      manufacturingProblems={activeOrder.manufacturingProblems}
+                    />
+
                     {/* Prerequisites & BOM Readiness Checklist */}
                     <div className="rounded-xl border border-slate-200 p-4 space-y-3">
                       <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
@@ -517,14 +530,14 @@ export default function StaffCommercialApprovalDesk() {
                               الإجمالي المقبول:{" "}
                               <span className="font-mono text-blue-800">
                                 {activeOrder.acceptedTotalMinor
-                                  ? `${(Number(activeOrder.acceptedTotalMinor) / 100).toLocaleString()} ر.س`
-                                  : `${activeOrder.totalPrice.toLocaleString()} ر.س (من المسودة)`}
+                                  ? `${formatMinorAsSar(activeOrder.acceptedTotalMinor)} ر.س`
+                                  : `${activeOrder.totalPrice.toLocaleString()} ر.س (سعر المسودة — لم يُثبَّت بعد)`}
                               </span>
                             </div>
                             <div className="text-slate-500 text-[11px]">
                               {activeOrder.acceptedTotalMinor
                                 ? "تم تثبيت الإجمالي التعاقدي في النظام المالي"
-                                : "سيتم تثبيته عبر مكتب الدفعات بعد الاعتماد التجاري"}
+                                : "يُثبَّت الإجمالي التعاقدي من مكتب الدفعات بإجراء واعٍ من منسق المبيعات"}
                             </div>
                           </div>
                         </div>
@@ -595,7 +608,17 @@ export default function StaffCommercialApprovalDesk() {
                               <Button
                                 data-testid="action-approve"
                                 onClick={() => approveOrder.mutate({ orderId: activeOrder.id })}
-                                disabled={isBusy || !isAdmin || !activeOrder.bomReadiness?.ready}
+                                disabled={
+                                  isBusy ||
+                                  !isAdmin ||
+                                  !activeOrder.bomReadiness?.ready ||
+                                  (activeOrder.manufacturingProblems?.length ?? 0) > 0
+                                }
+                                title={
+                                  (activeOrder.manufacturingProblems?.length ?? 0) > 0
+                                    ? "لا يمكن اعتماد طلب ناقص المواصفات التصنيعية"
+                                    : undefined
+                                }
                                 className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5 shadow-xs disabled:opacity-50"
                               >
                                 <CheckCircle2 className="w-4 h-4" />

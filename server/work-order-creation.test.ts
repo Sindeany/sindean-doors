@@ -1565,3 +1565,72 @@ describe("a created work order passes the phase 2 gates", () => {
     expect(finalInspectionBlockers(done, { status: "confirmed", commercialStatus: "approved", materialState: "released" })).toEqual([]);
   });
 });
+
+// ── Recovery scenario 1 (staging bug): a Beige WPC door must stay Beige end to end ──────────────
+describe("recovery: ordered door color survives into the work order, door identities and tasks", () => {
+  const beigeOrder = {
+    totalDoors: 1,
+    acceptedTotalMinor: 250_000n,
+    productName: "باب WPC",
+    dimensions: { width: 90, door_leaf_height: 210 },
+    selections: { color_choice: "beige", lock: "mortise", hinge: "3_hinges" },
+  };
+  const confirmation = [{ quantity: 1, direction: "left", frameType: "Standard", edgeType: "ABS", frameColor: "brown" }];
+  const createBeige = (extra: Record<string, unknown> = {}) =>
+    caller(["production_manager"]).workOrders.create({ ...baseInput, manufactureConfirmations: confirmation, ...extra } as never);
+
+  it("previews the beige spec and the customer header from the approved order", async () => {
+    seedOrder(beigeOrder);
+    const preview = await caller(["production_manager"]).workOrders.creationPreview({ orderId: 1 });
+    expect(preview.spec).toMatchObject({ width: 90, height: 210, doorColor: "beige", lockType: "mortise" });
+    expect(preview.header).toEqual({
+      canonicalNumber: "SD-2026-0001",
+      customerName: "عميل",
+      customerPhone: "0555555555",
+      notes: null,
+    });
+    expect(preview.confirmationsRequired).toBe(true);
+  });
+
+  it("keeps beige on the work order lines, every door identity and the laminating task; frame color stays independent", async () => {
+    seedOrder(beigeOrder);
+    await expect(createBeige()).resolves.toMatchObject({ success: true, totalDoors: 1 });
+    const wo = workOrderRows()[0];
+    const lines = wo.doors as Array<Record<string, unknown>>;
+    expect(lines).toEqual([
+      expect.objectContaining({ width: 90, height: 210, doorColor: "beige", frameColor: "brown", quantity: 1 }),
+    ]);
+    expect(h.tables.order_doors).toEqual([
+      expect.objectContaining({ width: 90, height: 210, doorColor: "beige", frameColor: "brown", direction: "left" }),
+    ]);
+    const laminating = (wo.deptTasks as Array<{ deptId: string; specs: string }>).find((t) => t.deptId === "laminating");
+    expect(laminating?.specs).toContain("beige");
+    const everything = JSON.stringify({ wo, doors: h.tables.order_doors });
+    expect(everything).not.toMatch(/white/i);
+    expect(wo).toMatchObject({ poNumber: "SD-2026-0001", distributorName: "عميل", distributorPhone: "0555555555" });
+  });
+
+  it("refuses an injected door color or dimension in the confirmations (strict API)", async () => {
+    seedOrder(beigeOrder);
+    for (const injected of [{ doorColor: "White" }, { width: 100 }, { lockType: "Smart Lock" }]) {
+      await expect(
+        createBeige({ manufactureConfirmations: [{ ...confirmation[0], ...injected }] })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    for (const injected of [{ doorColor: "White" }, { doors: [] }, { poNumber: "X" }, { distributorName: "X" }]) {
+      await expect(createBeige(injected)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(workOrderRows()).toHaveLength(0);
+    expect(h.tables.order_doors).toHaveLength(0);
+  });
+
+  it("refuses a work order for an order without a door color instead of defaulting one", async () => {
+    seedOrder({ ...beigeOrder, selections: { lock: "mortise" } });
+    await expect(createBeige()).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: expect.stringContaining("color_choice"),
+    });
+    expect(workOrderRows()).toHaveLength(0);
+    expect(h.tables.order_doors).toHaveLength(0);
+  });
+});

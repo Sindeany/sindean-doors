@@ -33,15 +33,20 @@ describe("CreateWorkOrderWizard inventory neutrality", () => {
     expect(wizard).not.toContain("تم خصم المواد من المخزون");
   });
 
-  it("step 3 availability panel remains informational and does not block on local stock", () => {
-    expect(wizard).toContain("checkMaterialAvailability");
+  it("step 3 reads materials from the approved BOM snapshot on the server, never from local stock", () => {
+    // The old panel used a hardcoded per-door formula over a localStorage demo inventory
+    // (e.g. a zero-stock "Mortise" lock) and contradicted the approved BOM snapshot.
+    expect(wizard).not.toContain("checkMaterialAvailability");
+    expect(wizard).not.toContain("@/stores/inventoryStore");
+    expect(wizard).toContain("trpc.materialRelease.deskDetails.useQuery");
+    expect(wizard).toContain("coverageGaps");
     expect(wizard).toContain("validateStep");
     const validate = wizard.slice(
       wizard.indexOf("function validateStep"),
       wizard.indexOf("const createMutation")
     );
-    expect(validate).not.toContain("checkMaterialAvailability");
-    expect(validate).not.toContain("allSufficient");
+    expect(validate).not.toContain("materialRelease");
+    expect(validate).not.toContain("materialsOk");
   });
 });
 

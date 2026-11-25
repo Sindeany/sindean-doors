@@ -1,3 +1,4 @@
+import { deriveApprovedSpec } from "./work-order-spec.js";
 import { and, eq, ne } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
@@ -206,6 +207,7 @@ export async function applyCommercialCommand(
       priorityAt: schema.doorOrders.priorityAt,
       reservationAdvancePolicyId: schema.doorOrders.reservationAdvancePolicyId,
       productId: schema.doorOrders.productId,
+      productName: schema.doorOrders.productName,
       totalDoors: schema.doorOrders.totalDoors,
       selections: schema.doorOrders.selections,
       dimensions: schema.doorOrders.dimensions,
@@ -298,6 +300,16 @@ export async function applyCommercialCommand(
 
   let approvedBomRuleSetId: number | undefined;
   if (command === "approve") {
+    // Manufacturing-mandatory specification: the exact rule work-order creation applies later.
+    // An order that could never produce a work order (no width, leaf height or door color, or
+    // conflicting/fractional values) is refused here instead of being approved and blocked later.
+    const manufacturing = manufacturingApprovalProblems(order);
+    if (manufacturing.length > 0) {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        `لا يمكن اعتماد طلب ناقص المواصفات التصنيعية: ${manufacturing.join("؛ ")}`
+      );
+    }
     try {
       const readiness = await evaluateOrderBomReadiness(tx, {
         productId: order.productId,
@@ -537,4 +549,32 @@ export async function deleteDoorOrderIfEligible(
   }
   await tx.delete(schema.doorOrders).where(eq(schema.doorOrders.id, order.id));
   return { deleted: true };
+}
+
+/**
+ * Problems that make an order impossible to manufacture. Shared by approval (hard refusal) and the
+ * review desks (display). Uses deriveApprovedSpec, the same rule createWorkOrder enforces, so the
+ * approval gate and the work-order gate never disagree.
+ */
+export function manufacturingApprovalProblems(order: {
+  productName: unknown;
+  totalDoors: unknown;
+  dimensions: unknown;
+  selections: unknown;
+}): string[] {
+  const problems: string[] = [];
+  if (
+    typeof order.totalDoors !== "number" ||
+    !Number.isInteger(order.totalDoors) ||
+    order.totalDoors <= 0
+  ) {
+    problems.push("عدد الأبواب غير محدد كعدد صحيح موجب");
+  }
+  const spec = deriveApprovedSpec({
+    productName: order.productName,
+    dimensions: order.dimensions,
+    selections: order.selections,
+  });
+  if (!spec.ok) problems.push(...spec.problems);
+  return problems;
 }

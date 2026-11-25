@@ -14,6 +14,7 @@ import {
 } from "@/lib/materialRelease";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -450,6 +451,19 @@ export default function StaffMaterialReleaseDesk() {
                         </div>
                       </div>
                     )}
+                  </div>
+
+                  {/* المواصفات المعتمدة التي تُجهَّز لها المواد + تنبيهات تغطية BOM */}
+                  <div className="px-5 pt-5">
+                    <OrderSpecificationPanel
+                      productName={details.order.productName}
+                      totalDoors={details.order.totalDoors}
+                      selections={details.order.selections}
+                      dimensions={details.order.dimensions}
+                      notes={details.order.notes}
+                      source={specificationSourceFor(details.order.commercialStatus, details.order.materialState)}
+                      coverageGaps={details.coverageGaps}
+                    />
                   </div>
 
                   {/* BOM Material Lines Table */}

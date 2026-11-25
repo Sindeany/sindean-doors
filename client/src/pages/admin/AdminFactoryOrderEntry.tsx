@@ -35,6 +35,7 @@ import {
   type StaffOptionSub,
 } from "@/lib/staffFactoryOrder";
 import { trpc } from "@/lib/trpc";
+import { catalogRequiredGaps } from "@shared/order-specification";
 
 const COPY = {
   ar: {
@@ -325,6 +326,18 @@ export default function AdminFactoryOrderEntry() {
     setSubmitError(null);
     createOrder.reset();
   };
+
+  // Same catalog "required" flags the review desks show. A draft may still be saved incomplete
+  // (field measurements are often entered later), but approval is refused on the server until the
+  // manufacturing-mandatory data (width, door leaf height, door color) exists.
+  const requiredGaps = useMemo(() => {
+    const dimensions: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(form.dimensions)) {
+      const parsed = value.trim() === "" ? NaN : Number(value);
+      dimensions[key] = Number.isFinite(parsed) ? parsed : undefined;
+    }
+    return catalogRequiredGaps(optionsQuery.data, form.selections, dimensions);
+  }, [optionsQuery.data, form.selections, form.dimensions]);
 
   const lineTotal = suggestedLineTotal(form.basePrice, form.totalDoors);
   const selectedProduct = productsQuery.data?.find((product) => product.id === form.productId);
@@ -625,6 +638,19 @@ export default function AdminFactoryOrderEntry() {
                     </li>
                   ))}
               </ul>
+            )}
+
+            {requiredGaps.length > 0 && (
+              <div
+                className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+                role="status"
+                data-testid="factory-order-required-gaps"
+              >
+                <p className="font-semibold">
+                  يمكن حفظ الطلب كمسودة، لكن لا يمكن اعتماده قبل استكمال الخيارات المطلوبة:
+                </p>
+                <p className="mt-1">{requiredGaps.map((gap) => gap.label).join("، ")}</p>
+              </div>
             )}
 
             <Button type="submit" disabled={createOrder.isPending} aria-busy={createOrder.isPending}>

@@ -341,13 +341,13 @@ export function commercialManufacturingBlock(input: {
     if (!door.model.trim() || !door.code.trim()) {
       return "تأكد من إدخال الكود والموديل لجميع الأبواب";
     }
-    if (
-      !door.doorColor.trim() ||
-      !door.frameColor.trim() ||
-      !door.lockType.trim() ||
-      !door.hingeType.trim()
-    ) {
-      return "اختر لون الباب ولون الإطار والقفل والمفصلات. القيم غير الموجودة في الطلب لم تُستبدل بتشطيب افتراضي.";
+    // Door color comes from the approved order (mandatory there). Lock and hinge are copied from the
+    // order as they are: an order may legitimately have none, so they are not demanded here.
+    if (!door.doorColor.trim()) {
+      return "لون الباب غير موجود في الطلب المعتمد. لا يُستبدل بلون افتراضي؛ صحّح الطلب التجاري أولاً.";
+    }
+    if (!door.frameColor.trim()) {
+      return "اختر لون الإطار صراحة. لا يُفترض أبيض أو أي لون آخر.";
     }
     if (!Number.isInteger(door.quantity) || door.quantity <= 0) {
       return "أدخل كمية الأبواب. الكمية الناقصة لم تُستبدل بواحد.";

@@ -476,6 +476,17 @@ export type CreationPreview = {
   confirmationsRequired: boolean;
   /** Confirmations may be sent (and must then match) only while no other active work order exists. */
   confirmationsAllowed: boolean;
+  /**
+   * Customer and order identity, read from the approved order. The work order copies these from
+   * the order on the server (poNumber = canonical number), so the wizard shows them read-only and
+   * never asks staff to type them again.
+   */
+  header: {
+    canonicalNumber: string | null;
+    customerName: string;
+    customerPhone: string;
+    notes: string | null;
+  } | null;
 };
 
 /** Read-only, lock-free summary for the wizard. Never a substitute for createWorkOrder's checks. */
@@ -498,6 +509,7 @@ export async function readCreationPreview(
     partialSplitAllowed: null,
     confirmationsRequired: false,
     confirmationsAllowed: false,
+    header: null,
   };
   const [order] = await reader
     .select({
@@ -510,6 +522,9 @@ export async function readCreationPreview(
       productName: schema.doorOrders.productName,
       dimensions: schema.doorOrders.dimensions,
       selections: schema.doorOrders.selections,
+      customerName: schema.doorOrders.customerName,
+      customerPhone: schema.doorOrders.customerPhone,
+      notes: schema.doorOrders.notes,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.id, orderId))
@@ -620,5 +635,11 @@ export async function readCreationPreview(
     partialSplitAllowed,
     confirmationsRequired: !doorsRegistered && active.length === 0,
     confirmationsAllowed: active.length === 0,
+    header: {
+      canonicalNumber: order.canonicalNumber,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      notes: order.notes ?? null,
+    },
   };
 }

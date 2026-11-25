@@ -16,6 +16,7 @@ type OrderRow = {
   priorityAt: number | null;
   reservationAdvancePolicyId: number | null;
   productId: string;
+  productName?: string;
   totalDoors: number;
   selections: Record<string, string>;
   dimensions: Record<string, unknown> | null;
@@ -419,9 +420,13 @@ function seed(partial: Partial<OrderRow> = {}) {
     priorityAt: partial.priorityAt ?? null,
     reservationAdvancePolicyId: partial.reservationAdvancePolicyId ?? null,
     productId: partial.productId ?? "interior-door",
+    // A manufacturable WPC door by default (width 90, leaf 210, beige): approval now requires the
+    // manufacturing-mandatory specification that work-order creation needs.
+    productName: partial.productName ?? "باب WPC",
     totalDoors: partial.totalDoors ?? 1,
-    selections: partial.selections ?? {},
-    dimensions: partial.dimensions === undefined ? {} : partial.dimensions,
+    selections: partial.selections ?? { color_choice: "beige" },
+    dimensions:
+      partial.dimensions === undefined ? { width: 90, door_leaf_height: 210 } : partial.dimensions,
     approvedBomRuleSetId: partial.approvedBomRuleSetId ?? null,
     acceptedTotalMinor: partial.acceptedTotalMinor ?? null,
   });
@@ -549,7 +554,12 @@ describe("commercial lifecycle authorization", () => {
       beforeJson: { commercialStatus: "admin_review", materialState: "not_started" },
       afterJson: { commercialStatus: "approved", materialState: "pending_materials" },
     });
-    expect(JSON.stringify(state.audits[0])).not.toContain("999");
+    // The forged actor/role/approver must not reach the audit. Inspect everything except the
+    // clock: occurredAt is Date.now() and may legitimately contain the digits "999".
+    const { occurredAt: _clock, ...auditWithoutClock } = state.audits[0] as Record<string, unknown>;
+    expect(JSON.stringify(auditWithoutClock)).not.toContain("999");
+    expect(JSON.stringify(auditWithoutClock)).not.toContain("sales_person");
+    expect(JSON.stringify(auditWithoutClock)).not.toContain("عميل");
     expect(
       state.touched.every((entry) =>
         [
@@ -930,7 +940,7 @@ describe("commercial approval BOM readiness", () => {
     const linear = await publishSuccessor(1, [
       { kind: "linear_dimension", inventoryItemId: 1, quantity: 2, dimensionKey: "width" },
     ]);
-    seed({ commercialStatus: "admin_review", dimensions: { width: 90 } });
+    seed({ commercialStatus: "admin_review", dimensions: { width: 90, door_leaf_height: 210 } });
     await expect(admin().orders.approve({ orderId: 7 })).resolves.toMatchObject({
       applied: true,
       commercialStatus: "approved",
@@ -944,13 +954,43 @@ describe("commercial approval BOM readiness", () => {
     expect(state.ruleSets.find((row) => row.id === 1)?.status).toBe("published");
   });
 
-  it("approves a fractional width when the published rules do not read that dimension", async () => {
+  it("refuses a fractional width even when the published rules do not read that dimension", async () => {
+    // Before the recovery fix this order was approved and only failed later at work-order creation.
     seed({ commercialStatus: "admin_review", dimensions: { width: 90.5, height: 210.25 } });
+    await expect(admin().orders.approve({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("كسري"),
+    });
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
+    expect(state.orders.get(7)?.dimensions).toEqual({ width: 90.5, height: 210.25 });
+  });
+
+  it("refuses to approve an order missing width, leaf height or door color, and approves it once complete", async () => {
+    for (const [dimensions, selections, expected] of [
+      [{ door_leaf_height: 210 }, { color_choice: "beige" }, "عرض الباب"],
+      [{ width: 90 }, { color_choice: "beige" }, "طول الدرفة"],
+      [{ width: 90, opening_height: 215 }, { color_choice: "beige" }, "طول الدرفة"],
+      [{ width: 90, door_leaf_height: 210 }, {}, "color_choice"],
+      [{ width: 90, door_leaf_height: 210 }, { color_choice: "  " }, "color_choice"],
+    ] as const) {
+      seed({ commercialStatus: "admin_review", dimensions: { ...dimensions }, selections: { ...selections } });
+      await expect(admin().orders.approve({ orderId: 7 })).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: expect.stringContaining(expected),
+      });
+      expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+      expect(state.audits.some((row) => row.eventType === "order.commercial.approved")).toBe(false);
+    }
+    seed({
+      commercialStatus: "admin_review",
+      dimensions: { width: 90, door_leaf_height: 210 },
+      selections: { color_choice: "beige" },
+    });
     await expect(admin().orders.approve({ orderId: 7 })).resolves.toMatchObject({
       commercialStatus: "approved",
     });
-    expect(state.orders.get(7)?.approvedBomRuleSetId).toBe(1);
-    expect(state.orders.get(7)?.dimensions).toEqual({ width: 90.5, height: 210.25 });
+    expect(state.orders.get(7)?.selections).toEqual({ color_choice: "beige" });
   });
 
   it("blocks approval when a required dimension is missing or the waste does not divide", async () => {

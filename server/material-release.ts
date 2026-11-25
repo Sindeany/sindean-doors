@@ -9,6 +9,7 @@ import {
   type ReservationTx,
 } from "./reservation.js";
 import { db } from "./db.js";
+import { bomCoverageGaps, jsonRecord } from "../shared/order-specification.js";
 
 /**
  * Material Release issues a fully reserved order's committed materials to production.
@@ -627,6 +628,7 @@ export type MaterialReleaseDeskLine = {
   availableQty: number;
   shortageQty: number;
   isReserved: boolean;
+  itemCategory: string | null;
 };
 
 export type MaterialReleaseDeskDetails = {
@@ -641,7 +643,13 @@ export type MaterialReleaseDeskDetails = {
     materialState: string;
     acceptedTotalMinor: string | null;
     createdAt: number;
+    /** Approved specification, read-only, for the stock manager to see what is being prepared. */
+    selections: Record<string, unknown> | null;
+    dimensions: Record<string, unknown> | null;
+    notes: string | null;
   };
+  /** Advisory: components the order selects that the approved snapshot does not cover. */
+  coverageGaps: string[];
   advance: {
     policyId: number | null;
     requiredAdvanceBps: number | null;
@@ -758,6 +766,9 @@ export async function readMaterialReleaseDeskDetails(
         acceptedTotalMinor: bigint | null;
         reservationAdvancePolicyId: number | null;
         createdAt: bigint | number;
+        selections?: unknown;
+        dimensions?: unknown;
+        notes?: string | null;
       }
     | undefined;
 
@@ -775,6 +786,9 @@ export async function readMaterialReleaseDeskDetails(
         acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
         reservationAdvancePolicyId: schema.doorOrders.reservationAdvancePolicyId,
         createdAt: schema.doorOrders.createdAt,
+        selections: schema.doorOrders.selections,
+        dimensions: schema.doorOrders.dimensions,
+        notes: schema.doorOrders.notes,
       })
       .from(schema.doorOrders)
       .where(eq(schema.doorOrders.id, lookup.orderId))
@@ -794,6 +808,9 @@ export async function readMaterialReleaseDeskDetails(
         acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
         reservationAdvancePolicyId: schema.doorOrders.reservationAdvancePolicyId,
         createdAt: schema.doorOrders.createdAt,
+        selections: schema.doorOrders.selections,
+        dimensions: schema.doorOrders.dimensions,
+        notes: schema.doorOrders.notes,
       })
       .from(schema.doorOrders)
       .where(eq(schema.doorOrders.canonicalNumber, lookup.canonicalNumber.trim()))
@@ -818,6 +835,9 @@ export async function readMaterialReleaseDeskDetails(
     materialState: orderRow.materialState,
     acceptedTotalMinor: orderRow.acceptedTotalMinor == null ? null : orderRow.acceptedTotalMinor.toString(),
     createdAt: Number(orderRow.createdAt),
+    selections: jsonRecord(orderRow.selections),
+    dimensions: jsonRecord(orderRow.dimensions),
+    notes: orderRow.notes ?? null,
   };
 
   const [releaseRow] = await reader
@@ -924,7 +944,7 @@ export async function readMaterialReleaseDeskDetails(
     const itemIds = [...new Set(snapLines.map((l) => l.inventoryItemId))];
     const itemsMap = new Map<
       number,
-      { id: number; code: string; name: string; currentQty: number; reservedQty: number }
+      { id: number; code: string; name: string; currentQty: number; reservedQty: number; category?: string }
     >();
     if (itemIds.length > 0) {
       const dbItems = await reader
@@ -934,6 +954,7 @@ export async function readMaterialReleaseDeskDetails(
           name: schema.inventoryItems.name,
           currentQty: schema.inventoryItems.currentQty,
           reservedQty: schema.inventoryItems.reservedQty,
+          category: schema.inventoryItems.category,
         })
         .from(schema.inventoryItems)
         .where(inArray(schema.inventoryItems.id, itemIds));
@@ -971,6 +992,7 @@ export async function readMaterialReleaseDeskDetails(
         availableQty,
         shortageQty,
         isReserved,
+        itemCategory: typeof item?.category === "string" ? item.category : null,
       };
     });
 
@@ -1011,8 +1033,16 @@ export async function readMaterialReleaseDeskDetails(
     blockingReason = "الدفعة المقدمة المطلوبة غير مسددة بالكامل بعد";
   }
 
+  const coverageGaps = snapshotResult
+    ? bomCoverageGaps(
+        order.selections,
+        snapshotResult.lines.map((line) => line.itemCategory ?? "")
+      )
+    : [];
+
   return {
     order,
+    coverageGaps,
     advance: {
       policyId: orderRow.reservationAdvancePolicyId,
       requiredAdvanceBps,

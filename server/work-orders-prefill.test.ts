@@ -450,7 +450,19 @@ describe("wizard order isolation and submission", () => {
     expect(submit).toContain("preview.confirmationsRequired ? manufacturingBlock() : null");
     expect(submit).toContain("if (preview.confirmationsRequired) {");
     expect(submit).not.toContain("confirmationsAllowed");
-    expect(wizard).toContain("previewQuery.data && !previewQuery.data.confirmationsRequired");
+    expect(wizard).toContain("if (!preview.confirmationsRequired) return null;");
+    // No silent manufacturing defaults anywhere in the wizard (staging bug: beige order showed White).
+    expect(wizard).not.toMatch(/doorColor:\s*"White"/);
+    expect(wizard).not.toMatch(/frameColor:\s*"White"/);
+    expect(wizard).not.toMatch(/\|\|\s*"White"/);
+    expect(wizard).not.toMatch(/direction:\s*"right"/);
+    expect(wizard).not.toMatch(/frameType:\s*"Standard"/);
+    expect(wizard).not.toMatch(/edgeType:\s*"ABS"/);
+    expect(wizard).not.toMatch(/lockType:\s*"Mortise"/);
+    expect(wizard).not.toContain("SUPERVISORS");
+    // Derived door fields are synced from the server spec; header comes from the server too.
+    expect(wizard).toContain("derivedDoorFields(");
+    expect(wizard).toContain("serverPreview?.header");
     expect(wizard).toContain("registeredDoorsConsistent");
     expect(submit).toContain("wizardMutationUiEffects");
     expect(submit.indexOf("wizardMayStartMutation")).toBeGreaterThan(-1);

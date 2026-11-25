@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
@@ -128,6 +128,8 @@ type OrderMoneyRow = {
   commercialStatus: string | null;
   materialState: string | null;
   acceptedTotalMinor: bigint | null;
+  /** Whole SAR typed at order entry (door_orders.total_price). Read for the audit trail only. */
+  totalPrice?: number | null;
 };
 
 type PaymentOrderRow = OrderMoneyRow & {
@@ -291,6 +293,7 @@ async function lockOrder(tx: AdvanceTx, orderId: number): Promise<OrderMoneyRow 
       commercialStatus: schema.doorOrders.commercialStatus,
       materialState: schema.doorOrders.materialState,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      totalPrice: schema.doorOrders.totalPrice,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.id, orderId))
@@ -510,6 +513,7 @@ export async function setOrderAcceptedTotal(
         throw new AdvancePaymentError("CONFLICT", ACCEPTED_TOTAL_BELOW_PAYMENTS);
       }
 
+      const draftTotal = draftTotalMinorFromWholeSar(order.totalPrice);
       await tx
         .update(schema.doorOrders)
         .set({ acceptedTotalMinor, updatedAt: now })
@@ -522,7 +526,13 @@ export async function setOrderAcceptedTotal(
         actorStaffUserId,
         occurredAt: now,
         beforeJson: { acceptedTotalMinor: null },
-        afterJson: { acceptedTotalMinor: minorToString(acceptedTotalMinor) },
+        // The commercial price recorded at order entry is kept next to the fixed contract total, so a
+        // negotiated difference is visible in the audit instead of silently replacing the order value.
+        afterJson: {
+          acceptedTotalMinor: minorToString(acceptedTotalMinor),
+          draftTotalMinor: draftTotal,
+          differsFromDraft: draftTotal !== null && draftTotal !== minorToString(acceptedTotalMinor),
+        },
       });
       return {
         applied: true,
@@ -875,6 +885,17 @@ export type PaymentDeskView = {
   setAcceptedTotalBlockReason: string | null;
   /** Lowest value the backend will accept for a first accepted total. Null when nothing is paid. */
   minimumAcceptedTotalMinor: string | null;
+  /**
+   * The commercial price already recorded on the order when it was created (door_orders.total_price,
+   * whole SAR), in halalas. A suggestion for the accepted total, never the accepted total itself:
+   * fixing the contract total stays a conscious, audited action of the sales coordinator.
+   */
+  draftTotalMinor: string | null;
+  productName: string;
+  totalDoors: number | null;
+  selections: unknown;
+  dimensions: unknown;
+  notes: string | null;
 };
 
 function normalizeCanonicalLookup(value: unknown): string {
@@ -907,6 +928,12 @@ export async function readPaymentDesk(
       materialState: schema.doorOrders.materialState,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
       approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+      totalPrice: schema.doorOrders.totalPrice,
+      productName: schema.doorOrders.productName,
+      totalDoors: schema.doorOrders.totalDoors,
+      selections: schema.doorOrders.selections,
+      dimensions: schema.doorOrders.dimensions,
+      notes: schema.doorOrders.notes,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.canonicalNumber, canonicalNumber))
@@ -1019,7 +1046,153 @@ export async function readPaymentDesk(
       setAcceptedTotalBlockReason == null && totalPaid != null && totalPaid > 0n
         ? minorToString(totalPaid)
         : null,
+    draftTotalMinor: draftTotalMinorFromWholeSar(order.totalPrice),
+    productName: order.productName ?? "",
+    totalDoors: typeof order.totalDoors === "number" ? order.totalDoors : null,
+    selections: order.selections ?? null,
+    dimensions: order.dimensions ?? null,
+    notes: order.notes ?? null,
   };
+}
+
+/**
+ * door_orders.total_price is an INT of whole SAR typed at order entry. Converted exactly to halalas
+ * with BigInt (no floating point). Zero, negative or non-integer values are not a usable suggestion.
+ */
+export function draftTotalMinorFromWholeSar(totalPrice: unknown): string | null {
+  if (typeof totalPrice !== "number" || !Number.isSafeInteger(totalPrice) || totalPrice <= 0) return null;
+  const minor = BigInt(totalPrice) * 100n;
+  return minor <= MAX_SIGNED_BIGINT ? minorToString(minor) : null;
+}
+
+export type PaymentWorklistAction = "set_accepted_total" | "record_payment" | "verify_financials";
+
+export type PaymentWorklistRow = {
+  orderId: number;
+  canonicalNumber: string;
+  customerName: string;
+  commercialStatus: string | null;
+  materialState: string;
+  acceptedTotalMinor: string | null;
+  totalPaidMinor: string | null;
+  remainingMinor: string | null;
+  draftTotalMinor: string | null;
+  action: PaymentWorklistAction;
+  updatedAt: number;
+};
+
+export const PAYMENT_WORKLIST_LIMIT = 200;
+
+/** Pure classification of one order for the payment worklist. Null: nothing to do at the desk. */
+export function paymentWorklistAction(input: {
+  commercialStatus: string | null;
+  materialState: string | null;
+  acceptedTotalMinor: unknown;
+  paid: bigint | null;
+}): PaymentWorklistAction | null {
+  const acceptedParsed = input.acceptedTotalMinor == null ? null : parseExactMinor(input.acceptedTotalMinor);
+  const accepted =
+    acceptedParsed != null && acceptedParsed > 0n && acceptedParsed <= MAX_SIGNED_BIGINT ? acceptedParsed : null;
+  if (
+    input.paid === null ||
+    (input.acceptedTotalMinor != null && accepted === null) ||
+    (accepted != null && input.paid > accepted)
+  ) {
+    return "verify_financials";
+  }
+  if (accepted === null) {
+    return ACCEPTED_TOTAL_MATERIAL_STATES.has(input.materialState ?? "") ? "set_accepted_total" : null;
+  }
+  if (input.commercialStatus === "approved" && input.paid < accepted) return "record_payment";
+  return null;
+}
+
+/**
+ * Orders waiting for the sales coordinator at the payment desk, so the desk is not a blind
+ * order-number search: an accepted total still to be fixed, an approved order with an open
+ * balance, or financial data that does not verify. Fully paid, rejected, cancelled and legacy
+ * (non-commercial) orders are excluded. Informational only: every mutation re-checks its own
+ * conditions under the order lock.
+ */
+export async function readPaymentWorklist(
+  reader: AdvanceTx,
+  input: { search?: string } = {}
+): Promise<{ rows: PaymentWorklistRow[]; truncated: boolean }> {
+  const orders = await reader
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      customerName: schema.doorOrders.customerName,
+      customerPhone: schema.doorOrders.customerPhone,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      totalPrice: schema.doorOrders.totalPrice,
+      updatedAt: schema.doorOrders.updatedAt,
+    })
+    .from(schema.doorOrders)
+    .where(
+      and(
+        isNotNull(schema.doorOrders.canonicalNumber),
+        inArray(schema.doorOrders.commercialStatus, ["draft", "coordinator_review", "admin_review", "approved"])
+      )
+    )
+    .orderBy(desc(schema.doorOrders.updatedAt), desc(schema.doorOrders.id));
+
+  const needle = (input.search ?? "").trim().toLowerCase();
+  const candidates = orders.filter((order) => {
+    if (!needle) return true;
+    return [order.canonicalNumber, order.customerName, order.customerPhone].some(
+      (field) => typeof field === "string" && field.toLowerCase().includes(needle)
+    );
+  });
+
+  // Same rule as sumConfirmedPayments: one unreadable amount makes that order's sum unverified.
+  const paidByOrder = new Map<number, bigint | null>();
+  const ids = candidates.map((order) => order.id);
+  if (ids.length > 0) {
+    const payments = await reader
+      .select({ doorOrderId: schema.orderPayments.doorOrderId, amountMinor: schema.orderPayments.amountMinor })
+      .from(schema.orderPayments)
+      .where(inArray(schema.orderPayments.doorOrderId, ids));
+    for (const payment of payments) {
+      const previous = paidByOrder.has(payment.doorOrderId) ? paidByOrder.get(payment.doorOrderId)! : 0n;
+      if (previous === null) continue;
+      const amount = parseExactMinor(payment.amountMinor);
+      const next = amount == null || amount <= 0n ? null : previous + amount;
+      paidByOrder.set(payment.doorOrderId, next != null && next <= MAX_SIGNED_BIGINT ? next : null);
+    }
+  }
+
+  const rows: PaymentWorklistRow[] = [];
+  for (const order of candidates) {
+    if (!order.canonicalNumber) continue;
+    const paid = paidByOrder.has(order.id) ? paidByOrder.get(order.id)! : 0n;
+    const action = paymentWorklistAction({
+      commercialStatus: order.commercialStatus,
+      materialState: order.materialState,
+      acceptedTotalMinor: order.acceptedTotalMinor,
+      paid,
+    });
+    if (action === null) continue;
+    const acceptedParsed = order.acceptedTotalMinor == null ? null : parseExactMinor(order.acceptedTotalMinor);
+    const accepted =
+      acceptedParsed != null && acceptedParsed > 0n && acceptedParsed <= MAX_SIGNED_BIGINT ? acceptedParsed : null;
+    rows.push({
+      orderId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      customerName: order.customerName,
+      commercialStatus: order.commercialStatus,
+      materialState: order.materialState,
+      acceptedTotalMinor: accepted != null ? minorToString(accepted) : null,
+      totalPaidMinor: paid != null ? minorToString(paid) : null,
+      remainingMinor: accepted != null && paid != null && paid <= accepted ? minorToString(accepted - paid) : null,
+      draftTotalMinor: draftTotalMinorFromWholeSar(order.totalPrice),
+      action,
+      updatedAt: Number(order.updatedAt),
+    });
+  }
+  return { rows: rows.slice(0, PAYMENT_WORKLIST_LIMIT), truncated: rows.length > PAYMENT_WORKLIST_LIMIT };
 }
 
 export { sumConfirmedPayments };
