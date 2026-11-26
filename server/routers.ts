@@ -209,6 +209,7 @@ const ordersRouter = router({
         basePrice: z.number().default(0),
         totalPrice: z.number().default(0),
         notes: z.string().optional(),
+        priority: z.enum(["normal", "urgent"]).optional(),
       })
       .superRefine((value, ctx) => {
         for (const issue of factoryConfigIssues({
@@ -221,6 +222,15 @@ const ordersRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      const priority = input.priority ?? "normal";
+      const mayMarkUrgent =
+        ctx.staff.roles.includes("sales_coordinator") || ctx.staff.roles.includes("admin");
+      if (priority === "urgent" && !mayMarkUrgent) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "لا يمكن للمندوب تعليم الطلب كمستعجل",
+        });
+      }
       const now = Date.now();
       let created: { id: number; canonicalNumber: string };
       try {
@@ -240,6 +250,7 @@ const ordersRouter = router({
               basePrice: input.basePrice,
               totalPrice: input.totalPrice,
               notes: input.notes || null,
+              priority,
             },
             ctx.staff.userId,
             now
@@ -357,6 +368,7 @@ const ordersRouter = router({
             dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
             selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
             notes: row.notes ?? null,
+            priority: row.priority,
             manufacturingProblems: manufacturingApprovalProblems(row, specContext),
             legacyNotes: legacyFrameColorNotes(row, specContext),
             createdAt: row.createdAt,
@@ -410,6 +422,7 @@ const ordersRouter = router({
         dimensions: typeof order.dimensions === "string" ? JSON.parse(order.dimensions || "{}") : order.dimensions,
         selections: typeof order.selections === "string" ? JSON.parse(order.selections || "{}") : order.selections,
         notes: order.notes ?? null,
+        priority: order.priority,
         manufacturingProblems: manufacturingApprovalProblems(order, specContext),
         legacyNotes: legacyFrameColorNotes(order, specContext),
         bomReadiness,

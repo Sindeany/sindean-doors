@@ -12,6 +12,7 @@ import {
   applyCatalogProduct,
   syncFactoryOrderTotal,
   canCreateFactoryOrder,
+  canMarkFactoryOrderUrgent,
   applyCatalogDefaults,
   catalogDefaultSelections,
   emptyFactoryOrderForm,
@@ -178,6 +179,24 @@ describe("factory order route ignores legacy admin and customer sessions", () =>
   });
 });
 
+describe("urgent factory order flag", () => {
+  it("shows the choice to a coordinator or admin, and not to a sales person", () => {
+    expect(canMarkFactoryOrderUrgent(["sales_coordinator"])).toBe(true);
+    expect(canMarkFactoryOrderUrgent(["admin"])).toBe(true);
+    expect(canMarkFactoryOrderUrgent(["sales_person"])).toBe(false);
+    expect(canMarkFactoryOrderUrgent(["sales_person", "sales_coordinator"])).toBe(true);
+    expect(canMarkFactoryOrderUrgent(undefined)).toBe(false);
+  });
+
+  it("sends urgent only when the role may mark it, otherwise normal", () => {
+    const urgentForm = readyForm({ urgent: true });
+    const allowed = validateFactoryOrderForm(urgentForm, { allowUrgent: true });
+    const denied = validateFactoryOrderForm(urgentForm, { allowUrgent: false });
+    expect(allowed.ok && allowed.payload.priority).toBe("urgent");
+    expect(denied.ok && denied.payload.priority).toBe("normal");
+  });
+});
+
 describe("orders.create payload", () => {
   it("sends only contract fields and keeps the entered total", () => {
     const result = validateFactoryOrderForm(readyForm());
@@ -196,12 +215,14 @@ describe("orders.create payload", () => {
       basePrice: 1200,
       totalPrice: 2400,
       notes: "قرب المدخل",
+      priority: "normal",
     });
     expect(Object.keys(result.payload).every((key) => (ORDERS_CREATE_KEYS as readonly string[]).includes(key))).toBe(
       true
     );
     expect(payloadHasServerOwnedFields(result.payload)).toBe(false);
     expect(result.payload).not.toHaveProperty("customerId");
+    expect(result.payload.priority).toBe("normal");
     for (const field of SERVER_OWNED_CREATE_FIELDS) {
       expect(result.payload).not.toHaveProperty(field);
     }

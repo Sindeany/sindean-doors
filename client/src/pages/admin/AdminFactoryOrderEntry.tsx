@@ -16,6 +16,7 @@ import { staffRoleLabelAr } from "@/lib/staffRoles";
 import {
   applyCatalogProduct,
   applyCatalogDefaults,
+  canMarkFactoryOrderUrgent,
   emptyFactoryOrderForm,
   factoryOrderPageAccess,
   factoryOrderSuccessView,
@@ -310,7 +311,9 @@ export default function AdminFactoryOrderEntry() {
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (access !== "allowed") return;
-    const validated = validateFactoryOrderForm(form);
+    const validated = validateFactoryOrderForm(form, {
+      allowUrgent: canMarkFactoryOrderUrgent(meQuery.data?.roles),
+    });
     if (!validated.ok) {
       setErrors(validated.errors);
       return;
@@ -597,6 +600,19 @@ export default function AdminFactoryOrderEntry() {
             </section>
 
             <section className="rounded-xl border border-gray-200 bg-white p-4">
+              {canMarkFactoryOrderUrgent(meQuery.data?.roles) && (
+                <label className="flex items-center gap-2 text-sm font-medium text-gray-900">
+                  <input
+                    type="checkbox"
+                    checked={form.urgent}
+                    data-testid="factory-order-urgent"
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, urgent: event.target.checked }))
+                    }
+                  />
+                  طلب مستعجل
+                </label>
+              )}
               <Field label={copy.notes}>
                 <Textarea
                   value={form.notes}

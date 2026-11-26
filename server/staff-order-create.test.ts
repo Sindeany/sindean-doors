@@ -333,7 +333,7 @@ describe("orders.create staff authorization", () => {
       actorStaffUserId: 41,
       occurredAt: expect.any(Number),
       beforeJson: null,
-      afterJson: { commercialStatus: "draft", materialState: "not_started" },
+      afterJson: { commercialStatus: "draft", materialState: "not_started", priority: "normal" },
     });
     const auditJson = JSON.stringify(state.audits[0]);
     expect(auditJson).not.toContain(orderInput.customerName);
@@ -424,6 +424,34 @@ describe("orders.create staff authorization", () => {
       expect(state.transactionCalls).toBe(0);
       expect(state.doorInserts).toHaveLength(0);
     }
+  });
+
+  it("stores normal by default and urgent for a coordinator, and refuses urgent from a sales person", async () => {
+    const sales = await caller(identity(["sales_person"], 41)).orders.create(orderInput);
+    expect(sales.success).toBe(true);
+    expect(state.doorInserts[0]?.priority).toBe("normal");
+
+    const coordinator = await caller(identity(["sales_coordinator"], 42)).orders.create({
+      ...orderInput,
+      priority: "urgent",
+    });
+    expect(coordinator.success).toBe(true);
+    expect(state.doorInserts[1]?.priority).toBe("urgent");
+    expect(state.audits[1]).toMatchObject({ afterJson: { priority: "urgent" } });
+
+    const before = state.doorInserts.length;
+    await expect(
+      caller(identity(["sales_person"], 41)).orders.create({ ...orderInput, priority: "urgent" })
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "لا يمكن للمندوب تعليم الطلب كمستعجل",
+    });
+    expect(state.doorInserts).toHaveLength(before);
+
+    await expect(
+      caller(identity(["sales_coordinator"], 42)).orders.create({ ...orderInput, priority: "vip" } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.doorInserts).toHaveLength(before);
   });
 
   it("emits notification and email only after the creation transaction commits", async () => {

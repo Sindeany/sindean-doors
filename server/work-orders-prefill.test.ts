@@ -331,6 +331,44 @@ describe("commercial door dimensions", () => {
     });
     expect(parsed.prefill.openingHeightCm).toBe(215);
   });
+
+  it("copies the order priority into the work order prefill and leaves it changeable", () => {
+    const urgent = resolvePrefillLoad({
+      requestedId: 21,
+      order: {
+        id: 21,
+        status: "in_production",
+        commercialStatus: "approved",
+        priority: "urgent",
+        customerName: "عميل مستعجل",
+        productName: "باب",
+        totalDoors: 2,
+        dimensions: { width: 90, door_leaf_height: 210 },
+        selections: { color_choice: "Oak", frame_color: "Oak" },
+      },
+      isError: false,
+    });
+    if (urgent.kind !== "open") throw new Error("expected open");
+    expect(urgent.prefill.priority).toBe("urgent");
+
+    const normal = resolvePrefillLoad({
+      requestedId: 22,
+      order: {
+        id: 22,
+        status: "in_production",
+        commercialStatus: "approved",
+        priority: "normal",
+        customerName: "عميل عادي",
+        productName: "باب",
+        totalDoors: 1,
+        dimensions: { width: 80, door_leaf_height: 200 },
+        selections: { color_choice: "Oak", frame_color: "Oak" },
+      },
+      isError: false,
+    });
+    if (normal.kind !== "open") throw new Error("expected open");
+    expect(normal.prefill.priority).toBe("normal");
+  });
 });
 
 describe("wizard order isolation and submission", () => {

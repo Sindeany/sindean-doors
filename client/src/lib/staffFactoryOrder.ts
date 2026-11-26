@@ -23,6 +23,7 @@ export const ORDERS_CREATE_KEYS = [
   "basePrice",
   "totalPrice",
   "notes",
+  "priority",
 ] as const;
 
 /** Owned by the staff session and the creation transaction. Never sent. */
@@ -73,6 +74,7 @@ export type FactoryOrderFormInput = {
   basePrice: string;
   totalPrice: string;
   notes: string;
+  urgent: boolean;
 };
 
 export type OrdersCreatePayload = {
@@ -88,6 +90,7 @@ export type OrdersCreatePayload = {
   basePrice: number;
   totalPrice: number;
   notes?: string;
+  priority: "normal" | "urgent";
 };
 
 export type FactoryOrderSuccessView = {
@@ -131,6 +134,12 @@ export type StaffOptionSection = {
   label: string;
   fields: StaffOptionField[];
 };
+
+/** Coordinator and admin may mark a new factory order urgent. A sales person may not. */
+export function canMarkFactoryOrderUrgent(roles: readonly string[] | null | undefined): boolean {
+  if (!roles) return false;
+  return roles.includes("sales_coordinator") || roles.includes("admin");
+}
 
 export function canCreateFactoryOrder(roles: readonly string[] | null | undefined): boolean {
   if (!roles) return false;
@@ -178,6 +187,7 @@ export function emptyFactoryOrderForm(): FactoryOrderFormInput {
     basePrice: "",
     totalPrice: "",
     notes: "",
+    urgent: false,
   };
 }
 
@@ -470,7 +480,8 @@ function emailIsAcceptable(raw: string): boolean {
 }
 
 export function validateFactoryOrderForm(
-  input: FactoryOrderFormInput
+  input: FactoryOrderFormInput,
+  options?: { allowUrgent?: boolean }
 ): { ok: true; payload: OrdersCreatePayload } | { ok: false; errors: FactoryOrderFieldError[] } {
   const errors: FactoryOrderFieldError[] = [];
   const customerName = input.customerName.trim();
@@ -554,6 +565,7 @@ export function validateFactoryOrderForm(
   };
   if (notes) payload.notes = notes;
   if (Object.keys(dimensions).length > 0) payload.dimensions = dimensions;
+  payload.priority = input.urgent && options?.allowUrgent ? "urgent" : "normal";
   return { ok: true, payload };
 }
 

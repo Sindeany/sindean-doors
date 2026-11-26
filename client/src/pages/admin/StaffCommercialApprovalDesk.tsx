@@ -301,12 +301,19 @@ export default function StaffCommercialApprovalDesk() {
                           <span className="font-mono font-bold text-sm text-slate-900">
                             {ord.canonicalNumber ?? `طلب #${ord.id}`}
                           </span>
-                          <Badge
-                            variant="outline"
-                            className={`text-[10px] font-bold ${statusMeta.bg} ${statusMeta.color} ${statusMeta.border}`}
-                          >
-                            {statusMeta.label}
-                          </Badge>
+                          <span className="flex items-center gap-1">
+                            {ord.priority === "urgent" && (
+                              <Badge className="bg-red-600 text-white text-[10px] font-bold hover:bg-red-600">
+                                مستعجل
+                              </Badge>
+                            )}
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] font-bold ${statusMeta.bg} ${statusMeta.color} ${statusMeta.border}`}
+                            >
+                              {statusMeta.label}
+                            </Badge>
+                          </span>
                         </div>
                         <div className="text-xs text-slate-700 font-medium truncate">{ord.customerName}</div>
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -350,6 +357,11 @@ export default function StaffCommercialApprovalDesk() {
                           >
                             {STATUS_CONFIG[activeOrder.commercialStatus ?? "draft"]?.label}
                           </Badge>
+                          {activeOrder.priority === "urgent" && (
+                            <Badge className="bg-red-600 text-white text-xs font-bold hover:bg-red-600">
+                              مستعجل
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           تاريخ الإنشاء: {new Date(activeOrder.createdAt).toLocaleString("ar-SA")}

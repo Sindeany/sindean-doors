@@ -18,6 +18,8 @@ export type CanonicalFactoryOrderInput = {
   basePrice: number;
   totalPrice: number;
   notes: string | null;
+  /** Sales may set normal or urgent. vip is not accepted on this path. */
+  priority: "normal" | "urgent";
 };
 
 type CreateTx = Pick<MySql2Database<typeof schema>, "insert" | "select" | "update">;
@@ -57,6 +59,7 @@ export async function insertCanonicalFactoryOrder(
     basePrice: input.basePrice,
     totalPrice: input.totalPrice,
     notes: input.notes,
+    priority: input.priority,
     status: "new",
     canonicalNumber,
     commercialStatus: "draft",
@@ -77,6 +80,7 @@ export async function insertCanonicalFactoryOrder(
     afterJson: {
       commercialStatus: "draft",
       materialState: "not_started",
+      priority: input.priority,
     },
   });
   return { id: orderId, canonicalNumber };
