@@ -2,7 +2,7 @@
 
 نسخة من نشر Coolify على هذا الجهاز (Windows + Docker Desktop): نفس `Dockerfile` و`docker-compose.staging.yml` وسكربتات التهيئة، مع MySQL فارغة داخل Docker. لا تتصل بـ Staging ولا بـ Coolify.
 
-مشروع Compose: `sindian-local`. الحاويات والـ volumes والشبكة تبدأ بـ `sindian-local-`. التطبيق على `127.0.0.1:3000` فقط، وMySQL على `127.0.0.1:3318` فقط.
+مشروع Compose: `sindian-local`. الحاويات والـ volumes والشبكة تبدأ بـ `sindian-local-`. التطبيق على `127.0.0.1:3010` فقط، وMySQL على `127.0.0.1:3318` فقط.
 
 ## التشغيل والإيقاف
 
@@ -13,7 +13,7 @@ pnpm local:migrate
 pnpm local:down
 ```
 
-- العنوان: http://localhost:3000
+- العنوان: http://localhost:3010
 - `local:up` يشغّل `app` و`db` فقط. لا يعيد الترحيلات ولا الـ seed.
 - `local:migrate` يشغّل خدمة `migration` مرة عند الطلب.
 - `local:down` يوقف الحاويات ويبقي البيانات. لا يستخدم `-v`.

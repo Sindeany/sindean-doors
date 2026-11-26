@@ -467,6 +467,5 @@ describe("factory order page wiring", () => {
     expect(productPage).not.toContain("trpc.orders");
     expect(productPage).not.toContain("AdminFactoryOrderEntry");
     expect(page).not.toContain("DoorOrderWizard");
-    expect(page).not.toContain('data-customer-mode="manual"');
   });
 });

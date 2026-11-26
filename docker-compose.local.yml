@@ -9,7 +9,7 @@ services:
   app:
     container_name: sindian-local-app
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3010:3000"
 
   db:
     container_name: sindian-local-mysql
