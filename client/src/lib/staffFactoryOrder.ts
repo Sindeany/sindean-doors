@@ -562,10 +562,10 @@ export function validateFactoryOrderForm(
     subSelections,
     basePrice,
     totalPrice,
+    priority: input.urgent && options?.allowUrgent ? "urgent" : "normal",
   };
   if (notes) payload.notes = notes;
   if (Object.keys(dimensions).length > 0) payload.dimensions = dimensions;
-  payload.priority = input.urgent && options?.allowUrgent ? "urgent" : "normal";
   return { ok: true, payload };
 }
 
