@@ -10,6 +10,8 @@ import {
   buildWorkOrderDoorLines,
   deriveApprovedSpec,
   doorCodeFor,
+  frameArchitraveMeasures,
+  UNSPECIFIED_MEASURE,
   isIsoDate,
   nextWorkOrderNumber,
   normalizeConfirmationGroups,
@@ -534,5 +536,58 @@ describe("frame color from the order", () => {
       catalog,
     });
     expect(unknown.find((task) => task.deptId === "laminating")?.specs).toContain("لون: no_such_color");
+  });
+});
+
+describe("frameArchitraveMeasures", () => {
+  it("reads approved leaf size and the extra frame measures, and names every gap", () => {
+    const full = frameArchitraveMeasures({
+      productName: "Flush Door",
+      totalDoors: 12,
+      dimensions: {
+        width: 90,
+        door_leaf_height: 210,
+        opening_width: 100,
+        opening_height: 215,
+        wall_thickness: 15,
+      },
+      selections: {
+        color_choice: "White",
+        frame_color: "same_as_door",
+        frame_type: "Standard",
+        architrave_type: "7 سم",
+        architrave_color: "أبيض",
+      },
+    });
+    expect(full).toEqual({
+      openingWidth: "100 سم",
+      openingHeight: "215 سم",
+      leafWidth: "90 سم",
+      leafHeight: "210 سم",
+      wallThickness: "15 سم",
+      frameType: "Standard",
+      frameColor: "White (نفس لون الباب)",
+      architraveType: "7 سم",
+      architraveColor: "أبيض",
+      quantity: "12",
+    });
+    expect(full.leafHeight).not.toBe(full.openingHeight);
+
+    const empty = frameArchitraveMeasures({});
+    expect(Object.values(empty).every((value) => value === UNSPECIFIED_MEASURE)).toBe(true);
+
+    const fromDoors = frameArchitraveMeasures(
+      {
+        productName: "Flush Door",
+        totalDoors: 2,
+        dimensions: { width: 80, door_leaf_height: 200 },
+        selections: { color_choice: "Oak", frame_color: "Oak" },
+      },
+      { frameTypes: ["Rebated", "Rebated", ""] }
+    );
+    expect(fromDoors.frameType).toBe("Rebated");
+    expect(fromDoors.wallThickness).toBe(UNSPECIFIED_MEASURE);
+    expect(fromDoors.architraveType).toBe(UNSPECIFIED_MEASURE);
+    expect(fromDoors.openingWidth).toBe(UNSPECIFIED_MEASURE);
   });
 });

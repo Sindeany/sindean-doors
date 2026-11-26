@@ -17,7 +17,7 @@ import {
   refusalError,
 } from "./work-order-create.js";
 import { cancelWorkOrder } from "./work-order-cancel.js";
-import { isIsoDate } from "./work-order-spec.js";
+import { frameArchitraveMeasures, isIsoDate } from "./work-order-spec.js";
 import {
   CONFIRMED_DIRECTIONS,
   CONFIRMED_EDGE_TYPES,
@@ -314,6 +314,8 @@ export const workOrdersRouter = router({
                 materialState: true,
                 canonicalNumber: true,
                 totalDoors: true,
+                productName: true,
+                dimensions: true,
                 selections: true,
               },
             })
@@ -331,6 +333,7 @@ export const workOrdersRouter = router({
                 height: true,
                 doorColor: true,
                 direction: true,
+                frameType: true,
               },
             })
           : [];
@@ -423,6 +426,15 @@ export const workOrdersRouter = router({
             dueDate: wo.dueDate,
             doors: Array.isArray(wo.doors) ? wo.doors : [],
             canonicalNumber: parent?.canonicalNumber ?? null,
+            frameMeasures: frameArchitraveMeasures(
+              {
+                productName: parent?.productName,
+                dimensions: parent?.dimensions,
+                selections: parent?.selections,
+                totalDoors: parent?.totalDoors ?? wo.totalDoors,
+              },
+              { frameTypes: (doorsByOrder.get(wo.orderId) ?? []).map((door) => door.frameType) }
+            ),
             registeredDoors: (doorsByOrder.get(wo.orderId) ?? []).map((door) => ({
               doorNumber: door.doorNumber,
               doorId: door.doorCode,

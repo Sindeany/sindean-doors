@@ -731,3 +731,102 @@ export function buildWorkOrderDoorLines(args: {
   }
   return [{ ...common, ...groups[0], quantity }];
 }
+
+export const UNSPECIFIED_MEASURE = "غير محدد";
+
+export type FrameArchitraveMeasures = {
+  openingWidth: string;
+  openingHeight: string;
+  leafWidth: string;
+  leafHeight: string;
+  wallThickness: string;
+  frameType: string;
+  frameColor: string;
+  architraveType: string;
+  architraveColor: string;
+  quantity: string;
+};
+
+function parsedRecord(value: unknown): Record<string, unknown> | null {
+  return asRecord(value);
+}
+
+function firstStoredCm(record: Record<string, unknown> | null, keys: readonly string[]): string {
+  if (!record) return UNSPECIFIED_MEASURE;
+  for (const key of keys) {
+    if (!hasOwn(record, key) || record[key] == null) continue;
+    return isStoredPhysicalDimension(record[key]) ? `${record[key]} سم` : UNSPECIFIED_MEASURE;
+  }
+  return UNSPECIFIED_MEASURE;
+}
+
+function firstStoredText(record: Record<string, unknown> | null, keys: readonly string[]): string {
+  if (!record) return UNSPECIFIED_MEASURE;
+  for (const key of keys) {
+    if (!hasOwn(record, key) || record[key] == null) continue;
+    if (typeof record[key] !== "string") return UNSPECIFIED_MEASURE;
+    const trimmed = record[key].trim();
+    return trimmed || UNSPECIFIED_MEASURE;
+  }
+  return UNSPECIFIED_MEASURE;
+}
+
+/**
+ * What the frame team needs on the shop floor, taken from the approved order.
+ * Leaf size and frame color come from deriveApprovedSpec. Opening size and wall
+ * thickness are extra stored dimensions. A missing value is the Arabic "غير محدد".
+ */
+export function frameArchitraveMeasures(
+  order: {
+    productName?: unknown;
+    dimensions?: unknown;
+    selections?: unknown;
+    totalDoors?: unknown;
+  },
+  extras?: { frameTypes?: readonly (string | null | undefined)[] }
+): FrameArchitraveMeasures {
+  const dimensions = parsedRecord(order.dimensions);
+  const selections = parsedRecord(order.selections);
+  const spec = deriveApprovedSpec(
+    {
+      productName: order.productName ?? "",
+      dimensions: order.dimensions,
+      selections: order.selections,
+    },
+    "work_order"
+  );
+  const leafWidth = spec.ok ? `${spec.value.width} سم` : UNSPECIFIED_MEASURE;
+  const leafHeight = spec.ok ? `${spec.value.height} سم` : UNSPECIFIED_MEASURE;
+  let frameColor = UNSPECIFIED_MEASURE;
+  if (spec.ok && spec.value.frameColor) {
+    frameColor =
+      spec.value.frameColorSource === "same_as_door"
+        ? `${spec.value.frameColor} (نفس لون الباب)`
+        : spec.value.frameColor;
+  }
+  const fromSelection = firstStoredText(selections, ["frame_type", "frameType"]);
+  const fromDoors = [
+    ...new Set(
+      (extras?.frameTypes ?? [])
+        .map((value) => (typeof value === "string" ? value.trim() : ""))
+        .filter((value) => value !== "")
+    ),
+  ];
+  const frameType = fromSelection !== UNSPECIFIED_MEASURE ? fromSelection : fromDoors.join("، ") || UNSPECIFIED_MEASURE;
+  const quantity =
+    typeof order.totalDoors === "number" && Number.isInteger(order.totalDoors) && order.totalDoors > 0
+      ? String(order.totalDoors)
+      : UNSPECIFIED_MEASURE;
+  return {
+    openingWidth: firstStoredCm(dimensions, ["opening_width", "openingWidth"]),
+    openingHeight: firstStoredCm(dimensions, ["opening_height", "openingHeight"]),
+    leafWidth,
+    leafHeight,
+    wallThickness: firstStoredCm(dimensions, ["wall_thickness", "wallThickness"]),
+    frameType,
+    frameColor,
+    architraveType: firstStoredText(selections, ["architrave_type", "architrave", "architraveType", "casing"]),
+    architraveColor: firstStoredText(selections, ["architrave_color", "architraveColor", "casing_color"]),
+    quantity,
+  };
+}

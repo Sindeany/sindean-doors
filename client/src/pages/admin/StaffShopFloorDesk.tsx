@@ -615,6 +615,30 @@ export default function StaffShopFloorDesk() {
                                   {task.specs || "تنفيذ الأبواب والمواصفات حسب أمر التشغيل"}
                                 </p>
 
+                                {task.teamId === "frame_architrave" && ord.frameMeasures && (
+                                  <dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] max-w-xl">
+                                    {(
+                                      [
+                                        ["عرض الفتحة", ord.frameMeasures.openingWidth],
+                                        ["ارتفاع الفتحة", ord.frameMeasures.openingHeight],
+                                        ["عرض الدرفة", ord.frameMeasures.leafWidth],
+                                        ["ارتفاع الدرفة", ord.frameMeasures.leafHeight],
+                                        ["سماكة الجدار", ord.frameMeasures.wallThickness],
+                                        ["نوع الإطار", ord.frameMeasures.frameType],
+                                        ["لون الإطار", ord.frameMeasures.frameColor],
+                                        ["نوع البرواز", ord.frameMeasures.architraveType],
+                                        ["لون البرواز", ord.frameMeasures.architraveColor],
+                                        ["العدد", ord.frameMeasures.quantity],
+                                      ] as const
+                                    ).map(([label, value]) => (
+                                      <div key={label} className="flex items-baseline justify-between gap-2 border-b border-slate-100 py-0.5">
+                                        <dt className="text-slate-500">{label}</dt>
+                                        <dd className="font-semibold text-slate-900">{value}</dd>
+                                      </div>
+                                    ))}
+                                  </dl>
+                                )}
+
                                 {task.notes && (
                                   <div className="text-[11px] text-amber-900 bg-amber-50 px-2.5 py-1.5 rounded border border-amber-200 mt-1 space-y-0.5">
                                     <div className="font-bold">
