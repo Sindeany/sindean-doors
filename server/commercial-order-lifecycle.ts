@@ -553,8 +553,9 @@ export async function deleteDoorOrderIfEligible(
 
 /**
  * Problems that make an order impossible to manufacture. Shared by approval (hard refusal) and the
- * review desks (display). Uses deriveApprovedSpec, the same rule createWorkOrder enforces, so the
- * approval gate and the work-order gate never disagree.
+ * review desks (display). Uses deriveApprovedSpec in the approval context, the same rule a new order
+ * must pass before it can be approved. Work-order creation uses the work_order context, which only
+ * waives a missing frame_color for orders approved before that field existed.
  */
 export function manufacturingApprovalProblems(order: {
   productName: unknown;

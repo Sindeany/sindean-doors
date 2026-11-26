@@ -46,7 +46,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
-import { catalogValueLabel, labelCatalogTokens } from "@/lib/catalogLabels";
+import { catalogValueLabel, frameColorChoices, labelCatalogTokens } from "@/lib/catalogLabels";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import type {
   DoorItem,
@@ -118,14 +118,6 @@ const EMPTY_DOOR: DoorItem = {
 };
 
 // ─── خيارات الحقول ────────────────────────────────────────────
-const MODELS = [
-  "Classic 100",
-  "Modern 200",
-  "Elite 300",
-  "Premium 400",
-  "Royal 500",
-  "Slim 600",
-];
 const COLORS = [
   "White",
   "Ivory",
@@ -298,7 +290,16 @@ type CreationPreviewView = {
   totalDoors: number | null;
   activeWorkOrderDoors: number;
   remaining: number | null;
-  spec: { model: string; width: number; height: number; doorColor: string | null; lockType: string | null; hingeType: string | null } | null;
+  spec: {
+    model: string;
+    width: number;
+    height: number;
+    doorColor: string | null;
+    lockType: string | null;
+    hingeType: string | null;
+    frameColor: string | null;
+    frameColorSource: "same_as_door" | "explicit" | null;
+  } | null;
   doorsRegistered: boolean;
   registeredDoorsConsistent: boolean;
   partialSplitAllowed: boolean | null;
@@ -352,6 +353,16 @@ function ServerSpecBanner({
             <>
               {" "}
               · المفصلات: <span title={preview.spec.hingeType}>{catalogLabel.label(preview.spec.hingeType)}</span>
+            </>
+          ) : null}
+          {preview.spec.frameColor ? (
+            <>
+              {" "}
+              · لون الإطار:{" "}
+              <span title={preview.spec.frameColor}>
+                {catalogLabel.label(preview.spec.frameColor)}
+                {preview.spec.frameColorSource === "same_as_door" ? " (نفس لون الباب)" : ""}
+              </span>
             </>
           ) : null}
         </div>
@@ -661,14 +672,16 @@ type ServerDoorSpec = {
   doorColor: string | null;
   lockType: string | null;
   hingeType: string | null;
+  frameColor?: string | null;
+  frameColorSource?: "same_as_door" | "explicit" | null;
 };
 
 /** The read-only fields of a door row, copied exactly from the approved order spec on the server. */
 export function derivedDoorFields(spec: ServerDoorSpec): Pick<
   DoorItem,
   "model" | "width" | "height" | "doorColor" | "lockType" | "hingeType"
-> {
-  return {
+> & Partial<Pick<DoorItem, "frameColor">> {
+  const fields = {
     model: spec.model,
     width: spec.width,
     height: spec.height,
@@ -676,6 +689,8 @@ export function derivedDoorFields(spec: ServerDoorSpec): Pick<
     lockType: spec.lockType ?? "",
     hingeType: spec.hingeType ?? "",
   };
+  if (spec.frameColorSource && spec.frameColor) return { ...fields, frameColor: spec.frameColor };
+  return fields;
 }
 
 function Step2Doors({
@@ -684,12 +699,14 @@ function Step2Doors({
   onManufacturingDimensionEdit,
   explicitSpecs,
   serverSpec,
+  frameChoices,
 }: {
   data: WizardFormData;
   onChange: (updates: Partial<WizardFormData>) => void;
   onManufacturingDimensionEdit?: () => void;
   explicitSpecs?: boolean;
   serverSpec?: ServerDoorSpec | null;
+  frameChoices: Array<{ id: string; label: string }> | null;
 }) {
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
   const catalogLabel = useCatalogValueLabel();
@@ -914,22 +931,9 @@ function Step2Doors({
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             الموديل
                           </label>
-                          <select
-                            value={door.model}
-                            disabled
-                            title="يُشتق من الطلب المعتمد على الخادم"
-                            onChange={e =>
-                              updateDoor(i, { model: e.target.value })
-                            }
-                            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          >
-                            <option value="">اختر...</option>
-                            {catalogOptions(MODELS, door.model).map(m => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="text-sm font-bold text-gray-900 py-2" title="يُشتق من اسم المنتج في الطلب">
+                            {door.model || "—"}
+                          </div>
                         </div>
                         {/* Width */}
                         <div>
@@ -1087,20 +1091,34 @@ function Step2Doors({
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             لون الإطار
                           </label>
-                          <select
-                            value={door.frameColor}
-                            onChange={e =>
-                              updateDoor(i, { frameColor: e.target.value })
-                            }
-                            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          >
-                            <option value="">يلزم الاختيار</option>
-                            {catalogOptions(COLORS, door.frameColor).map(c => (
-                              <option key={c} value={c}>
-                                {c}
-                              </option>
-                            ))}
-                          </select>
+                          {serverSpec?.frameColorSource && serverSpec.frameColor ? (
+                            <div className="text-sm font-bold text-gray-900 py-2" title={serverSpec.frameColor}>
+                              {catalogLabel.label(serverSpec.frameColor)}
+                              {serverSpec.frameColorSource === "same_as_door" ? " (نفس لون الباب)" : ""}
+                            </div>
+                          ) : frameChoices === null ? (
+                            <p className="text-xs text-amber-800">
+                              أضف مجموعة لون الإطار (frame_color) من صفحة خيارات الطلب قبل المتابعة.
+                            </p>
+                          ) : (
+                            <>
+                              <p className="text-[11px] text-amber-800 mb-1">طلب قديم بدون لون إطار — يحدده مدير الإنتاج</p>
+                              <select
+                                value={door.frameColor}
+                                onChange={e =>
+                                  updateDoor(i, { frameColor: e.target.value })
+                                }
+                                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              >
+                                <option value="">يلزم الاختيار</option>
+                                {frameChoices.map((choice) => (
+                                  <option key={choice.id} value={choice.id}>
+                                    {choice.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          )}
                         </div>
                         {/* Lock */}
                         <div>
@@ -1657,6 +1675,8 @@ export default function CreateWorkOrderWizard({
     { orderId: previewOrderId },
     { enabled: previewOrderId > 0, retry: false, refetchOnWindowFocus: false }
   );
+  const frameCatalog = trpc.productOptions.get.useQuery(undefined, { retry: false, staleTime: 60_000 });
+  const frameChoices = frameCatalog.isSuccess ? frameColorChoices(frameCatalog.data) : [];
 
   function manufacturingBlock(): string | null {
     const preview = previewQuery.data;
@@ -1668,6 +1688,9 @@ export default function CreateWorkOrderWizard({
     if (!preview.confirmationsRequired) return null;
     if (!preview.spec) {
       return `مواصفات الطلب المعتمد ناقصة ولا يمكن التصنيع بها: ${preview.specProblems.join("؛ ")}`;
+    }
+    if (preview.spec.frameColorSource == null && frameChoices === null) {
+      return "أضف مجموعة لون الإطار (frame_color) من صفحة خيارات الطلب قبل المتابعة.";
     }
     return commercialManufacturingBlock({
       commercial: true,
@@ -2086,6 +2109,7 @@ export default function CreateWorkOrderWizard({
                     onChange={updateForm}
                     explicitSpecs
                     serverSpec={previewQuery.data?.spec ?? null}
+                    frameChoices={frameChoices}
                     onManufacturingDimensionEdit={() => setDimensionsEdited(true)}
                   />
                 </>

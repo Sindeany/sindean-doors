@@ -22,6 +22,7 @@ const h = vi.hoisted(() => {
     deliveries: [],
     qc_inspections: [],
     reservation_lines: [],
+    product_options: [],
   };
   const waiters: Array<() => void> = [];
   return {
@@ -61,6 +62,7 @@ vi.mock("./db.js", async () => {
     ["deliveries", schema.deliveries],
     ["qc_inspections", schema.qcInspections],
     ["reservation_lines", schema.reservationLines],
+    ["product_options", schema.productOptions],
   ];
   const nameOf = (table: unknown): string => {
     const found = TABLES.find(([, t]) => t === table);
@@ -331,7 +333,7 @@ function seedOrder(patch: Record<string, unknown> = {}, id = 1) {
     acceptedTotalMinor: 1_000_000n,
     productName: "Flush Door",
     dimensions: { width: 90, door_leaf_height: 210, opening_height: 215 },
-    selections: { color_choice: "White", lock: "Mortise", hinge: "3 مفصلات" },
+    selections: { color_choice: "White", frame_color: "same_as_door", lock: "Mortise", hinge: "3 مفصلات" },
     customerName: "عميل",
     customerPhone: "0555555555",
     ...patch,
@@ -1337,7 +1339,10 @@ describe("partial work orders and manufacturing specifications", () => {
         { quantity: 6, direction: "right", frameType: "Standard", edgeType: "ABS", frameColor: "White", ...other },
       ];
       const before = snapshot();
-      await expect(partial(4, groups), JSON.stringify(other)).rejects.toThrow("لا يمكن تقسيم طلب تختلف فيه تأكيدات التصنيع");
+      const expected = "frameColor" in other
+        ? "لا يطابق لون الإطار المحلول من الطلب"
+        : "لا يمكن تقسيم طلب تختلف فيه تأكيدات التصنيع";
+      await expect(partial(4, groups), JSON.stringify(other)).rejects.toThrow(expected);
       expect(snapshot()).toEqual(before);
       expect(h.writes).toEqual([]);
     }
@@ -1573,7 +1578,7 @@ describe("recovery: ordered door color survives into the work order, door identi
     acceptedTotalMinor: 250_000n,
     productName: "باب WPC",
     dimensions: { width: 90, door_leaf_height: 210 },
-    selections: { color_choice: "beige", lock: "mortise", hinge: "3_hinges" },
+    selections: { color_choice: "beige", frame_color: "brown", lock: "mortise", hinge: "3_hinges" },
   };
   const confirmation = [{ quantity: 1, direction: "left", frameType: "Standard", edgeType: "ABS", frameColor: "brown" }];
   const createBeige = (extra: Record<string, unknown> = {}) =>
@@ -1631,6 +1636,131 @@ describe("recovery: ordered door color survives into the work order, door identi
       message: expect.stringContaining("color_choice"),
     });
     expect(workOrderRows()).toHaveLength(0);
+    expect(h.tables.order_doors).toHaveLength(0);
+  });
+});
+
+describe("frame color is resolved before anything is stored", () => {
+  const catalog = [
+    {
+      id: "door_color",
+      enabled: true,
+      groups: [
+        {
+          id: "frame_color",
+          label: "لون الإطار",
+          enabled: true,
+          values: [
+            { id: "same_as_door", label: "نفس لون الباب" },
+            { id: "beige", label: "بيج" },
+            { id: "white", label: "أبيض" },
+          ],
+        },
+        { id: "color_choice", label: "اللون", enabled: true, values: [{ id: "beige", label: "بيج" }] },
+      ],
+    },
+  ];
+  const confirm = (frameColor: string) => [
+    { quantity: 1, direction: "left" as const, frameType: "Standard" as const, edgeType: "ABS" as const, frameColor },
+  ];
+
+  function seedCatalog() {
+    h.tables.product_options.push({
+      id: 1,
+      sectionsJson: JSON.stringify(catalog),
+      updatedAt: 1,
+      updatedBy: "admin",
+    });
+  }
+
+  it("stores beige for same_as_door and never the token itself", async () => {
+    seedOrder({
+      totalDoors: 1,
+      acceptedTotalMinor: 250_000n,
+      selections: { color_choice: "beige", frame_color: "same_as_door" },
+    });
+    seedCatalog();
+    await expect(
+      caller(["production_manager"]).workOrders.create({ ...baseInput, manufactureConfirmations: confirm("beige") } as never)
+    ).resolves.toMatchObject({ success: true });
+    const stored = JSON.stringify({ doors: h.tables.order_doors, wo: workOrderRows() });
+    expect(h.tables.order_doors[0]).toMatchObject({ doorColor: "beige", frameColor: "beige" });
+    expect(stored).not.toContain("same_as_door");
+    const frameTask = (workOrderRows()[0].deptTasks as Array<{ deptId: string; specs: string }>).find(
+      (task) => task.deptId === "frame_architrave"
+    );
+    expect(frameTask?.specs).toContain("بيج (نفس لون الباب)");
+  });
+
+  it("keeps an explicit white frame separate from a beige door", async () => {
+    seedOrder({
+      totalDoors: 1,
+      acceptedTotalMinor: 250_000n,
+      selections: { color_choice: "beige", frame_color: "white" },
+    });
+    await expect(
+      caller(["production_manager"]).workOrders.create({ ...baseInput, manufactureConfirmations: confirm("white") } as never)
+    ).resolves.toMatchObject({ success: true });
+    expect(h.tables.order_doors[0]).toMatchObject({ doorColor: "beige", frameColor: "white" });
+  });
+
+  it("refuses a confirmation color that is not the resolved color and writes nothing", async () => {
+    for (const selections of [
+      { color_choice: "beige", frame_color: "same_as_door" },
+      { color_choice: "beige", frame_color: "white" },
+    ]) {
+      h.tables.door_orders = [];
+      h.tables.order_doors = [];
+      h.tables.work_orders = [];
+      seedOrder({ totalDoors: 1, acceptedTotalMinor: 250_000n, selections });
+      const wrong = selections.frame_color === "white" ? "beige" : "white";
+      await expect(
+        caller(["production_manager"]).workOrders.create({ ...baseInput, manufactureConfirmations: confirm(wrong) } as never)
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(h.tables.order_doors).toHaveLength(0);
+      expect(workOrderRows()).toHaveLength(0);
+    }
+  });
+
+  it("accepts a legacy order color from the catalog, resolves same_as_door, and rejects an unknown key", async () => {
+    seedCatalog();
+    seedOrder({
+      totalDoors: 1,
+      acceptedTotalMinor: 250_000n,
+      selections: { color_choice: "beige", lock: "mortise" },
+    });
+    await expect(
+      caller(["production_manager"]).workOrders.create({ ...baseInput, manufactureConfirmations: confirm("white") } as never)
+    ).resolves.toMatchObject({ success: true });
+    expect(h.tables.order_doors[0]).toMatchObject({ frameColor: "white" });
+
+    h.tables.door_orders = [];
+    h.tables.order_doors = [];
+    h.tables.work_orders = [];
+    h.tables.audit_events = [];
+    seedCatalog();
+    seedOrder({
+      totalDoors: 1,
+      acceptedTotalMinor: 250_000n,
+      selections: { color_choice: "beige" },
+    });
+    await expect(
+      caller(["production_manager"]).workOrders.create({
+        ...baseInput,
+        manufactureConfirmations: confirm("same_as_door"),
+      } as never)
+    ).resolves.toMatchObject({ success: true });
+    expect(h.tables.order_doors[0]).toMatchObject({ doorColor: "beige", frameColor: "beige" });
+    expect(JSON.stringify(h.tables.order_doors)).not.toContain("same_as_door");
+
+    h.tables.door_orders = [];
+    h.tables.order_doors = [];
+    h.tables.work_orders = [];
+    seedCatalog();
+    seedOrder({ totalDoors: 1, acceptedTotalMinor: 250_000n, selections: { color_choice: "beige" } });
+    await expect(
+      caller(["production_manager"]).workOrders.create({ ...baseInput, manufactureConfirmations: confirm("brown") } as never)
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(h.tables.order_doors).toHaveLength(0);
   });
 });

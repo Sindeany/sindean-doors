@@ -512,7 +512,7 @@ function seed(partial: Partial<OrderRow> = {}) {
     // Manufacturable by default: approval requires width, door leaf height and door color.
     productName: partial.productName ?? "باب WPC",
     totalDoors: partial.totalDoors ?? 1,
-    selections: partial.selections ?? { color_choice: "beige" },
+    selections: partial.selections ?? { color_choice: "beige", frame_color: "same_as_door" },
     dimensions: partial.dimensions ?? { width: 90, door_leaf_height: 210 },
   });
 }

@@ -8,6 +8,7 @@
  *  - Nothing is rounded, converted or defaulted. Missing, conflicting or fractional data is refused.
  *  - Money is exact (bigint minor units) and fails closed when an earlier allocation is unproven.
  */
+import { catalogValueLabel } from "../shared/catalog-labels.js";
 import { isStoredPhysicalDimension } from "../shared/factory-config.js";
 import {
   CONFIRMED_DIRECTIONS,
@@ -50,6 +51,17 @@ export function capProblems(problems: string[]): string[] {
 
 // ── Approved specification ─────────────────────────────────────────────
 
+export const FRAME_COLOR_FOLLOWS_DOOR = "same_as_door";
+
+export type FrameColorSource = "same_as_door" | "explicit";
+
+/**
+ * approval: a new order cannot be approved without frame_color.
+ * work_order: an order already approved before frame_color existed may still be manufactured.
+ * Every other manufacturing check is identical in both contexts.
+ */
+export type SpecContext = "approval" | "work_order";
+
 export type ApprovedSpec = {
   model: string;
   width: number;
@@ -57,6 +69,9 @@ export type ApprovedSpec = {
   doorColor: string | null;
   lockType: string | null;
   hingeType: string | null;
+  /** Resolved color key. Null only for a legacy order that has no frame_color. Never same_as_door. */
+  frameColor: string | null;
+  frameColorSource: FrameColorSource | null;
 };
 
 function readDimension(
@@ -109,16 +124,25 @@ function readSelectionText(
 }
 
 /**
- * Derives the door specification from the approved order. Width, door leaf height and door color
- * are required (manufacturing-mandatory) and copied exactly (no unit conversion, no rounding, no
- * default). opening_height is never used as a door height. Commercial approval runs this same
- * rule, so an order that cannot produce a work order cannot be approved.
+ * Derives the door specification from the order. Width, door leaf height and door color are
+ * required and copied exactly (no unit conversion, no rounding, no default). opening_height is
+ * never used as a door height.
+ *
+ * frame_color is required when context is "approval" (the gate manufacturingApprovalProblems uses).
+ * A newly approved order therefore always has it. context "work_order" does not add a problem when
+ * frame_color is absent, so an order approved before this rule can still be manufactured. It does
+ * not relax width, height, door color, or any other check. same_as_door is resolved to the door
+ * color key here and is never returned as the frame color itself. The server never invents a
+ * frame color when the selection is missing.
  */
-export function deriveApprovedSpec(order: {
-  productName: unknown;
-  dimensions: unknown;
-  selections: unknown;
-}): Verdict<ApprovedSpec> {
+export function deriveApprovedSpec(
+  order: {
+    productName: unknown;
+    dimensions: unknown;
+    selections: unknown;
+  },
+  context: SpecContext = "approval"
+): Verdict<ApprovedSpec> {
   const problems: string[] = [];
 
   const model = typeof order.productName === "string" ? order.productName.trim() : "";
@@ -144,6 +168,8 @@ export function deriveApprovedSpec(order: {
   let doorColor: string | null = null;
   let lockType: string | null = null;
   let hingeType: string | null = null;
+  let frameColor: string | null = null;
+  let frameColorSource: FrameColorSource | null = null;
   if (!selections) {
     problems.push("خيارات الطلب غير موجودة أو تعذر قراءتها");
   } else {
@@ -155,10 +181,77 @@ export function deriveApprovedSpec(order: {
     }
     lockType = readSelectionText(selections, "lock", "القفل", problems);
     hingeType = readSelectionText(selections, "hinge", "المفصلات", problems);
+    const rawFrame = readSelectionText(selections, "frame_color", "لون الإطار", problems);
+    if (rawFrame === null) {
+      if (
+        context === "approval" &&
+        !problems.some((problem) => problem.includes("(frame_color)"))
+      ) {
+        problems.push("لون الإطار (frame_color) غير محدد في الطلب ولا يُستبدل بلون افتراضي");
+      }
+    } else if (rawFrame === FRAME_COLOR_FOLLOWS_DOOR) {
+      if (doorColor) {
+        frameColor = doorColor;
+        frameColorSource = "same_as_door";
+      }
+    } else {
+      frameColor = rawFrame;
+      frameColorSource = "explicit";
+    }
   }
 
   if (problems.length > 0) return { ok: false, problems };
-  return { ok: true, value: { model, width, height, doorColor, lockType, hingeType } };
+  return {
+    ok: true,
+    value: { model, width, height, doorColor, lockType, hingeType, frameColor, frameColorSource },
+  };
+}
+
+/**
+ * Confirmation frame colors must be the resolved order color when the order stored frame_color.
+ * A different value is refused and is not rewritten. A legacy order (no frame_color) keeps the
+ * manager's color; same_as_door is resolved to the door color before anything is stored, and a
+ * published frame_color catalog group restricts the submitted value to its keys.
+ */
+export function bindConfirmationFrameColors(
+  groups: readonly ManufactureConfirmationGroup[],
+  spec: ApprovedSpec,
+  catalogFrameColorIds: readonly string[] | null
+): Verdict<ManufactureConfirmationGroup[]> {
+  const problems: string[] = [];
+  if (spec.frameColorSource !== null && spec.frameColor) {
+    groups.forEach((group, index) => {
+      if (group.frameColor !== spec.frameColor) {
+        problems.push(
+          `مجموعة التأكيد رقم ${index + 1}: لون الإطار «${group.frameColor}» لا يطابق لون الإطار المحلول من الطلب «${spec.frameColor}» ولا يُستبدل بصمت`
+        );
+      }
+    });
+    return problems.length > 0
+      ? { ok: false, problems }
+      : { ok: true, value: groups.map((group) => ({ ...group })) };
+  }
+
+  const bound: ManufactureConfirmationGroup[] = [];
+  groups.forEach((group, index) => {
+    const submitted = group.frameColor.trim();
+    if (catalogFrameColorIds && !catalogFrameColorIds.includes(submitted)) {
+      problems.push(
+        `مجموعة التأكيد رقم ${index + 1}: لون الإطار «${submitted}» ليس من مجموعة frame_color في كتالوج الخيارات`
+      );
+      return;
+    }
+    if (submitted === FRAME_COLOR_FOLLOWS_DOOR) {
+      if (!spec.doorColor) {
+        problems.push(`مجموعة التأكيد رقم ${index + 1}: لا يمكن حل «نفس لون الباب» لأن لون الباب غير محدد`);
+        return;
+      }
+      bound.push({ ...group, frameColor: spec.doorColor });
+      return;
+    }
+    bound.push({ ...group, frameColor: submitted });
+  });
+  return problems.length > 0 ? { ok: false, problems } : { ok: true, value: bound };
 }
 
 // ── Manufacture confirmations ──────────────────────────────────────────
@@ -493,8 +586,10 @@ export function buildDeptTasks(args: {
   spec: ApprovedSpec;
   frameColors: readonly string[];
   frameTypes: readonly string[];
+  /** Latest product-options catalog, read only. Missing labels stay as stored keys. */
+  catalog?: unknown;
 }): GeneratedDeptTask[] {
-  const { quantity, startDate, dueDate, spec, frameColors, frameTypes } = args;
+  const { quantity, startDate, dueDate, spec, frameColors, frameTypes, catalog } = args;
   const start = new Date(`${startDate}T00:00:00.000Z`);
   const end = new Date(`${dueDate}T00:00:00.000Z`);
   const addDays = (days: number) => new Date(start.getTime() + days * 86_400_000).toISOString().slice(0, 10);
@@ -508,6 +603,14 @@ export function buildDeptTasks(args: {
   const autoEnd = addDays(lamDays + cutDays + autoDays);
   const packStart = addDays(Math.min(totalDays - 1, Math.max(lamDays + cutDays + autoDays, frameDays)));
   const unknown = "غير محدد";
+  const colorName = (value: string | null) => (value ? catalogValueLabel(catalog, value) : unknown);
+  const framePhrase = frameColors
+    .map((color) => {
+      const name = catalogValueLabel(catalog, color);
+      return spec.frameColorSource === "same_as_door" ? `${name} (نفس لون الباب)` : name;
+    })
+    .join("، ");
+  const frameLabel = spec.frameColorSource === "same_as_door" ? "لون الإطار" : "ألوان الإطارات";
 
   const base = { status: "issued" as const, completedQty: 0 as const, quantity };
   return [
@@ -515,7 +618,7 @@ export function buildDeptTasks(args: {
       ...base,
       deptId: "laminating",
       unit: "باب",
-      specs: `لون: ${spec.doorColor ?? unknown} · كبس وتلبيس الفيلم على الألواح الخام`,
+      specs: `لون: ${colorName(spec.doorColor)} · كبس وتلبيس الفيلم على الألواح الخام`,
       assignedTo: "فريق التلبيس (الكبس)",
       startDate: addDays(0),
       dueDate: lamEnd,
@@ -533,7 +636,7 @@ export function buildDeptTasks(args: {
       ...base,
       deptId: "auto_line",
       unit: "باب",
-      specs: `تخريم مقاعد الكوالين والمفصلات · تركيب أشرطة الحواف ABS · كوالين: ${spec.lockType ?? unknown} · مفصلات: ${spec.hingeType ?? unknown}`,
+      specs: `تخريم مقاعد الكوالين والمفصلات · تركيب أشرطة الحواف ABS · كوالين: ${colorName(spec.lockType)} · مفصلات: ${colorName(spec.hingeType)}`,
       assignedTo: "فريق خط السي إن سي (Auto Line)",
       startDate: cutEnd,
       dueDate: autoEnd,
@@ -542,7 +645,7 @@ export function buildDeptTasks(args: {
       ...base,
       deptId: "frame_architrave",
       unit: "طقم",
-      specs: `ألوان الإطارات: ${frameColors.join("، ")} · أنواع الإطارات: ${frameTypes.join("، ")} · مسار مستقل متوازٍ`,
+      specs: `${frameLabel}: ${framePhrase} · أنواع الإطارات: ${frameTypes.join("، ")} · مسار مستقل متوازٍ`,
       assignedTo: "فريق الحلق والبرور",
       startDate: addDays(0),
       dueDate: addDays(frameDays),

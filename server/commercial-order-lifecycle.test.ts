@@ -424,7 +424,7 @@ function seed(partial: Partial<OrderRow> = {}) {
     // manufacturing-mandatory specification that work-order creation needs.
     productName: partial.productName ?? "باب WPC",
     totalDoors: partial.totalDoors ?? 1,
-    selections: partial.selections ?? { color_choice: "beige" },
+    selections: partial.selections ?? { color_choice: "beige", frame_color: "same_as_door" },
     dimensions:
       partial.dimensions === undefined ? { width: 90, door_leaf_height: 210 } : partial.dimensions,
     approvedBomRuleSetId: partial.approvedBomRuleSetId ?? null,
@@ -985,12 +985,12 @@ describe("commercial approval BOM readiness", () => {
     seed({
       commercialStatus: "admin_review",
       dimensions: { width: 90, door_leaf_height: 210 },
-      selections: { color_choice: "beige" },
+      selections: { color_choice: "beige", frame_color: "same_as_door" },
     });
     await expect(admin().orders.approve({ orderId: 7 })).resolves.toMatchObject({
       commercialStatus: "approved",
     });
-    expect(state.orders.get(7)?.selections).toEqual({ color_choice: "beige" });
+    expect(state.orders.get(7)?.selections).toEqual({ color_choice: "beige", frame_color: "same_as_door" });
   });
 
   it("blocks approval when a required dimension is missing or the waste does not divide", async () => {

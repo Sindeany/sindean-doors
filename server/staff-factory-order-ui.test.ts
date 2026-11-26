@@ -11,6 +11,8 @@ import {
   SERVER_OWNED_CREATE_FIELDS,
   applyCatalogProduct,
   canCreateFactoryOrder,
+  applyCatalogDefaults,
+  catalogDefaultSelections,
   emptyFactoryOrderForm,
   factoryOrderEntryAccess,
   factoryOrderPageAccess,
@@ -467,5 +469,34 @@ describe("factory order page wiring", () => {
     expect(productPage).not.toContain("trpc.orders");
     expect(productPage).not.toContain("AdminFactoryOrderEntry");
     expect(page).not.toContain("DoorOrderWizard");
+  });
+});
+
+describe("catalog default selections", () => {
+  const catalog = [
+    {
+      id: "door_color",
+      enabled: true,
+      groups: [
+        {
+          id: "frame_color",
+          label: "لون الإطار",
+          enabled: true,
+          defaultValueId: "same_as_door",
+          values: [
+            { id: "same_as_door", label: "نفس لون الباب", enabled: true },
+            { id: "beige", label: "بيج", enabled: true },
+          ],
+        },
+      ],
+    },
+  ];
+
+  it("preselects defaultValueId in the initial form state", () => {
+    expect(catalogDefaultSelections(catalog)).toEqual({ frame_color: "same_as_door" });
+    const form = applyCatalogDefaults(emptyFactoryOrderForm(), catalog);
+    expect(form.selections.frame_color).toBe("same_as_door");
+    const changed = applyCatalogDefaults({ ...form, selections: { frame_color: "beige" } }, catalog);
+    expect(changed.selections.frame_color).toBe("beige");
   });
 });

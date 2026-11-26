@@ -2,7 +2,7 @@
  * Staff factory order entry. Submits only through orders.create.
  * Customer text is typed by hand: the create contract has no customer id.
  */
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
@@ -15,6 +15,7 @@ import { PAYMENT_DESK_PATH } from "@/lib/staffOrderPayment";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import {
   applyCatalogProduct,
+  applyCatalogDefaults,
   emptyFactoryOrderForm,
   factoryOrderPageAccess,
   factoryOrderSuccessView,
@@ -274,6 +275,10 @@ export default function AdminFactoryOrderEntry() {
     () => staffOptionSectionsFromCatalog(optionsQuery.data),
     [optionsQuery.data]
   );
+  useEffect(() => {
+    if (optionsQuery.data == null) return;
+    setForm((prev) => applyCatalogDefaults(prev, optionsQuery.data));
+  }, [optionsQuery.data]);
   const errorByField = useMemo(() => {
     const map = new Map<string, FactoryOrderErrorCode>();
     for (const error of errors) map.set(error.field, error.code);

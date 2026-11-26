@@ -181,6 +181,43 @@ export function emptyFactoryOrderForm(): FactoryOrderFormInput {
   };
 }
 
+/**
+ * Visible starting choices from the catalog template. Only a group that names defaultValueId
+ * and still lists that id is filled. The server does not apply these; the form sends whatever
+ * remains in the field.
+ */
+export function catalogDefaultSelections(rawCatalog: unknown): Record<string, string> {
+  if (!Array.isArray(rawCatalog)) return {};
+  const selections: Record<string, string> = {};
+  for (const section of rawCatalog) {
+    if (!isRecord(section) || section.enabled === false || !Array.isArray(section.groups)) continue;
+    for (const group of section.groups) {
+      if (!isRecord(group) || group.enabled === false) continue;
+      if (typeof group.id !== "string" || typeof group.defaultValueId !== "string") continue;
+      const defaultId = group.defaultValueId.trim();
+      if (!defaultId || !Array.isArray(group.values)) continue;
+      const listed = group.values.some(
+        (value) => isRecord(value) && value.enabled !== false && value.id === defaultId
+      );
+      if (listed) selections[group.id] = defaultId;
+    }
+  }
+  return selections;
+}
+
+export function applyCatalogDefaults(form: FactoryOrderFormInput, rawCatalog: unknown): FactoryOrderFormInput {
+  const defaults = catalogDefaultSelections(rawCatalog);
+  let changed = false;
+  const selections = { ...form.selections };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (!selections[key]?.trim()) {
+      selections[key] = value;
+      changed = true;
+    }
+  }
+  return changed ? { ...form, selections } : form;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

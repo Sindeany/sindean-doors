@@ -14,6 +14,7 @@ import {
   nextWorkOrderNumber,
   normalizeConfirmationGroups,
   parseConfirmationGroups,
+  bindConfirmationFrameColors,
   PARTIAL_MULTI_GROUP_MESSAGE,
   partialSplitRefusal,
   readSiblingValueMinor,
@@ -25,7 +26,7 @@ import {
 const goodOrder = {
   productName: "Flush Door",
   dimensions: { width: 90, door_leaf_height: 210, opening_height: 215 },
-  selections: { color_choice: "White", lock: "Mortise", hinge: "3 مفصلات" },
+  selections: { color_choice: "White", frame_color: "same_as_door", lock: "Mortise", hinge: "3 مفصلات" },
 };
 
 describe("deriveApprovedSpec", () => {
@@ -40,6 +41,8 @@ describe("deriveApprovedSpec", () => {
         doorColor: "White",
         lockType: "Mortise",
         hingeType: "3 مفصلات",
+        frameColor: "White",
+        frameColorSource: "same_as_door",
       },
     });
     const onlyOpening = deriveApprovedSpec({ ...goodOrder, dimensions: { width: 90, opening_height: 215 } });
@@ -51,7 +54,7 @@ describe("deriveApprovedSpec", () => {
     const verdict = deriveApprovedSpec({
       productName: " Door ",
       dimensions: JSON.stringify({ door_leaf_width: 800, height: 2100 }),
-      selections: JSON.stringify({ color_choice: "beige" }),
+      selections: JSON.stringify({ color_choice: "beige", frame_color: "same_as_door" }),
     });
     expect(verdict).toMatchObject({ ok: true, value: { model: "Door", width: 800, height: 2100, doorColor: "beige" } });
   });
@@ -75,10 +78,10 @@ describe("deriveApprovedSpec", () => {
 
   it("refuses a missing product name and non-text selections, but stores absent lock and hinge as null", () => {
     expect(deriveApprovedSpec({ ...goodOrder, productName: "  " }).ok).toBe(false);
-    expect(deriveApprovedSpec({ ...goodOrder, selections: { color_choice: "beige", lock: 5 } }).ok).toBe(false);
-    expect(deriveApprovedSpec({ ...goodOrder, selections: { color_choice: "beige" } })).toMatchObject({
+    expect(deriveApprovedSpec({ ...goodOrder, selections: { color_choice: "beige", frame_color: "same_as_door", lock: 5 } }).ok).toBe(false);
+    expect(deriveApprovedSpec({ ...goodOrder, selections: { color_choice: "beige", frame_color: "same_as_door" } })).toMatchObject({
       ok: true,
-      value: { doorColor: "beige", lockType: null, hingeType: null },
+      value: { doorColor: "beige", lockType: null, hingeType: null, frameColor: "beige", frameColorSource: "same_as_door" },
     });
   });
 
@@ -95,7 +98,7 @@ describe("deriveApprovedSpec", () => {
 
   it("keeps the ordered color exactly as stored (beige stays beige, never White)", () => {
     for (const color of ["beige", "Beige", "بيج"]) {
-      const verdict = deriveApprovedSpec({ ...goodOrder, selections: { color_choice: color } });
+      const verdict = deriveApprovedSpec({ ...goodOrder, selections: { color_choice: color, frame_color: "same_as_door" } });
       expect(verdict).toMatchObject({ ok: true, value: { doorColor: color } });
     }
   });
@@ -134,6 +137,8 @@ const spec: ApprovedSpec = {
   doorColor: "White",
   lockType: "Mortise",
   hingeType: "3 مفصلات",
+  frameColor: "White",
+  frameColorSource: "explicit",
 };
 
 function rows(total = 4, patch: (row: RegisteredDoorRow) => void = () => {}): RegisteredDoorRow[] {
@@ -402,5 +407,132 @@ describe("generated tasks and door lines", () => {
     for (const bad of ["2026-13-01", "2026-02-30", "26-11-05", "2026-11-5", "", "2026-11-05T00:00:00Z"]) {
       expect(isIsoDate(bad)).toBe(false);
     }
+  });
+});
+
+describe("frame color from the order", () => {
+  const catalog = [
+    {
+      id: "door_color",
+      enabled: true,
+      groups: [
+        {
+          id: "color_choice",
+          label: "اللون",
+          enabled: true,
+          values: [{ id: "beige", label: "بيج" }, { id: "white", label: "أبيض" }],
+        },
+        {
+          id: "frame_color",
+          label: "لون الإطار",
+          enabled: true,
+          values: [
+            { id: "same_as_door", label: "نفس لون الباب" },
+            { id: "beige", label: "بيج" },
+            { id: "white", label: "أبيض" },
+          ],
+        },
+        { id: "lock", label: "القفل", enabled: true, values: [{ id: "mortise", label: "قفل عادي" }] },
+        { id: "hinge", label: "المفصلات", enabled: true, values: [{ id: "hidden_hinge", label: "مخفي" }] },
+      ],
+    },
+  ];
+
+  it("refuses approval when frame_color is missing and names it", () => {
+    const verdict = deriveApprovedSpec({
+      productName: "باب",
+      dimensions: { width: 90, door_leaf_height: 210 },
+      selections: { color_choice: "beige" },
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) expect(verdict.problems.join(" ")).toContain("frame_color");
+  });
+
+  it("resolves same_as_door to the door color and keeps an explicit frame color separate", () => {
+    const same = deriveApprovedSpec({
+      ...goodOrder,
+      selections: { color_choice: "beige", frame_color: "same_as_door" },
+    });
+    expect(same).toMatchObject({
+      ok: true,
+      value: { doorColor: "beige", frameColor: "beige", frameColorSource: "same_as_door" },
+    });
+    const explicit = deriveApprovedSpec({
+      ...goodOrder,
+      selections: { color_choice: "beige", frame_color: "white" },
+    });
+    expect(explicit).toMatchObject({
+      ok: true,
+      value: { doorColor: "beige", frameColor: "white", frameColorSource: "explicit" },
+    });
+  });
+
+  it("refuses a confirmation color that differs from the resolved order color and does not rewrite it", () => {
+    const same = deriveApprovedSpec({
+      ...goodOrder,
+      selections: { color_choice: "beige", frame_color: "same_as_door" },
+    });
+    const explicit = deriveApprovedSpec({
+      ...goodOrder,
+      selections: { color_choice: "beige", frame_color: "white" },
+    });
+    if (!same.ok || !explicit.ok) throw new Error("spec");
+    const group = { quantity: 1, direction: "right" as const, frameType: "Standard" as const, edgeType: "ABS" as const, frameColor: "white" };
+    expect(bindConfirmationFrameColors([group], same.value, null).ok).toBe(false);
+    expect(bindConfirmationFrameColors([{ ...group, frameColor: "beige" }], explicit.value, null).ok).toBe(false);
+    expect(bindConfirmationFrameColors([{ ...group, frameColor: "beige" }], same.value, null)).toMatchObject({
+      ok: true,
+      value: [{ frameColor: "beige" }],
+    });
+  });
+
+  it("lets a legacy order take a catalog frame color, resolves same_as_door, and rejects an unknown key", () => {
+    const legacy = deriveApprovedSpec(
+      { ...goodOrder, selections: { color_choice: "beige", lock: "mortise", hinge: "hidden_hinge" } },
+      "work_order"
+    );
+    if (!legacy.ok) throw new Error(legacy.problems.join(" "));
+    expect(legacy.value.frameColor).toBeNull();
+    const group = { quantity: 1, direction: "right" as const, frameType: "Standard" as const, edgeType: "ABS" as const, frameColor: "white" };
+    const ids = ["same_as_door", "beige", "white"];
+    expect(bindConfirmationFrameColors([group], legacy.value, ids)).toMatchObject({
+      ok: true,
+      value: [{ frameColor: "white" }],
+    });
+    expect(bindConfirmationFrameColors([{ ...group, frameColor: "same_as_door" }], legacy.value, ids)).toMatchObject({
+      ok: true,
+      value: [{ frameColor: "beige" }],
+    });
+    expect(bindConfirmationFrameColors([{ ...group, frameColor: "brown" }], legacy.value, ids).ok).toBe(false);
+  });
+
+  it("writes the Arabic catalog name, notes same-as-door, and falls back to the key", () => {
+    const same = deriveApprovedSpec({
+      ...goodOrder,
+      selections: { color_choice: "beige", frame_color: "same_as_door", lock: "mortise", hinge: "hidden_hinge" },
+    });
+    if (!same.ok) throw new Error("spec");
+    const tasks = buildDeptTasks({
+      quantity: 1,
+      startDate: "2026-11-01",
+      dueDate: "2026-11-15",
+      spec: same.value,
+      frameColors: ["beige"],
+      frameTypes: ["Standard"],
+      catalog,
+    });
+    expect(tasks.find((task) => task.deptId === "laminating")?.specs).toContain("لون: بيج");
+    expect(tasks.find((task) => task.deptId === "frame_architrave")?.specs).toContain("لون الإطار: بيج (نفس لون الباب)");
+    expect(tasks.find((task) => task.deptId === "auto_line")?.specs).toContain("قفل عادي");
+    const unknown = buildDeptTasks({
+      quantity: 1,
+      startDate: "2026-11-01",
+      dueDate: "2026-11-15",
+      spec: { ...same.value, doorColor: "no_such_color", frameColorSource: "explicit" },
+      frameColors: ["no_such_color"],
+      frameTypes: ["Standard"],
+      catalog,
+    });
+    expect(unknown.find((task) => task.deptId === "laminating")?.specs).toContain("لون: no_such_color");
   });
 });

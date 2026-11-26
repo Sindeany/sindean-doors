@@ -1,7 +1,8 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
+import { frameColorCatalogIds } from "../shared/catalog-labels.js";
 import type { ManufactureConfirmationGroup } from "../shared/manufacture-confirmations.js";
 import { minorToString, parseExactMinor } from "./advance-payment.js";
 import { ensureOrderDoors, OrderDoorDomainError, type DoorSpecificationInput } from "./order-doors.js";
@@ -9,6 +10,7 @@ import {
   allocateValueMinor,
   buildDeptTasks,
   buildWorkOrderDoorLines,
+  bindConfirmationFrameColors,
   capProblems,
   deriveApprovedSpec,
   nextWorkOrderNumber,
@@ -81,6 +83,23 @@ export function refusalError(refusal: WorkOrderLinkRefusal): TRPCError {
 }
 
 type CreateTx = Pick<MySql2Database<typeof schema>, "select" | "insert" | "update" | "delete">;
+
+async function readLatestCatalog(tx: CreateTx): Promise<unknown> {
+  const rows = await tx
+    .select({
+      sectionsJson: schema.productOptions.sectionsJson,
+      updatedAt: schema.productOptions.updatedAt,
+    })
+    .from(schema.productOptions)
+    .where(sql`1`);
+  const latest = [...rows].sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt))[0];
+  if (!latest || typeof latest.sectionsJson !== "string" || latest.sectionsJson.trim() === "") return null;
+  try {
+    return JSON.parse(latest.sectionsJson) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 export type CreateWorkOrderInput = {
   orderId: number;
@@ -234,8 +253,9 @@ export async function createWorkOrder(
     throw conflict("حدّد الإجمالي التعاقدي المقبول للطلب أولاً قبل إصدار أمر التشغيل");
   }
 
-  // 6. Specification from the approved order only.
-  const specVerdict = deriveApprovedSpec(order);
+  // 6. Specification from the approved order. Missing frame_color does not block here:
+  // approval already required it, so only orders approved before that rule reach this path.
+  const specVerdict = deriveApprovedSpec(order, "work_order");
   if (!specVerdict.ok) {
     throw precondition("بيانات الطلب المعتمد لا تكفي لإصدار أمر التشغيل", specVerdict.problems);
   }
@@ -301,12 +321,19 @@ export async function createWorkOrder(
   let confirmationGroups: ManufactureConfirmationGroup[];
   let orderDoorsMode: "created" | "reused";
 
-  const submitted =
+  const submittedRaw =
     input.manufactureConfirmations === undefined
       ? null
       : parseConfirmationGroups(input.manufactureConfirmations, contractDoors);
+  if (submittedRaw && !submittedRaw.ok) {
+    throw precondition("تأكيدات التصنيع غير صالحة", submittedRaw.problems);
+  }
+  const catalog = await readLatestCatalog(tx);
+  const submitted = submittedRaw?.ok
+    ? bindConfirmationFrameColors(submittedRaw.value, spec, frameColorCatalogIds(catalog))
+    : submittedRaw;
   if (submitted && !submitted.ok) {
-    throw precondition("تأكيدات التصنيع غير صالحة", submitted.problems);
+    throw precondition("لون الإطار في التأكيد لا يطابق الطلب", submitted.problems);
   }
 
   if (registered.length === 0) {
@@ -414,6 +441,7 @@ export async function createWorkOrder(
       dueDate: input.dueDate,
       spec,
       frameColors,
+      catalog,
       frameTypes,
     }),
     supervisorName: input.supervisorName,
@@ -566,7 +594,7 @@ export async function readCreationPreview(
   const remaining = contractDoors === null ? null : contractDoors - activeDoors;
   if (remaining !== null && remaining <= 0) blockers.push("لا يوجد عدد متبقٍ من أبواب العقد");
 
-  const specVerdict = deriveApprovedSpec(order);
+  const specVerdict = deriveApprovedSpec(order, "work_order");
   const specProblems = specVerdict.ok ? [] : specVerdict.problems;
   blockers.push(...specProblems);
 

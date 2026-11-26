@@ -63,6 +63,8 @@ export interface OptionGroup {
   max?: number;
   allowCustomInput?: boolean; // للألوان: إدخال لون مخصص
   hint?: string;          // تلميح للمستخدم
+  /** Shown as the field's initial choice. The server never applies this on its own. */
+  defaultValueId?: string;
 }
 
 export interface Section {
@@ -135,6 +137,30 @@ export const DEFAULT_SECTIONS: Section[] = [
         allowCustomInput: true,
         hint: "يمكنك اختيار لون من القائمة أو إدخال كود اللون المطلوب",
         values: [
+          { id: "white",        label: "أبيض",         hex: "#F5F5F0", priceAdj: 0,   enabled: true },
+          { id: "beige",        label: "بيج",          hex: "#E8DFD0", priceAdj: 0,   enabled: true },
+          { id: "light_oak",    label: "بلوط فاتح",    hex: "#D4A96A", priceAdj: 0,   enabled: true },
+          { id: "dark_walnut",  label: "جوز داكن",     hex: "#3D2B1F", priceAdj: 50,  enabled: true },
+          { id: "charcoal",     label: "فحمي",         hex: "#2D2D2D", priceAdj: 80,  enabled: true },
+          { id: "grey",         label: "رمادي",        hex: "#8E8E8E", priceAdj: 60,  enabled: true },
+          { id: "mahogany",     label: "ماهوجني",      hex: "#7B2D00", priceAdj: 50,  enabled: true },
+          { id: "black",        label: "أسود",         hex: "#1A1A1A", priceAdj: 80,  enabled: true },
+          { id: "custom",       label: "لون مخصص",     hex: "",        priceAdj: 100, enabled: true, description: "سيتم التواصل معك لتحديد اللون" },
+        ],
+      },
+      {
+        id: "frame_color",
+        sectionId: "door_color",
+        label: "لون الإطار",
+        labelEn: "Frame Color",
+        type: "color_swatches",
+        required: true,
+        enabled: true,
+        order: 2,
+        defaultValueId: "same_as_door",
+        hint: "في أغلب الطلبات يكون لون الإطار نفس لون الباب",
+        values: [
+          { id: "same_as_door", label: "نفس لون الباب", hex: "", priceAdj: 0, enabled: true },
           { id: "white",        label: "أبيض",         hex: "#F5F5F0", priceAdj: 0,   enabled: true },
           { id: "beige",        label: "بيج",          hex: "#E8DFD0", priceAdj: 0,   enabled: true },
           { id: "light_oak",    label: "بلوط فاتح",    hex: "#D4A96A", priceAdj: 0,   enabled: true },

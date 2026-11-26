@@ -53,7 +53,7 @@ describe("G: manufacturing-mandatory specification at approval", () => {
     productName: "باب WPC",
     totalDoors: 1,
     dimensions: { width: 90, door_leaf_height: 210 },
-    selections: { color_choice: "beige" },
+    selections: { color_choice: "beige", frame_color: "same_as_door" },
   };
 
   it("accepts a complete order", () => {
