@@ -1426,7 +1426,7 @@ describe("creationPreview for pre-registered doors", () => {
     const result = await preview();
     expect(result.eligible).toBe(false);
     expect(result.doorsRegistered).toBe(false);
-    expect(result.blockers.join(" ")).toContain("لا توجد هويات أبواب مسجلة (order_doors) رغم وجود أوامر تشغيل نشطة");
+    expect(result.blockers.join(" ")).toContain("لا توجد هويات أبواب مسجلة رغم وجود أوامر تشغيل نشطة");
     // Consistent with the create path (the sibling proves its value, so the doors check is what refuses).
     h.tables.audit_events.push({
       id: 1,

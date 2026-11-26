@@ -1,4 +1,5 @@
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { reworkStatusLabelAr } from "../shared/status-labels.js";
 import { db, schema } from "./db.js";
 import type { StaffRole } from "./staff-sessions.js";
 
@@ -218,7 +219,7 @@ export async function startTicketRepair(
   if (ticket.status !== "assigned") {
     throw new ReworkDomainError(
       "CONFLICT",
-      `لا يمكن بدء الإصلاح للتذكرة ${ticket.ticketNumber} لأن حالتها الحالية هي (${ticket.status}) وليست assigned`
+      `لا يمكن بدء الإصلاح للتذكرة ${ticket.ticketNumber} لأن حالتها الحالية هي (${reworkStatusLabelAr(ticket.status)}) وليست مُسندة`
     );
   }
 
@@ -295,7 +296,7 @@ export async function completeTicketRepair(
   if (ticket.status !== "in_progress") {
     throw new ReworkDomainError(
       "CONFLICT",
-      `لا يمكن إتمام الإصلاح للتذكرة ${ticket.ticketNumber} لأن حالتها الحالية هي (${ticket.status}) وليست in_progress`
+      `لا يمكن إتمام الإصلاح للتذكرة ${ticket.ticketNumber} لأن حالتها الحالية هي (${reworkStatusLabelAr(ticket.status)}) وليست قيد التنفيذ`
     );
   }
 

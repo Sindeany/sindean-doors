@@ -14,6 +14,8 @@ import {
   generateDeliveryIdempotencyKey,
   PROOF_TYPES,
   RECIPIENT_TYPES,
+  proofTypeLabelAr,
+  recipientTypeLabelAr,
   type DeliveryState,
   type ProofOfDeliveryType,
   type RecipientType,
@@ -783,7 +785,7 @@ export default function StaffDeliveryDesk() {
 
                               <div className="text-slate-600 grid grid-cols-2 gap-2 text-[11px]">
                                 <div>المستلم: <strong>{del.recipientName}</strong> ({del.recipientPhone})</div>
-                                <div>الصفة: {del.recipientType} | الإثبات: {del.proofOfDeliveryType}</div>
+                                <div>الصفة: {recipientTypeLabelAr(del.recipientType)} | الإثبات: {proofTypeLabelAr(del.proofOfDeliveryType)}</div>
                                 {del.proofOfDeliveryRef && (
                                   <div className="col-span-2 text-slate-500">المرجع: {del.proofOfDeliveryRef}</div>
                                 )}
@@ -858,8 +860,12 @@ export default function StaffDeliveryDesk() {
                 <span className="font-medium text-slate-800">{recipientName} ({recipientPhone})</span>
               </div>
               <div className="flex justify-between">
+                <span className="text-slate-500">صفة المستلم:</span>
+                <span className="font-medium text-slate-800">{recipientTypeLabelAr(recipientType)}</span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-slate-500">طريقة الإثبات:</span>
-                <span className="font-medium text-slate-800">{proofType}</span>
+                <span className="font-medium text-slate-800">{proofTypeLabelAr(proofType)}</span>
               </div>
               {proofRef && (
                 <div className="flex justify-between">

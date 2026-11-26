@@ -1,6 +1,7 @@
 /**
  * Helpers for Commercial Release Desk (مكتب إذن الصرف التجاري لمنسق المبيعات).
  */
+import { formatHalalasAsSar } from "@shared/money-format";
 
 export const COMMERCIAL_RELEASE_DESK_PATH = "/admin/orders/commercial-release";
 export const COMMERCIAL_RELEASE_ROLE = "sales_coordinator";
@@ -46,24 +47,11 @@ export function generateCommercialReleaseIdempotencyKey(): string {
 }
 
 /**
- * Formats minor halalas string or bigint to SAR with 2 decimal places.
+ * Formats minor halalas to SAR with Latin digits and two decimal places.
  * E.g. "5000000" -> "50,000.00 ر.س"
  */
 export function formatHalalasToSar(minor: string | bigint | number | null | undefined): string {
-  if (minor == null) return "0.00 ر.س";
-  const num =
-    typeof minor === "bigint"
-      ? Number(minor) / 100
-      : typeof minor === "string"
-      ? Number(minor) / 100
-      : minor / 100;
-  if (isNaN(num)) return "0.00 ر.س";
-  return (
-    new Intl.NumberFormat("ar-SA", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(num) + " ر.س"
-  );
+  return formatHalalasAsSar(minor);
 }
 
 export function commercialStatusMeta(status: string | null | undefined): {

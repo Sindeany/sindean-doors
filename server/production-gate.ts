@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
+import { materialStateLabelAr } from "../shared/status-labels.js";
 import { schema } from "./db.js";
 
 /**
@@ -47,7 +48,7 @@ export type ProductionExecutionDecision =
 
 export const PRODUCTION_BLOCK_MESSAGES = {
   workOrderCancelled: "أمر التشغيل ملغى",
-  workOrderOnHold: "أمر التشغيل موقوف (on_hold) ولا يمكن تنفيذه",
+  workOrderOnHold: "أمر التشغيل موقوف ولا يمكن تنفيذه",
   orderMissing: "الطلب التجاري المرتبط بأمر التشغيل غير موجود",
   orderCancelled: "الطلب المرتبط بأمر التشغيل ملغى",
   orderRejected: "الطلب المرتبط بأمر التشغيل مرفوض",
@@ -57,7 +58,7 @@ export const PRODUCTION_BLOCK_MESSAGES = {
 } as const;
 
 function materialsNotReleasedMessage(materialState: string | null): string {
-  return `${PRODUCTION_BLOCK_MESSAGES.materialsNotReleased} (حالة المواد: ${materialState ?? "غير محددة"})`;
+  return `${PRODUCTION_BLOCK_MESSAGES.materialsNotReleased} (حالة المواد: ${materialStateLabelAr(materialState)})`;
 }
 
 /** Pure policy. No I/O; shared by the write gate and the read-only queues. */
@@ -351,7 +352,7 @@ export function taskStructureBlockers(
     if (!idsByStage.has(stage)) {
       blockers.push(
         stage === "packing"
-          ? "مهمة التغليف والفحص (packing) مفقودة من أمر التشغيل"
+          ? "مهمة التغليف والفحص مفقودة من أمر التشغيل"
           : `مرحلة ${stage} المطلوبة مفقودة من أمر التشغيل`
       );
     }

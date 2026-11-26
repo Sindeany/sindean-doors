@@ -436,7 +436,7 @@ describe("Final QC Desk (qc.router)", () => {
         issues: [],
         notes: "",
       })
-    ).rejects.toThrow("عند عدم اجتياز فحص الجودة (Fail)، يلزم توثيق عيب واحد على الأقل وتحديد الفريق المسؤول");
+    ).rejects.toThrow("عند عدم اجتياز فحص الجودة، يلزم توثيق عيب واحد على الأقل وتحديد الفريق المسؤول");
   });
 
   it("records QC Fail and accurately reflects failed QC status", async () => {

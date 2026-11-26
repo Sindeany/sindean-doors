@@ -7,6 +7,8 @@ import {
   FACTORY_TEAMS,
   mapDeptToTeam,
   computeDependencyReadiness,
+  shopFloorDisabledReason,
+  shopFloorReadinessDisplay,
   canAccessShopFloor,
   shopFloorAccess,
   canActOnTeam,
@@ -677,5 +679,41 @@ describe("WorkOrders tRPC Shop Floor Procedures", () => {
     expect(updated?.progressPercent).toBe(100);
 
     // Note: door_orders and QC inspections remain decoupled
+  });
+});
+
+describe("shop floor blocked-task copy", () => {
+  it("replaces a ready badge when materials have not been issued, and explains the disabled start", () => {
+    const dependency = computeDependencyReadiness("laminating", []);
+    expect(dependency.reasonAr).toContain("جاهز للبدء");
+    const display = shopFloorReadinessDisplay({
+      reasonAr: dependency.reasonAr,
+      variant: dependency.variant,
+      executionBlockedReason: "لم يتم صرف المواد للطلب بعد (حالة المواد: بانتظار صرف المواد)",
+    });
+    expect(display.text).toBe("بانتظار صرف المواد من المستودع");
+    expect(
+      shopFloorDisabledReason({
+        canAct: false,
+        dependencyReady: true,
+        dependencyReasonAr: dependency.reasonAr,
+        executionBlocked: true,
+        executionBlockedReason: "لم يتم صرف المواد للطلب بعد (حالة المواد: بانتظار صرف المواد)",
+      })
+    ).toBe("لا يمكن تنفيذ المهمة قبل صرف المواد من المستودع");
+  });
+
+  it("explains a start button waiting on the previous stage", () => {
+    const dependency = computeDependencyReadiness("cutting", [{ deptId: "laminating", status: "issued" }]);
+    expect(dependency.ready).toBe(false);
+    expect(
+      shopFloorDisabledReason({
+        canAct: true,
+        dependencyReady: false,
+        dependencyReasonAr: dependency.reasonAr,
+        executionBlocked: false,
+        executionBlockedReason: null,
+      })
+    ).toBe(dependency.reasonAr);
   });
 });

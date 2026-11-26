@@ -643,11 +643,11 @@ describe("production gate: required stages and exact quantities", () => {
   it("rejects the inspection when the packing task is missing", async () => {
     const withoutPacking = allCompleted().filter((t) => t.deptId !== "packing");
     setup(makeOrder(), completedWo(withoutPacking));
-    await expect(inspect()).rejects.toThrow("مهمة التغليف والفحص (packing) مفقودة");
+    await expect(inspect()).rejects.toThrow("مهمة التغليف والفحص مفقودة");
 
     const onlyOne = [allCompleted()[0]];
     setup(makeOrder(), completedWo(onlyOne));
-    await expect(inspect()).rejects.toThrow("مهمة التغليف والفحص (packing) مفقودة");
+    await expect(inspect()).rejects.toThrow("مهمة التغليف والفحص مفقودة");
     expect(state.writes).toEqual([]);
   });
 
@@ -680,7 +680,7 @@ describe("production gate: required stages and exact quantities", () => {
 
   it("rejects a legacy work order missing its qc or frame stage", async () => {
     setup(makeOrder({ commercialStatus: null }), completedWo(legacyTasks().filter((t) => t.deptId !== "qc")));
-    await expect(inspect()).rejects.toThrow("مهمة التغليف والفحص (packing) مفقودة");
+    await expect(inspect()).rejects.toThrow("مهمة التغليف والفحص مفقودة");
     setup(makeOrder({ commercialStatus: null }), completedWo(legacyTasks().filter((t) => t.deptId !== "frame_line")));
     await expect(inspect()).rejects.toThrow("مرحلة frame_architrave المطلوبة مفقودة");
     expect(state.writes).toEqual([]);
@@ -734,7 +734,7 @@ describe("production gate: required stages and exact quantities", () => {
     const { queue } = await caller(["production_manager"]).qc.deskQueue();
     expect(queue[0].isStageReady).toBe(false);
     expect(queue[0].qcStatus).toBe("not_ready");
-    expect(queue[0].inspectionBlockers.join(" ")).toContain("packing");
+    expect(queue[0].inspectionBlockers.join(" ")).toContain("مهمة التغليف والفحص مفقودة");
   });
 
   it("rejects a modern approved order whose work order only has the four legacy stage ids", async () => {

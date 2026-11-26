@@ -6,8 +6,11 @@ import { useState, useMemo } from "react";
 import { Link } from "wouter";
 import StaffLayout from "@/components/admin/StaffLayout";
 import PageHeader from "@/components/shell/PageHeader";
+import { catalogValueLabel } from "@/lib/catalogLabels";
+import { selectDefaultQcDeskOrder } from "@/lib/qcDesk";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
+import { workOrderStatusLabelAr } from "@shared/status-labels";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ShieldCheck,
@@ -96,15 +99,13 @@ export default function AdminQCInspection() {
   );
 
   const workOrders = queueQuery.data?.queue ?? [];
+  const catalogQuery = trpc.productOptions.get.useQuery(undefined, { retry: false, staleTime: 60_000 });
 
-  // Default selection
-  const activeOrder = useMemo(() => {
-    if (selectedOrderId) {
-      const found = workOrders.find((w) => w.id === selectedOrderId);
-      if (found) return found;
-    }
-    return workOrders[0] ?? null;
-  }, [workOrders, selectedOrderId]);
+  // Default selection: first order waiting for inspection, otherwise the first row.
+  const activeOrder = useMemo(
+    () => selectDefaultQcDeskOrder(workOrders, selectedOrderId),
+    [workOrders, selectedOrderId]
+  );
 
   // 3. Inspections for selected order
   const orderInspectionsQuery = trpc.qc.orderInspections.useQuery(
@@ -324,7 +325,7 @@ export default function AdminQCInspection() {
   return (
     <StaffLayout>
       <PageHeader
-        title="مكتب الفحص النهائي وضبط الجودة (Final QC Desk)"
+        title="مكتب الفحص النهائي وضبط الجودة"
         description="فحص الدرف والحلوق والبرور المجمعة واعتماد المطابقة للمواصفات أو إحالتها لإعادة العمل"
         actions={
           <Button
@@ -592,7 +593,7 @@ export default function AdminQCInspection() {
                           }`}
                         >
                           {activeOrder.qcStatus === "passed"
-                            ? "مجتاز للجودة (QC Passed)"
+                            ? "مجتاز للجودة"
                             : activeOrder.qcStatus === "failed"
                             ? "مرفوض / يلزم إعادة عمل"
                             : activeOrder.qcStatus === "pending"
@@ -624,7 +625,7 @@ export default function AdminQCInspection() {
                     <div className="space-y-2">
                       <div className="text-xs font-bold text-slate-700 flex items-center justify-between">
                         <span>مواصفات الأبواب ({activeOrder.totalDoors} باب)</span>
-                        <span className="text-[11px] text-slate-500">حالة أمر التشغيل: {activeOrder.workOrderStatus}</span>
+                        <span className="text-[11px] text-slate-500">حالة أمر التشغيل: {workOrderStatusLabelAr(activeOrder.workOrderStatus)}</span>
                       </div>
 
                       {activeOrder.doors.length === 0 ? (
@@ -650,10 +651,12 @@ export default function AdminQCInspection() {
                                   <td className="p-2.5 font-mono font-bold text-purple-700">
                                     {door.width || 90} × {door.height || 215}
                                   </td>
-                                  <td className="p-2.5">{door.doorColor || "حسب العقد"}</td>
-                                  <td className="p-2.5">{door.frameType || "WPC"} ({door.frameColor || "مطابق"})</td>
+                                  <td className="p-2.5">{door.doorColor ? catalogValueLabel(catalogQuery.data, door.doorColor) : "حسب العقد"}</td>
+                                  <td className="p-2.5">
+                                    {door.frameType || "WPC"} ({door.frameColor ? catalogValueLabel(catalogQuery.data, door.frameColor) : "مطابق"})
+                                  </td>
                                   <td className="p-2.5 font-bold">
-                                    {door.direction === "right" ? "يمين (R)" : door.direction === "left" ? "يسار (L)" : "محدد"}
+                                    {door.direction === "right" ? "يمين" : door.direction === "left" ? "يسار" : "محدد"}
                                   </td>
                                 </tr>
                               ))}
@@ -689,7 +692,7 @@ export default function AdminQCInspection() {
                             >
                               <div className="flex items-center justify-between font-bold">
                                 <span className={insp.result === "pass" ? "text-emerald-800" : "text-red-800"}>
-                                  {insp.result === "pass" ? "✅ اجتياز الجودة (Passed)" : "❌ عدم اجتياز الجودة (Failed / Rework)"}
+                                  {insp.result === "pass" ? "✅ اجتياز الجودة" : "❌ عدم اجتياز الجودة"}
                                 </span>
                                 <span className="text-[11px] text-slate-500">
                                   {new Date(insp.inspectedAt).toLocaleString("ar-SA")}
@@ -722,7 +725,7 @@ export default function AdminQCInspection() {
                       <div className="flex items-center justify-between text-xs font-bold text-slate-700">
                         <div className="flex items-center gap-1.5">
                           <Wrench className="w-3.5 h-3.5 text-amber-600" />
-                          <span>تذاكر إعادة العمل والإصلاح (Rework Desk)</span>
+                          <span>تذاكر إعادة العمل والإصلاح</span>
                         </div>
                         {reworkSummary && reworkSummary.totalTickets > 0 && (
                           <div className="flex items-center gap-1.5 text-[11px]">
@@ -950,7 +953,7 @@ export default function AdminQCInspection() {
                         <div className="flex items-center justify-between">
                           <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                             <Wrench className="w-4 h-4 text-amber-600" />
-                            <span>تحديد العيوب وإسناد تذاكر إعادة العمل (Rework Assignment):</span>
+                            <span>تحديد العيوب وإسناد تذاكر إعادة العمل:</span>
                           </label>
                           <Button
                             type="button"
@@ -1014,18 +1017,18 @@ export default function AdminQCInspection() {
                                       }
                                       className="w-full h-8 text-xs rounded-lg border border-slate-200 bg-white px-2 font-medium"
                                     >
-                                      <option value="laminating">كبس وتلبيس القشرة (Laminating)</option>
-                                      <option value="cutting">القص والتحجيم (Cutting)</option>
-                                      <option value="auto_line">خط الدرف الآلي والـ CNC (Auto Line)</option>
-                                      <option value="frame_architrave">تجميع الحلوق والبرور (Frames & Architrave)</option>
-                                      <option value="packing">التغليف والفحص النهائي (Packing & Final)</option>
+                                      <option value="laminating">كبس وتلبيس القشرة</option>
+                                      <option value="cutting">القص والتحجيم</option>
+                                      <option value="auto_line">خط الدرف الآلي</option>
+                                      <option value="frame_architrave">تجميع الحلوق والبرور</option>
+                                      <option value="packing">التغليف والفحص النهائي</option>
                                     </select>
                                   </div>
 
                                   {/* Affected Door Dropdown */}
                                   <div>
                                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                      الباب المتأثر من الطلب (order_doors):
+                                      الباب المتأثر من الطلب:
                                     </label>
                                     <select
                                       value={defect.orderDoorId ?? ""}
@@ -1129,7 +1132,7 @@ export default function AdminQCInspection() {
                             className="flex-1 gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold h-10 shadow-xs"
                           >
                             <FileCheck2 className="w-4 h-4" />
-                            <span>اعتماد واجتياز الجودة (QC Passed)</span>
+                            <span>اعتماد واجتياز الجودة</span>
                           </Button>
 
                           {/* QC Fail / Rework Button */}
@@ -1144,7 +1147,7 @@ export default function AdminQCInspection() {
                             className="flex-1 gap-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold h-10 shadow-xs"
                           >
                             <FileX2 className="w-4 h-4" />
-                            <span>رفض المنتج وإعادة العمل (QC Failed / Rework)</span>
+                            <span>رفض المنتج وإعادة العمل</span>
                           </Button>
                         </div>
 

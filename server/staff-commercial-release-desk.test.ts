@@ -155,9 +155,9 @@ describe("Commercial Release Desk Access Guards & Helpers", () => {
   });
 
   it("formats halalas to SAR with exact decimal precision and thousand separators", () => {
-    expect(formatHalalasToSar(0n)).toContain("٠");
-    expect(formatHalalasToSar(150025n)).toContain("١٬٥٠٠");
-    expect(formatHalalasToSar(5000000n)).toContain("٥٠٬٠٠٠");
+    expect(formatHalalasToSar(0n)).toBe("0.00 ر.س");
+    expect(formatHalalasToSar(150025n)).toBe("1,500.25 ر.س");
+    expect(formatHalalasToSar(5000000n)).toBe("50,000.00 ر.س");
     expect(formatHalalasToSar(null)).toBe("0.00 ر.س");
     expect(formatHalalasToSar(undefined)).toBe("0.00 ر.س");
   });

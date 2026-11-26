@@ -1,6 +1,8 @@
 import { and, desc, eq, isNotNull, ne } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
+import { formatHalalasAsSar } from "../shared/money-format.js";
+import { commercialStatusLabelAr, materialStateLabelAr, qcResultLabelAr } from "../shared/status-labels.js";
 import {
   assertCanonicalUuid,
   parseExactMinor,
@@ -111,7 +113,7 @@ export function doorCountIntegrity(input: {
 }
 
 function materialNotReleasedReason(materialState: string | null | undefined): string {
-  return `لم يتم صرف المواد للطلب بعد (حالة المواد: ${materialState ?? "غير محددة"})`;
+  return `لم يتم صرف المواد للطلب بعد (حالة المواد: ${materialStateLabelAr(materialState)})`;
 }
 
 export type CommercialReleaseEligibility = {
@@ -204,7 +206,7 @@ export async function readCommercialReleaseEligibility(
 
   if (!order.canonicalNumber || order.commercialStatus !== "approved") {
     ineligibilityReasons.push(
-      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة الحالية: ${order.commercialStatus ?? "غير محددة"})`
+      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة الحالية: ${commercialStatusLabelAr(order.commercialStatus)})`
     );
   }
 
@@ -226,7 +228,7 @@ export async function readCommercialReleaseEligibility(
 
   if (accepted != null && !fullyPaid) {
     ineligibilityReasons.push(
-      `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${remainingStr} هللة)`
+      `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${formatHalalasAsSar(remaining)})`
     );
   }
 
@@ -311,7 +313,7 @@ export async function readCommercialReleaseEligibility(
       });
       if (latestQc.result !== "pass") {
         ineligibilityReasons.push(
-          `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة (النتيجة: ${latestQc.result})`
+          `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة (النتيجة: ${qcResultLabelAr(latestQc.result)})`
         );
       }
     }
@@ -548,7 +550,7 @@ export async function issueCommercialRelease(
         if (latestQc.result !== "pass") {
           throw new CommercialReleaseError(
             "CONFLICT",
-            `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة بنجاح (النتيجة: ${latestQc.result})`
+            `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة بنجاح (النتيجة: ${qcResultLabelAr(latestQc.result)})`
           );
         }
         qualifyingQcIds.push(latestQc.id);
@@ -563,7 +565,7 @@ export async function issueCommercialRelease(
         const remaining = accepted - totalPaid;
         throw new CommercialReleaseError(
           "CONFLICT",
-          `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${remaining.toString()} هللة)`
+          `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${formatHalalasAsSar(remaining)})`
         );
       }
 

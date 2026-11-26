@@ -286,7 +286,7 @@ export default function StaffAdvancePolicyDesk() {
                       <div>
                         المبلغ المطلوب سداده:{" "}
                         <span className="font-mono font-bold text-slate-900">
-                          {((1332 * parsedPercent) / 100).toLocaleString("ar-SA", {
+                          {((1332 * parsedPercent) / 100).toLocaleString("en-US", {
                             minimumFractionDigits: 2,
                             maximumFractionDigits: 2,
                           })}{" "}

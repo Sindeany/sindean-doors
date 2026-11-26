@@ -125,3 +125,11 @@ export const PROOF_TYPES: Array<{ id: ProofOfDeliveryType; labelAr: string; desc
   { id: "photo", labelAr: "صورة توثيقية للأبواب", desc: "التقاط صور للأبواب أثناء التحميل أو التسليم" },
   { id: "otp", labelAr: "رمز تحقق بالجوال", desc: "رمز تأكيد نصي مستلم من جوال العميل" },
 ];
+
+export function recipientTypeLabelAr(id: string | null | undefined): string {
+  return RECIPIENT_TYPES.find((item) => item.id === id)?.labelAr ?? (id || "—");
+}
+
+export function proofTypeLabelAr(id: string | null | undefined): string {
+  return PROOF_TYPES.find((item) => item.id === id)?.labelAr ?? (id || "—");
+}

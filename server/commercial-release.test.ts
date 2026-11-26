@@ -533,7 +533,7 @@ describe("Commercial Release Engine (0012)", () => {
         orderId: 1,
         idempotencyKey: VALID_UUID,
       })
-    ).rejects.toThrow("لم يكتمل سداد كامل المبلغ المستحق (المتبقي: 2500000 هللة)");
+    ).rejects.toThrow("لم يكتمل سداد كامل المبلغ المستحق (المتبقي: 25,000.00 ر.س)");
   });
 
   it("rejects commercial release when work order has no final QC inspection", async () => {
@@ -955,7 +955,7 @@ describe("Commercial Release Engine (0012)", () => {
     expect(elig.financials.fullyPaid).toBe(false);
     expect(elig.financials.remainingMinor).toBe("3000000");
     expect(elig.ineligibilityReasons).toContain(
-      "لم يكتمل سداد كامل المبلغ المستحق (المتبقي: 3000000 هللة)"
+      "لم يكتمل سداد كامل المبلغ المستحق (المتبقي: 30,000.00 ر.س)"
     );
   });
 

@@ -207,6 +207,52 @@ export function computeDependencyReadiness(
   return { ready: true, reasonAr: "جاهز", variant: "ready" };
 }
 
+export const AWAITING_MATERIAL_RELEASE_LABEL = "بانتظار صرف المواد من المستودع";
+
+/** The production gate's materials message, already present on the floor queue. */
+export function awaitingMaterialRelease(reason: string | null | undefined): boolean {
+  return typeof reason === "string" && reason.includes("لم يتم صرف المواد");
+}
+
+/**
+ * Replaces a misleading "ready to start" badge when materials have not been issued.
+ * A stage that is already waiting on a previous step keeps that explanation.
+ */
+export function shopFloorReadinessDisplay(input: {
+  reasonAr: string;
+  variant: "ready" | "in_progress" | "waiting" | "independent";
+  executionBlockedReason: string | null | undefined;
+}): { text: string; tone: "ready" | "in_progress" | "waiting" } {
+  if (
+    awaitingMaterialRelease(input.executionBlockedReason) &&
+    (input.variant === "ready" || input.variant === "independent")
+  ) {
+    return { text: AWAITING_MATERIAL_RELEASE_LABEL, tone: "waiting" };
+  }
+  if (input.variant === "in_progress") return { text: input.reasonAr, tone: "in_progress" };
+  if (input.variant === "waiting") return { text: input.reasonAr, tone: "waiting" };
+  return { text: input.reasonAr, tone: "ready" };
+}
+
+/** Visible reason for a disabled start or complete control. Null when the control can be used. */
+export function shopFloorDisabledReason(input: {
+  canAct: boolean;
+  dependencyReady: boolean;
+  dependencyReasonAr: string;
+  executionBlocked: boolean;
+  executionBlockedReason: string | null | undefined;
+}): string | null {
+  if (input.executionBlocked) {
+    if (awaitingMaterialRelease(input.executionBlockedReason)) {
+      return "لا يمكن تنفيذ المهمة قبل صرف المواد من المستودع";
+    }
+    if (input.executionBlockedReason) return input.executionBlockedReason;
+  }
+  if (!input.dependencyReady) return input.dependencyReasonAr;
+  if (!input.canAct) return "ليست لديك صلاحية بدء مهام هذا الفريق";
+  return null;
+}
+
 export type AutoDistributeDoorItem = {
   quantity: number;
   doorColor: string;

@@ -281,7 +281,7 @@ export const qcRouter = router({
           if (!input.defects || input.defects.length === 0) {
             throw new TRPCError({
               code: "BAD_REQUEST",
-              message: "عند عدم اجتياز فحص الجودة (Fail)، يلزم توثيق عيب واحد على الأقل وتحديد الفريق المسؤول لإنشاء تذكرة إعادة العمل (Rework Ticket)",
+              message: "عند عدم اجتياز فحص الجودة، يلزم توثيق عيب واحد على الأقل وتحديد الفريق المسؤول لإنشاء تذكرة إعادة العمل",
             });
           }
         }

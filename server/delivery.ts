@@ -1,6 +1,8 @@
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
+import { formatHalalasAsSar } from "../shared/money-format.js";
+import { commercialStatusLabelAr, materialStateLabelAr, qcResultLabelAr } from "../shared/status-labels.js";
 import {
   minorToString,
   parseExactMinor,
@@ -111,7 +113,7 @@ function contractDoorTotal(totalDoors: unknown): number | null {
 }
 
 function materialNotReleasedMessage(materialState: string | null | undefined): string {
-  return `لم يتم صرف المواد للطلب بعد (حالة المواد: ${materialState ?? "غير محددة"})`;
+  return `لم يتم صرف المواد للطلب بعد (حالة المواد: ${materialStateLabelAr(materialState)})`;
 }
 
 function doorMismatchMessage(registered: number, contract: number): string {
@@ -224,7 +226,7 @@ export async function readOrderDeliveryStatus(
   }
   if (order.commercialStatus !== "approved") {
     ineligibilityReasons.push(
-      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة: ${order.commercialStatus ?? "غير محددة"})`
+      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة: ${commercialStatusLabelAr(order.commercialStatus)})`
     );
   }
 
@@ -262,7 +264,7 @@ export async function readOrderDeliveryStatus(
     ineligibilityReasons.push("لم يتم تحديد إجمالي تعاقدي مقبول للطلب");
   } else if (!fullyPaid) {
     ineligibilityReasons.push(
-      `لم يكتمل سداد كامل المبلغ المستحق للطلب (المتبقي: ${remainingStr} هللة)`
+      `لم يكتمل سداد كامل المبلغ المستحق للطلب (المتبقي: ${formatHalalasAsSar(remaining)})`
     );
   }
 
@@ -308,7 +310,7 @@ export async function readOrderDeliveryStatus(
     });
     if (res !== "pass") {
       ineligibilityReasons.push(
-        `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة (النتيجة: ${res})`
+        `أمر التشغيل ${wo.woNumber} لم يجتز الفحص النهائي للجودة (النتيجة: ${qcResultLabelAr(res)})`
       );
     }
   }
@@ -671,7 +673,7 @@ export async function recordDelivery(
   if (order.commercialStatus !== "approved") {
     throw new DeliveryDomainError(
       "PRECONDITION_FAILED",
-      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة: ${order.commercialStatus ?? "غير محددة"})`
+      `الطلب ليس في حالة اعتماد تجاري نهائي (الحالة: ${commercialStatusLabelAr(order.commercialStatus)})`
     );
   }
 
@@ -772,7 +774,7 @@ export async function recordDelivery(
     const remaining = accepted - totalPaid;
     throw new DeliveryDomainError(
       "PRECONDITION_FAILED",
-      `لم يكتمل سداد المبلغ المستحق للطلب (المتبقي: ${minorToString(remaining)} هللة)`
+      `لم يكتمل سداد المبلغ المستحق للطلب (المتبقي: ${formatHalalasAsSar(remaining)})`
     );
   }
 

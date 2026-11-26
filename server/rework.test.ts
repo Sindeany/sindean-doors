@@ -535,7 +535,7 @@ describe("Rework Management & QC Integration", () => {
     // Trying to start again -> Conflict
     await expect(
       laminatingWorker.rework.startRepair({ ticketId: 10 })
-    ).rejects.toThrow("وليست assigned");
+    ).rejects.toThrow("وليست مُسندة");
   });
 
   it("enforces notes and status when completing repair", async () => {
@@ -941,7 +941,7 @@ describe("Rework Management & QC Integration", () => {
         issues: ["عيب ظاهري"],
         notes: "مرفوض بالجملة",
       })
-    ).rejects.toThrow("عند عدم اجتياز فحص الجودة (Fail)، يلزم توثيق عيب واحد على الأقل وتحديد الفريق المسؤول");
+    ).rejects.toThrow("عند عدم اجتياز فحص الجودة، يلزم توثيق عيب واحد على الأقل وتحديد الفريق المسؤول");
 
     // Recording fail with valid defects -> Creates rework tickets atomically
     const failRes = await pm.qc.recordFinalInspection({

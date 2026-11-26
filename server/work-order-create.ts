@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
 import { frameColorCatalogIds } from "../shared/catalog-labels.js";
+import { commercialStatusLabelAr } from "../shared/status-labels.js";
 import type { ManufactureConfirmationGroup } from "../shared/manufacture-confirmations.js";
 import { minorToString, parseExactMinor } from "./advance-payment.js";
 import { ensureOrderDoors, OrderDoorDomainError, type DoorSpecificationInput } from "./order-doors.js";
@@ -184,7 +185,7 @@ export async function createWorkOrder(
     );
   }
   if (order.commercialStatus !== "approved") {
-    throw conflict(`لا يمكن إنشاء أمر تشغيل قبل الاعتماد التجاري للطلب (الحالة: ${order.commercialStatus})`);
+    throw conflict(`لا يمكن إنشاء أمر تشغيل قبل الاعتماد التجاري للطلب (الحالة: ${commercialStatusLabelAr(order.commercialStatus)})`);
   }
   if (order.status === "delivered") {
     throw conflict("لا يمكن إنشاء أمر تشغيل لطلب تم تسليمه");
@@ -339,7 +340,7 @@ export async function createWorkOrder(
   if (registered.length === 0) {
     if (active.length > 0) {
       throw conflict(
-        "لا توجد هويات أبواب مسجلة (order_doors) رغم وجود أوامر تشغيل نشطة للطلب؛ لا تُسجَّل تلقائياً. استخدم التسجيل التاريخي اليدوي ثم أعد المحاولة"
+        "لا توجد هويات أبواب مسجلة رغم وجود أوامر تشغيل نشطة للطلب؛ لا تُسجَّل تلقائياً. استخدم التسجيل التاريخي اليدوي ثم أعد المحاولة"
       );
     }
     if (!submitted) {
@@ -566,7 +567,7 @@ export async function readCreationPreview(
   if (order.commercialStatus === null) {
     blockers.push("طلب قديم خارج دورة الاعتماد التجاري: لا تُنشأ له أوامر تشغيل جديدة");
   } else if (order.commercialStatus !== "approved") {
-    blockers.push(`الطلب لم يُعتمد تجارياً بعد (الحالة: ${order.commercialStatus})`);
+    blockers.push(`الطلب لم يُعتمد تجارياً بعد (الحالة: ${commercialStatusLabelAr(order.commercialStatus)})`);
   }
   if (order.status === "delivered") blockers.push("الطلب تم تسليمه");
   if (!order.canonicalNumber) blockers.push("الطلب بلا رقم موحد");
@@ -608,7 +609,7 @@ export async function readCreationPreview(
   // repaired automatically.
   if (!doorsRegistered && active.length > 0) {
     blockers.push(
-      "لا توجد هويات أبواب مسجلة (order_doors) رغم وجود أوامر تشغيل نشطة للطلب؛ لا تُسجَّل تلقائياً. استخدم التسجيل التاريخي اليدوي ثم أعد المحاولة"
+      "لا توجد هويات أبواب مسجلة رغم وجود أوامر تشغيل نشطة للطلب؛ لا تُسجَّل تلقائياً. استخدم التسجيل التاريخي اليدوي ثم أعد المحاولة"
     );
   }
 

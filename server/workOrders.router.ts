@@ -146,7 +146,7 @@ export function evaluatePredecessors(
     if (!autoMissingOrDone) {
       return {
         ok: false,
-        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار السي إن سي (Auto Line)",
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار السي إن سي",
       };
     }
     if (!frameMissingOrDone) {

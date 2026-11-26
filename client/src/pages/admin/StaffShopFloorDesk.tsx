@@ -11,6 +11,8 @@ import {
   FactoryTeamId,
   mapDeptToTeam,
   shopFloorAccess,
+  shopFloorDisabledReason,
+  shopFloorReadinessDisplay,
 } from "@/lib/shopFloor";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import StaffLayout from "@/components/admin/StaffLayout";
@@ -526,6 +528,22 @@ export default function StaffShopFloorDesk() {
                       {ord.tasks.map((task, idx) => {
                         const teamMeta = FACTORY_TEAMS.find((t) => t.id === task.teamId);
                         const dependency = computeDependencyReadiness(task.teamId, ord.allDeptTasks);
+                        const readiness = shopFloorReadinessDisplay({
+                          reasonAr: dependency.reasonAr,
+                          variant: dependency.variant,
+                          executionBlockedReason: ord.executionBlockedReason,
+                        });
+                        const disabledReason = shopFloorDisabledReason({
+                          canAct: task.canAct,
+                          dependencyReady: task.status === "in_progress" ? true : dependency.ready,
+                          dependencyReasonAr: dependency.reasonAr,
+                          executionBlocked: ord.executionBlocked,
+                          executionBlockedReason: ord.executionBlockedReason,
+                        });
+                        const actionBlocked =
+                          task.status === "in_progress"
+                            ? !task.canAct
+                            : task.status !== "completed" && (!task.canAct || !dependency.ready);
 
                         return (
                           <div key={task.deptId} className={`pt-3 first:pt-0 space-y-3`}>
@@ -562,14 +580,14 @@ export default function StaffShopFloorDesk() {
                                   {/* Readiness Advisory Badge */}
                                   <span
                                     className={`text-[10px] px-2 py-0.5 rounded font-medium ${
-                                      dependency.variant === "ready" || dependency.variant === "independent"
+                                      readiness.tone === "ready"
                                         ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                                        : dependency.variant === "in_progress"
+                                        : readiness.tone === "in_progress"
                                         ? "bg-blue-50 text-blue-800 border border-blue-200"
                                         : "bg-amber-50 text-amber-800 border border-amber-200"
                                     }`}
                                   >
-                                    {dependency.reasonAr}
+                                    {readiness.text}
                                   </span>
                                 </div>
 
@@ -585,7 +603,8 @@ export default function StaffShopFloorDesk() {
                               </div>
 
                               {/* Action Buttons */}
-                              <div className="flex items-center gap-2 self-center">
+                              <div className="flex flex-col items-end gap-1 self-center">
+                              <div className="flex items-center gap-2">
                                 {/* Cutting Sticker Button (for cutting team) */}
                                 {task.teamId === "cutting" && ord.doors.length > 0 && (
                                   <Button
@@ -615,7 +634,7 @@ export default function StaffShopFloorDesk() {
                                       })
                                     }
                                     disabled={!task.canAct || !dependency.ready || startTaskMutation.isPending}
-                                    title={!dependency.ready ? dependency.reasonAr : undefined}
+                                    title={disabledReason ?? undefined}
                                     className="gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-2xs"
                                   >
                                     <Play className="w-3.5 h-3.5" />
@@ -634,6 +653,7 @@ export default function StaffShopFloorDesk() {
                                       })
                                     }
                                     disabled={!task.canAct || completeTaskMutation.isPending}
+                                    title={!task.canAct ? disabledReason ?? undefined : undefined}
                                     className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs"
                                   >
                                     <Check className="w-3.5 h-3.5" />
@@ -647,6 +667,10 @@ export default function StaffShopFloorDesk() {
                                     <span>تم إنجاز المهمة</span>
                                   </span>
                                 )}
+                              </div>
+                              {actionBlocked && disabledReason && (
+                                <p className="max-w-xs text-[11px] leading-relaxed text-amber-800">{disabledReason}</p>
+                              )}
                               </div>
                             </div>
 
