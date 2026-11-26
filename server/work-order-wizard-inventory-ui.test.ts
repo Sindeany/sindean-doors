@@ -1,7 +1,7 @@
 /**
  * Phase 2B-4B-7 — Work Order wizard must not deduct browser inventory.
  */
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
 
 function source(path: string): string {
@@ -10,7 +10,6 @@ function source(path: string): string {
 
 describe("CreateWorkOrderWizard inventory neutrality", () => {
   const wizard = source("client/src/components/admin/CreateWorkOrderWizard.tsx");
-  const store = source("client/src/stores/inventoryStore.ts");
 
   it("does not import or call consumeMaterialsForWorkOrder", () => {
     expect(wizard).not.toContain("consumeMaterialsForWorkOrder");
@@ -51,9 +50,10 @@ describe("CreateWorkOrderWizard inventory neutrality", () => {
 });
 
 describe("inventoryStore consume helper callers", () => {
-  const store = source("client/src/stores/inventoryStore.ts");
-
-  it("documents that consumeMaterialsForWorkOrder remains in the store but is unused by the wizard", () => {
-    expect(store).toContain("export function consumeMaterialsForWorkOrder");
+  it("does not keep a browser inventory store for the wizard to call", () => {
+    expect(existsSync("client/src/stores/inventoryStore.ts")).toBe(false);
+    const wizard = source("client/src/components/admin/CreateWorkOrderWizard.tsx");
+    expect(wizard).not.toContain("consumeMaterialsForWorkOrder");
+    expect(wizard).not.toContain("@/stores/inventoryStore");
   });
 });

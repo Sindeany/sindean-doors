@@ -27,7 +27,6 @@ import {
   Activity,
   ClipboardList,
   Send,
-  GitBranch,
   ShieldCheck,
   Box,
   Star,
@@ -107,14 +106,6 @@ const NAV_ITEMS: NavItem[] = [
     labelZh: "订单",
     icon: <ShoppingBag className="w-5 h-5" />,
     path: "/admin/orders",
-  },
-  {
-    id: "workflow",
-    labelAr: "سير العمل",
-    labelEn: "Workflow",
-    labelZh: "工作流程",
-    icon: <GitBranch className="w-5 h-5" />,
-    path: "/admin/workflow",
   },
   {
     id: "work-orders",

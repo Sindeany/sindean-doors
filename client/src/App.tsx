@@ -47,8 +47,6 @@ import AdminDistributorProfile from "./pages/admin/AdminDistributorProfile";
 import AdminEfficiency from "./pages/admin/AdminEfficiency";
 import AdminDecisionLog from "./pages/admin/AdminDecisionLog";
 import AdminDailySummary from "./pages/admin/AdminDailySummary";
-import AdminWorkflow from "./pages/admin/AdminWorkflow";
-import AdminJobOrderDetail from "./pages/admin/AdminJobOrderDetail";
 import AdminQCInspection from "./pages/admin/AdminQCInspection";
 import AdminPackingDelivery from "./pages/admin/AdminPackingDelivery";
 import AdminPostOrderReview from "./pages/admin/AdminPostOrderReview";
@@ -75,20 +73,11 @@ import StaffDeliveryDesk from "./pages/admin/StaffDeliveryDesk";
 import StaffCommercialApprovalDesk from "./pages/admin/StaffCommercialApprovalDesk";
 import StaffAdvancePolicyDesk from "./pages/admin/StaffAdvancePolicyDesk";
 import CustomerPortal from "./pages/customer/CustomerPortal";
+import ComingSoon from "./pages/ComingSoon";
 
 // Supplier portal
 import SupplierLogin from "./pages/supplier/SupplierLogin";
 import SupplierDashboard from "./pages/supplier/SupplierDashboard";
-
-// Company B2B portal
-import CompanyLogin from "./pages/company/CompanyLogin";
-import CompanyDashboard from "./pages/company/CompanyDashboard";
-import { CompanyRFQList, CompanyRFQDetail } from "./pages/company/CompanyRFQ";
-import {
-  CompanyOrdersList,
-  CompanyOrderDetail,
-} from "./pages/company/CompanyOrders";
-import CompanyAccount from "./pages/company/CompanyAccount";
 
 import AdminLogin from "./pages/admin/AdminLogin";
 import { AdminAuthProvider } from "./contexts/AdminAuthContext";
@@ -178,11 +167,6 @@ function Router() {
         <Route path={"/admin/efficiency"} component={AdminEfficiency} />
         <Route path={"/admin/decision-log"} component={AdminDecisionLog} />
         <Route path={"/admin/daily-summary"} component={AdminDailySummary} />
-        <Route path={"/admin/workflow"} component={AdminWorkflow} />
-        <Route
-          path={"/admin/workflow/:id/job-order"}
-          component={AdminJobOrderDetail}
-        />
         <Route path={"/admin/qc"} component={AdminQCInspection} />
         <Route path={"/admin/packing"} component={AdminPackingDelivery} />
         <Route path={"/admin/post-review"} component={AdminPostOrderReview} />
@@ -210,13 +194,7 @@ function Router() {
         <Route path={"/supplier/dashboard"} component={SupplierDashboard} />
 
         {/* Company B2B portal */}
-        <Route path={"/company"} component={CompanyLogin} />
-        <Route path={"/company/dashboard"} component={CompanyDashboard} />
-        <Route path={"/company/rfq"} component={CompanyRFQList} />
-        <Route path={"/company/rfq/:id"} component={CompanyRFQDetail} />
-        <Route path={"/company/orders"} component={CompanyOrdersList} />
-        <Route path={"/company/orders/:id"} component={CompanyOrderDetail} />
-        <Route path={"/company/account"} component={CompanyAccount} />
+        <Route path={"/company/*?"} component={ComingSoon} />
 
         <Route path={"/404"} component={NotFound} />
         <Route component={NotFound} />

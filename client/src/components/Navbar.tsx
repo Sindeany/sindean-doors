@@ -43,7 +43,6 @@ export default function Navbar() {
     { label: t("nav.projects"), href: "/projects" },
     { label: t("nav.b2b"), href: "/b2b", icon: Building2 },
     { label: t("nav.distributor"), href: "/distributor", icon: Truck },
-    { label: t("nav.company"), href: "/company", icon: Building2 },
     { label: t("nav.about"), href: "/about" },
     { label: t("nav.contact"), href: "/contact", icon: Phone },
   ];

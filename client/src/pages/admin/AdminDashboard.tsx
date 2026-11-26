@@ -47,7 +47,6 @@ import {
   Pencil,
   ChevronDown,
   ChevronUp,
-  GitBranch,
   ShieldCheck,
   Box,
   FileText,
@@ -1596,16 +1595,6 @@ export default function AdminDashboard() {
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {[
-              {
-                href: "/admin/workflow",
-                icon: <GitBranch className="w-5 h-5" />,
-                label: isRtl ? "سير العمل الكامل" : "Complete Workflow",
-                sub: isRtl
-                  ? `15 مرحلة · ${kpis?.activeOrdersCount ?? 0} طلبات نشطة`
-                  : `15 stages · ${kpis?.activeOrdersCount ?? 0} active orders`,
-                color: "oklch(0.55 0.15 250)",
-                badge: kpis?.activeOrdersCount ?? 0,
-              },
               {
                 href: "/admin/work-orders",
                 icon: <FileText className="w-5 h-5" />,

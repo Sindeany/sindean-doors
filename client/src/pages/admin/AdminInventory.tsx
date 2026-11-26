@@ -248,7 +248,6 @@ export default function AdminInventory() {
   const txMutation      = trpc.inventory.addTransaction.useMutation({ onSuccess: invalidate });
   const seedMutation    = trpc.inventory.seed.useMutation({ onSuccess: () => { toast.success("تم تحميل البيانات التجريبية"); invalidate(); } });
 
-  // مزامنة بيانات DB مع state والـ localStorage (للتوافق مع CreateWorkOrderWizard)
   useEffect(() => {
     if (dbItems) {
       const mapped: InventoryItem[] = (dbItems as unknown[]).map((r: unknown) => {
@@ -256,7 +255,6 @@ export default function AdminInventory() {
         return { ...row, id: String(row.id) } as InventoryItem;
       });
       setItems(mapped);
-      try { localStorage.setItem("sindian_inventory_v1", JSON.stringify(mapped)); } catch {}
     }
   }, [dbItems]);
 
