@@ -12,6 +12,10 @@ dist/
 .env.*
 !.env.example
 !.env.staging.example
+!.env.local-staging.example
+
+# Isolated local staging runtime (credentials and generated files)
+.local-staging/
 .env.local
 .env.development.local
 .env.test.local

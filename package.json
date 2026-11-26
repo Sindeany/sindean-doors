@@ -15,7 +15,11 @@
     "db:studio": "drizzle-kit studio",
     "dev:server": "tsx watch --env-file .env server/index.ts",
     "dev:client": "vite --host",
-    "test": "vitest run"
+    "test": "vitest run",
+    "local:up": "docker compose -p sindian-local -f docker-compose.staging.yml -f docker-compose.local.yml --env-file .env.local-staging up -d",
+    "local:down": "docker compose -p sindian-local -f docker-compose.staging.yml -f docker-compose.local.yml --env-file .env.local-staging down",
+    "local:logs": "docker compose -p sindian-local -f docker-compose.staging.yml -f docker-compose.local.yml --env-file .env.local-staging logs -f --tail=200 app",
+    "local:migrate": "docker compose -p sindian-local -f docker-compose.staging.yml -f docker-compose.local.yml --env-file .env.local-staging --profile tools run --rm migration"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
