@@ -3,6 +3,7 @@ import { db, schema } from "./db.js";
 import { eq, desc } from "drizzle-orm";
 import { router, adminProcedure } from "./trpc.js";
 import { TRPCError } from "@trpc/server";
+import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
 
 const porStatusEnum = z.enum(["pending_review", "reviewed", "closed"]);
 
@@ -48,6 +49,7 @@ export const postOrderReviewRouter = router({
 
   // ── بيانات تجريبية ───────────────────────────────────────
   seed: adminProcedure.mutation(async () => {
+    assertDemoSeedAllowed();
     const now = Date.now();
     const samples = [
       {

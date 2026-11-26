@@ -352,9 +352,6 @@ export default function AdminPostOrderReview() {
     isLoading,
     refetch,
   } = trpc.postOrderReview.list.useQuery();
-  const seedMutation = trpc.postOrderReview.seed.useMutation({
-    onSuccess: () => refetch(),
-  });
   const addImprovementMutation =
     trpc.postOrderReview.addImprovement.useMutation({
       onSuccess: () => refetch(),
@@ -421,7 +418,6 @@ export default function AdminPostOrderReview() {
         <div className="flex flex-col items-center justify-center py-24 gap-4">
           <FileText className="w-12 h-12 opacity-20 text-gray-400" />
           <p className="text-gray-400 text-sm">لا توجد مراجعات بعد</p>
-          {/* Seed button deleted for production */}
         </div>
       )}
 

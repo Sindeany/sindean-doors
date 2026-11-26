@@ -501,9 +501,6 @@ export default function AdminPackingDelivery() {
     isLoading,
     refetch,
   } = trpc.packing.list.useQuery();
-  const seedMutation = trpc.packing.seed.useMutation({
-    onSuccess: () => refetch(),
-  });
   const updateStage = trpc.packing.updateStage.useMutation({
     onSuccess: () => refetch(),
   });
@@ -661,7 +658,6 @@ export default function AdminPackingDelivery() {
       {!isLoading && PACKING_ORDERS.length === 0 && (
         <div className="flex flex-col items-center justify-center py-16 gap-4">
           <p className="text-gray-400 text-sm">لا توجد طلبات تغليف حتى الآن</p>
-          {/* Seed button deleted for production */}
         </div>
       )}
 

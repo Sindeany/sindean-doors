@@ -454,9 +454,6 @@ export default function AdminComplaints() {
     isLoading,
     refetch,
   } = trpc.complaints.list.useQuery(undefined, { refetchInterval: false });
-  const seedMutation = trpc.complaints.seed.useMutation({
-    onSuccess: () => refetch(),
-  });
   const updateMutation = trpc.complaints.updateStatus.useMutation({
     onSuccess: () => {
       refetch();
@@ -509,14 +506,13 @@ export default function AdminComplaints() {
           </div>
         )}
 
-        {/* Empty state with seed button */}
+        {/* Empty state */}
         {!isLoading && complaints.length === 0 && (
           <div className="text-center py-12">
             <AlertCircle className="w-12 h-12 mx-auto mb-3 text-gray-300" />
             <p className="text-gray-500 mb-4">
               {isRtl ? "لا توجد شكاوى بعد" : "No complaints yet"}
             </p>
-            {/* Seed button deleted for production */}
           </div>
         )}
 

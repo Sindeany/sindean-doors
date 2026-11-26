@@ -1384,12 +1384,6 @@ export default function AdminDistributors() {
   const deleteMutation = trpc.distributorsAdmin.delete.useMutation({
     onSuccess: invalidate,
   });
-  const seedMutation = trpc.distributorsAdmin.seed.useMutation({
-    onSuccess: () => {
-      toast.success("تم تحميل بيانات الموزعين التجريبيين");
-      invalidate();
-    },
-  });
 
   // مزامنة DB → state
   useEffect(() => {
@@ -1511,7 +1505,6 @@ export default function AdminDistributors() {
           <div className="flex flex-col items-center justify-center py-12 gap-3">
             <Users className="w-12 h-12 text-gray-300" />
             <p className="text-gray-500">لا يوجد موزعون مسجلون</p>
-            {/* Seed button deleted for production */}
           </div>
         )}
 

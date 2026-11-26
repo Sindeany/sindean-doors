@@ -7,6 +7,7 @@ import { db, schema } from "./db.js";
 import { eq, desc } from "drizzle-orm";
 import { router, adminProcedure } from "./trpc.js";
 import { TRPCError } from "@trpc/server";
+import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
 
 // ─── Zod schemas ─────────────────────────────────────────────
 const distInput = z.object({
@@ -149,6 +150,7 @@ export const distributorsAdminRouter = router({
 
   // بذر البيانات التجريبية
   seed: adminProcedure.mutation(async () => {
+    assertDemoSeedAllowed();
     const existing = await db.query.distributors.findFirst();
     if (existing) return { skipped: true, message: "البيانات موجودة مسبقاً" };
 

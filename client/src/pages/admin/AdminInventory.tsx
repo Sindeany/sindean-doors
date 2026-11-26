@@ -246,7 +246,6 @@ export default function AdminInventory() {
   const updateMutation  = trpc.inventory.update.useMutation({ onSuccess: invalidate });
   const deleteMutation  = trpc.inventory.delete.useMutation({ onSuccess: invalidate });
   const txMutation      = trpc.inventory.addTransaction.useMutation({ onSuccess: invalidate });
-  const seedMutation    = trpc.inventory.seed.useMutation({ onSuccess: () => { toast.success("تم تحميل البيانات التجريبية"); invalidate(); } });
 
   useEffect(() => {
     if (dbItems) {
@@ -356,7 +355,6 @@ export default function AdminInventory() {
             <Button variant="outline" size="sm" className="gap-1.5" onClick={() => refetch()}>
               <RefreshCw className="w-4 h-4" /> تحديث
             </Button>
-            {/* Seed button deleted for production */}
             <Button
               size="sm"
               className="gap-1.5 bg-green-700 hover:bg-green-800 text-white"

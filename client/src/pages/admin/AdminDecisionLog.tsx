@@ -288,9 +288,6 @@ export default function AdminDecisionLog() {
   const decisionListQ = trpc.decisionLog.list.useQuery();
   const { data: rawDecisions = [], isLoading } = decisionListQ;
   const decisions: DecisionRecord[] = rawDecisions.map(mapDbRow);
-  const seedMutation = trpc.decisionLog.seed.useMutation({
-    onSuccess: () => void decisionListQ.refetch(),
-  });
 
   // Unique admins
   const admins = useMemo(() => {
@@ -468,7 +465,6 @@ export default function AdminDecisionLog() {
           <div className="flex flex-col items-center justify-center py-24 gap-4">
             <AlertCircle className="w-12 h-12 opacity-20 text-gray-400" />
             <p className="text-gray-400 text-sm">لا توجد سجلات قرارات بعد</p>
-            {/* Seed button deleted for production */}
           </div>
         )}
 

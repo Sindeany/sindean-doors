@@ -6,6 +6,7 @@ import { z } from "zod/v4";
 import { db, schema } from "./db.js";
 import { eq, desc, and } from "drizzle-orm";
 import { router, adminProcedure, distributorProcedure } from "./trpc.js";
+import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
 
 const complaintStatusEnum = z.enum([
   "open",
@@ -220,6 +221,7 @@ export const complaintsRouter = router({
 
   // ── Seed sample complaints for testing ───────────────────────────────────
   seed: adminProcedure.mutation(async () => {
+    assertDemoSeedAllowed();
     const existing = await db.query.complaints.findMany();
     if (existing.length > 0) return { skipped: true, count: existing.length };
 

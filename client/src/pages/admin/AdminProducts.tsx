@@ -580,16 +580,6 @@ export default function AdminProducts() {
     onError: (e: any) => toast.error(e.message),
   });
 
-  const seedMutation = trpc.products.seed.useMutation({
-    onSuccess: (res: any) => {
-      toast.success(
-        `تم إضافة ${res.inserted} منتج، تم تخطي ${res.skipped} موجود مسبقاً`
-      );
-      refetch();
-    },
-    onError: (e: any) => toast.error(e.message),
-  });
-
   const filtered = (allProducts as Product[]).filter(p => {
     const matchSearch = p.name.includes(search) || p.sku.includes(search);
     const matchCat = filterCat === "all" || p.category === filterCat;
@@ -724,7 +714,6 @@ export default function AdminProducts() {
               >
                 {isRtl ? "المؤرشفة" : "Archived"}
               </button>
-              {/* Seed button deleted for production */}
               <Button
                 onClick={() => navigate("/admin/products/new")}
                 className="gap-2 text-white flex-shrink-0"
@@ -929,7 +918,6 @@ export default function AdminProducts() {
                 <p className="text-sm">
                   {isRtl ? "لا توجد منتجات" : "No products found"}
                 </p>
-                {/* Seed button deleted for production */}
               </div>
             )}
           </div>

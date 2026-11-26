@@ -6,6 +6,7 @@ import { z } from "zod/v4";
 import { eq, asc, desc, or, like } from "drizzle-orm";
 import { router, publicProcedure, adminProcedure } from "./trpc.js";
 import { db, schema } from "./db.js";
+import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
 
 // ── Cloudfront images (same as static productsData.ts) ──────────────────────
 const CDN =
@@ -958,6 +959,7 @@ export const productsRouter = router({
 
   // ── Admin: seed 12 products from static data ──────────────────────────────
   seed: adminProcedure.mutation(async () => {
+    assertDemoSeedAllowed();
     const existing = await db
       .select({ sku: schema.products.sku })
       .from(schema.products);

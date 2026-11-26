@@ -11,6 +11,7 @@ import { z } from "zod/v4";
 import { db, schema } from "./db.js";
 import { eq, desc } from "drizzle-orm";
 import { router, adminProcedure, requireStaffRole } from "./trpc.js";
+import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
 
 // ─── Zod schemas ─────────────────────────────────────────────
 const categoryEnum = z.enum([
@@ -539,6 +540,7 @@ export const inventoryRouter = router({
 
   // بذر البيانات التجريبية (للإعداد الأول فقط)
   seed: adminProcedure.mutation(async () => {
+    assertDemoSeedAllowed();
     const existing = await db.query.inventoryItems.findFirst();
     if (existing) return { skipped: true, message: "البيانات موجودة مسبقاً" };
 

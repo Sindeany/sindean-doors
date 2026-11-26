@@ -2,6 +2,7 @@ import { z } from "zod/v4";
 import { db, schema } from "./db.js";
 import { eq, desc } from "drizzle-orm";
 import { router, adminProcedure } from "./trpc.js";
+import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
 
 export const packingRouter = router({
   // ── جلب كل طلبات التغليف ─────────────────────────────────────
@@ -64,6 +65,7 @@ export const packingRouter = router({
 
   // ── بيانات تجريبية ───────────────────────────────────────────
   seed: adminProcedure.mutation(async () => {
+    assertDemoSeedAllowed();
     const now = Date.now();
     await db.insert(schema.packingOrders).values([
       {
