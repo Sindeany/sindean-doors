@@ -13,6 +13,8 @@ import {
   shopFloorAccess,
   canActOnTeam,
   autoDistribute,
+  completeTaskInput,
+  formatTaskCompletedAt,
   type FactoryTeamId,
 } from "../client/src/lib/shopFloor.js";
 import { evaluatePredecessors } from "./workOrders.router.js";
@@ -43,6 +45,7 @@ type MockWorkOrder = {
     status: string;
     completedQty?: number;
     notes?: string;
+    completedAt?: number;
   }>;
   createdAt: number;
   updatedAt: number;
@@ -679,6 +682,48 @@ describe("WorkOrders tRPC Shop Floor Procedures", () => {
     expect(updated?.progressPercent).toBe(100);
 
     // Note: door_orders and QC inspections remain decoupled
+  });
+
+  it("completeTask stores a trimmed team note and does not store a blank note", async () => {
+    const supervisor = caller(makeStaff(["production_manager"]));
+    await supervisor.workOrders.startTask({ workOrderId: 101, deptId: "laminating" });
+    await supervisor.workOrders.completeTask({
+      workOrderId: 101,
+      deptId: "laminating",
+      notes: "  تم ضبط ضغط الكبس  ",
+    });
+    const laminating = mockStore.workOrders
+      .find((workOrder) => workOrder.id === 101)
+      ?.deptTasks.find((task) => task.deptId === "laminating");
+    expect(laminating?.notes).toBe("فيلم كوري ممتاز | تم ضبط ضغط الكبس");
+    expect(typeof laminating?.completedAt).toBe("number");
+
+    await supervisor.workOrders.startTask({ workOrderId: 101, deptId: "frame_architrave" });
+    await supervisor.workOrders.completeTask({
+      workOrderId: 101,
+      deptId: "frame_architrave",
+      notes: "   ",
+    });
+    const frame = mockStore.workOrders
+      .find((workOrder) => workOrder.id === 101)
+      ?.deptTasks.find((task) => task.deptId === "frame_architrave");
+    expect(frame?.notes).toBe("");
+    expect(typeof frame?.completedAt).toBe("number");
+  });
+});
+
+describe("task completion note payload", () => {
+  it("sends a trimmed note and omits the field when the note is blank", () => {
+    expect(
+      completeTaskInput({ workOrderId: 7, deptId: "packing", notes: "  جاهز للتغليف  " })
+    ).toEqual({ workOrderId: 7, deptId: "packing", notes: "جاهز للتغليف" });
+    const empty = completeTaskInput({ workOrderId: 7, deptId: "packing", notes: "   " });
+    expect(empty).toEqual({ workOrderId: 7, deptId: "packing" });
+    expect(empty).not.toHaveProperty("notes");
+    const long = "م".repeat(2001);
+    expect(completeTaskInput({ workOrderId: 7, deptId: "packing", notes: long }).notes).toHaveLength(2000);
+    expect(formatTaskCompletedAt(1_700_000_000_000)).toEqual(expect.any(String));
+    expect(formatTaskCompletedAt(null)).toBeNull();
   });
 });
 

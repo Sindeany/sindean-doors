@@ -103,6 +103,7 @@ export interface DeptTask {
   status: WorkOrderStatus;
   completedQty: number;
   notes?: string;
+  completedAt?: number | null;
 }
 
 export interface DoorItem {

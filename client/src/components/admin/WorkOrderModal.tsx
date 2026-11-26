@@ -47,6 +47,7 @@ import type {
 import { DEPARTMENTS, WO_STATUS } from "@/pages/admin/AdminWorkOrders";
 import { commercialOrderLink } from "@/components/admin/workOrderDisplay";
 import { printWorkOrder } from "@/lib/workOrderPDF";
+import { formatTaskCompletedAt } from "@/lib/shopFloor";
 
 // ─── تبويبات النافذة ──────────────────────────────────────────
 type Tab = "overview" | "doors" | "departments" | "progress" | "timeline";
@@ -887,11 +888,19 @@ function DepartmentsTab({ wo }: { wo: WorkOrder }) {
                   </div>
                 )}
 
-              {/* Notes */}
+              {/* Notes — view only. Completion time is shown when the floor stored it. */}
               {task.notes && (
                 <div className="mt-3 flex items-start gap-2 p-3 bg-blue-50 rounded-xl">
                   <FileText className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-                  <span className="text-xs text-blue-700">{task.notes}</span>
+                  <div className="space-y-1 text-right">
+                    <div className="text-xs font-bold text-blue-900">ملاحظة {dept.labelAr}</div>
+                    <span className="text-xs text-blue-700">{task.notes}</span>
+                    {formatTaskCompletedAt(task.completedAt) && (
+                      <div className="text-[11px] text-blue-800">
+                        وقت الإتمام: {formatTaskCompletedAt(task.completedAt)}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

@@ -6,13 +6,16 @@ import { useState, useMemo, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import {
   canActOnTeam,
+  completeTaskInput,
   computeDependencyReadiness,
   FACTORY_TEAMS,
   FactoryTeamId,
+  formatTaskCompletedAt,
   mapDeptToTeam,
   shopFloorAccess,
   shopFloorDisabledReason,
   shopFloorReadinessDisplay,
+  TASK_COMPLETION_NOTE_MAX,
 } from "@/lib/shopFloor";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import StaffLayout from "@/components/admin/StaffLayout";
@@ -87,6 +90,12 @@ export default function StaffShopFloorDesk() {
   const [cuttingStickerModal, setCuttingStickerModal] = useState<{
     woNumber: string;
     doors: any[];
+  } | null>(null);
+  const [completeDraft, setCompleteDraft] = useState<{
+    workOrderId: number;
+    deptId: string;
+    teamName: string;
+    notes: string;
   } | null>(null);
 
   // Rework Desk States
@@ -165,6 +174,7 @@ export default function StaffShopFloorDesk() {
           ? "🎉 تم إنجاز المهمة واكتمال جميع مهام أمر التشغيل بالكامل!"
           : "تم تسجيل إنجاز المهمة بنجاح"
       );
+      setCompleteDraft(null);
       utils.workOrders.floorQueue.invalidate();
       utils.workOrders.list.invalidate();
     },
@@ -596,8 +606,16 @@ export default function StaffShopFloorDesk() {
                                 </p>
 
                                 {task.notes && (
-                                  <div className="text-[11px] text-amber-800 bg-amber-50 px-2.5 py-1 rounded border border-amber-200 inline-block mt-1">
-                                    ملاحظات: {task.notes}
+                                  <div className="text-[11px] text-amber-900 bg-amber-50 px-2.5 py-1.5 rounded border border-amber-200 mt-1 space-y-0.5">
+                                    <div className="font-bold">
+                                      ملاحظة {teamMeta?.nameAr ?? task.deptId}
+                                    </div>
+                                    <div>{task.notes}</div>
+                                    {formatTaskCompletedAt(task.completedAt) && (
+                                      <div className="text-amber-800">
+                                        وقت الإتمام: {formatTaskCompletedAt(task.completedAt)}
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -647,9 +665,11 @@ export default function StaffShopFloorDesk() {
                                   <Button
                                     size="sm"
                                     onClick={() =>
-                                      completeTaskMutation.mutate({
+                                      setCompleteDraft({
                                         workOrderId: ord.id,
                                         deptId: task.deptId,
+                                        teamName: teamMeta?.nameAr ?? task.deptId,
+                                        notes: "",
                                       })
                                     }
                                     disabled={!task.canAct || completeTaskMutation.isPending}
@@ -1010,6 +1030,66 @@ export default function StaffShopFloorDesk() {
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>طباعة الملصقات</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {completeDraft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-slate-200 text-right">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">إتمام مهمة {completeDraft.teamName}</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  ملاحظة الفريق اختيارية. تُحفظ مع المهمة وتظهر لبقية الأقسام.
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setCompleteDraft(null)}>
+                إلغاء
+              </Button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-800" htmlFor="task-completion-note">
+                ملاحظة الفريق
+              </label>
+              <Textarea
+                id="task-completion-note"
+                value={completeDraft.notes}
+                maxLength={TASK_COMPLETION_NOTE_MAX}
+                onChange={(event) =>
+                  setCompleteDraft((current) =>
+                    current ? { ...current, notes: event.target.value.slice(0, TASK_COMPLETION_NOTE_MAX) } : current
+                  )
+                }
+                placeholder="ملاحظة اختيارية عن التنفيذ"
+                rows={4}
+                className="text-xs leading-relaxed"
+              />
+              <p className="text-[11px] text-slate-500">
+                {completeDraft.notes.length} / {TASK_COMPLETION_NOTE_MAX}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button variant="outline" size="sm" onClick={() => setCompleteDraft(null)}>
+                إلغاء
+              </Button>
+              <Button
+                size="sm"
+                disabled={completeTaskMutation.isPending}
+                onClick={() =>
+                  completeTaskMutation.mutate(
+                    completeTaskInput({
+                      workOrderId: completeDraft.workOrderId,
+                      deptId: completeDraft.deptId,
+                      notes: completeDraft.notes,
+                    })
+                  )
+                }
+                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              >
+                <Check className="w-4 h-4" />
+                <span>{completeTaskMutation.isPending ? "جارٍ الحفظ..." : "تأكيد الإتمام"}</span>
               </Button>
             </div>
           </div>

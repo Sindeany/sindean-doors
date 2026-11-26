@@ -46,6 +46,8 @@ export type TaskJson = {
   status: "draft" | "issued" | "in_progress" | "completed" | "on_hold" | "cancelled";
   completedQty?: number;
   notes?: string;
+  /** Epoch millis recorded when the team completes the task. Absent on older tasks. */
+  completedAt?: number;
 };
 
 export function mapDeptToTeam(deptId: string): string {
@@ -356,6 +358,7 @@ export const workOrdersRouter = router({
             startDate: t.startDate ?? wo.startDate,
             dueDate: t.dueDate ?? wo.dueDate,
             notes: t.notes ?? "",
+            completedAt: typeof t.completedAt === "number" ? t.completedAt : null,
             canAct,
           });
         }
@@ -487,7 +490,7 @@ export const workOrdersRouter = router({
           workOrderId: z.number().int().positive(),
           deptId: z.string().min(1),
           completedQty: z.number().int().min(0).optional(),
-          notes: z.string().optional(),
+          notes: z.string().max(2000).optional(),
         })
         .strict()
     )
@@ -552,6 +555,7 @@ export const workOrdersRouter = router({
 
         targetTask.status = "completed";
         targetTask.completedQty = completedQty;
+        targetTask.completedAt = Date.now();
         if (input.notes && input.notes.trim()) {
           targetTask.notes = targetTask.notes
             ? `${targetTask.notes} | ${input.notes.trim()}`

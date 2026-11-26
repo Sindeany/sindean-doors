@@ -406,3 +406,27 @@ export function autoDistribute(
 
   return tasks;
 }
+
+export const TASK_COMPLETION_NOTE_MAX = 2000;
+
+/** Payload for workOrders.completeTask. A blank note is omitted so it is not stored. */
+export function completeTaskInput(input: {
+  workOrderId: number;
+  deptId: string;
+  notes: string;
+}): { workOrderId: number; deptId: string; notes?: string } {
+  const notes = input.notes.trim().slice(0, TASK_COMPLETION_NOTE_MAX);
+  if (!notes) return { workOrderId: input.workOrderId, deptId: input.deptId };
+  return { workOrderId: input.workOrderId, deptId: input.deptId, notes };
+}
+
+/** Arabic clock time for a stored completion instant. Missing or invalid values stay hidden. */
+export function formatTaskCompletedAt(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("ar-SA", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
