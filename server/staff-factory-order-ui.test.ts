@@ -10,6 +10,7 @@ import {
   ORDERS_CREATE_KEYS,
   SERVER_OWNED_CREATE_FIELDS,
   applyCatalogProduct,
+  syncFactoryOrderTotal,
   canCreateFactoryOrder,
   applyCatalogDefaults,
   catalogDefaultSelections,
@@ -375,6 +376,20 @@ describe("catalog configuration", () => {
     expect(next.basePrice).toBe("1450");
     expect(next.totalPrice).toBe("");
     expect(next).not.toHaveProperty("canonicalNumber");
+    const typed = applyCatalogProduct({ ...emptyFactoryOrderForm(), basePrice: "900" }, {
+      id: "4",
+      name: "باب",
+      basePrice: 1450,
+    });
+    expect(typed.basePrice).toBe("900");
+  });
+
+  it("fills the line total until the staff member edits it", () => {
+    const priced = { ...emptyFactoryOrderForm(), basePrice: "1450", totalDoors: "2", totalPrice: "" };
+    expect(syncFactoryOrderTotal(priced, false).totalPrice).toBe("2900");
+    const manual = syncFactoryOrderTotal({ ...priced, totalPrice: "3000" }, true);
+    expect(manual.totalPrice).toBe("3000");
+    expect(syncFactoryOrderTotal(manual, false).totalPrice).toBe("2900");
   });
 });
 

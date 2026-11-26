@@ -2,7 +2,7 @@
  * AdminProductOptions — لوحة تحكم إدارة خيارات طلب الباب
  * تتيح: تفعيل/تعطيل الأقسام والمجموعات والقيم، تحديد الإلزامية، تعديل الأسعار، إضافة خيارات جديدة
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Settings, ToggleLeft, ToggleRight, DollarSign, Plus, Trash2,
   ChevronDown, ChevronUp, Eye, EyeOff, Lock, Unlock,
@@ -22,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { mergeMissingCatalogTemplate, type CatalogTemplateAddition } from "@/lib/catalogTemplateMerge";
 import {
   DEFAULT_SECTIONS,
   productOptionsStore,
@@ -665,6 +666,12 @@ export default function AdminProductOptions() {
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [confirmCreate, setConfirmCreate] = useState(false);
   const [confirmReload, setConfirmReload] = useState(false);
+  const [templateMerge, setTemplateMerge] = useState<
+    | null
+    | { kind: "current" }
+    | { kind: "confirm"; additions: CatalogTemplateAddition[]; next: Section[] }
+  >(null);
+  const pendingTemplateMerge = useRef<Section[] | null>(null);
   const [reloading, setReloading] = useState(false);
   const sectionSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
@@ -790,6 +797,23 @@ export default function AdminProductOptions() {
     toast.success("تم إضافة القسم الجديد");
   };
 
+  const previewTemplateMerge = () => {
+    const result = mergeMissingCatalogTemplate(sections, DEFAULT_SECTIONS);
+    if (result.additions.length === 0) {
+      setTemplateMerge({ kind: "current" });
+      return;
+    }
+    pendingTemplateMerge.current = result.sections;
+    setTemplateMerge({ kind: "confirm", additions: result.additions, next: result.sections });
+  };
+
+  const applyTemplateMerge = () => {
+    const next = pendingTemplateMerge.current;
+    pendingTemplateMerge.current = null;
+    if (next) productOptionsStore.hydrate(next);
+    setTemplateMerge(null);
+  };
+
   const handleReset = () => {
     if (confirm("هل تريد إعادة ضبط جميع الخيارات للإعدادات الافتراضية؟ سيتم فقدان جميع التعديلات.")) {
       store3.resetToDefaults();
@@ -819,13 +843,27 @@ export default function AdminProductOptions() {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={handleReset}
+              type="button"
+              onClick={previewTemplateMerge}
               disabled={view !== "ready"}
-              className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 rounded-xl text-sm text-gray-600 hover:border-red-300 hover:text-red-600 transition-colors disabled:opacity-60"
+              className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 rounded-xl text-sm text-gray-700 hover:border-oak/40 hover:text-oak transition-colors disabled:opacity-60"
             >
-              <RotateCcw className="w-4 h-4" />
-              إعادة الضبط
+              <Plus className="w-4 h-4" />
+              إضافة الخيارات الجديدة من القالب
             </button>
+            <div className="flex flex-col items-end gap-1">
+              <button
+                onClick={handleReset}
+                disabled={view !== "ready"}
+                className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 rounded-xl text-sm text-gray-600 hover:border-red-300 hover:text-red-600 transition-colors disabled:opacity-60"
+              >
+                <RotateCcw className="w-4 h-4" />
+                إعادة الضبط
+              </button>
+              <p className="max-w-[16rem] text-right text-[11px] leading-4 text-amber-800">
+                يستبدل الكتالوج كاملاً ويمسح تخصيصات الإدارة
+              </p>
+            </div>
             <button
               onClick={handleSave}
               disabled={saveDisabled}
@@ -990,6 +1028,46 @@ export default function AdminProductOptions() {
         )}
         </>
         )}
+
+        <AlertDialog
+          open={templateMerge !== null}
+          onOpenChange={(open) => {
+            if (!open) setTemplateMerge(null);
+          }}
+        >
+          <AlertDialogContent dir="rtl">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {templateMerge?.kind === "confirm" ? "إضافة الخيارات الجديدة من القالب؟" : "الكتالوج محدَّث"}
+              </AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="text-sm text-muted-foreground">
+                  {templateMerge?.kind === "confirm" ? (
+                    <>
+                      <p>ستُضاف هذه المجموعات فقط. المجموعات والقيم الحالية تبقى كما هي.</p>
+                      <ul className="mt-2 list-disc pr-4 text-right">
+                        {templateMerge.additions.map((item) => (
+                          <li key={`${item.sectionId}:${item.groupId}`}>
+                            {item.sectionAdded ? `قسم ${item.sectionLabel} — ` : `${item.sectionLabel} — `}
+                            {item.groupLabel}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p>الكتالوج محدَّث</p>
+                  )}
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter className="gap-2 sm:justify-start">
+              <AlertDialogCancel>إغلاق</AlertDialogCancel>
+              {templateMerge?.kind === "confirm" && (
+                <AlertDialogAction onClick={applyTemplateMerge}>إضافة إلى المحرر</AlertDialogAction>
+              )}
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <AlertDialog open={confirmCreate} onOpenChange={setConfirmCreate}>
           <AlertDialogContent dir="rtl">

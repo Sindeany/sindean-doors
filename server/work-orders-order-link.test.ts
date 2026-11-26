@@ -9,8 +9,10 @@ import { getTableName } from "drizzle-orm";
 import {
   assertSubmittableOrderId,
   isLinkableCommercialOrder,
+  activeWorkOrderDoorCount,
   isWorkOrderEligibleOrder,
   orderSelectionError,
+  remainingContractDoors,
   parseOrderIdInput,
 } from "@/components/admin/workOrderLink";
 
@@ -288,6 +290,18 @@ describe("work order wizard order selection", () => {
     ]) {
       expect(isWorkOrderEligibleOrder(order)).toBe(false);
     }
+  });
+
+  it("counts remaining contract doors from active work orders only", () => {
+    const workOrders = [
+      { orderId: 4, status: "issued", totalDoors: 3 },
+      { orderId: 4, status: "cancelled", totalDoors: 9 },
+      { orderId: 5, status: "in_progress", totalDoors: 2 },
+    ];
+    expect(activeWorkOrderDoorCount(4, workOrders)).toBe(3);
+    expect(remainingContractDoors(10, 3)).toBe(7);
+    expect(remainingContractDoors(3, 3)).toBe(0);
+    expect(remainingContractDoors(null, 0)).toBeNull();
   });
 
   it("wires the selected orderId into the existing four-step wizard", () => {

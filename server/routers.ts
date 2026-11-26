@@ -17,7 +17,9 @@ import {
   commercialConflictFromDatabaseError,
   deleteDoorOrderIfEligible,
   type CommercialCommand,
+  legacyFrameColorNotes,
   manufacturingApprovalProblems,
+  manufacturingSpecContext,
 } from "./commercial-order-lifecycle.js";
 import { suppliersRouter } from "./suppliers.router.js";
 import { rfqRouter } from "./rfq.router.js";
@@ -335,28 +337,32 @@ const ordersRouter = router({
           }
           return true;
         })
-        .map((row) => ({
-          id: row.id,
-          canonicalNumber: row.canonicalNumber,
-          customerName: row.customerName,
-          customerPhone: row.customerPhone,
-          customerEmail: row.customerEmail,
-          productId: row.productId,
-          productName: row.productName,
-          totalDoors: row.totalDoors,
-          basePrice: row.basePrice,
-          totalPrice: row.totalPrice,
-          commercialStatus: row.commercialStatus,
-          materialState: row.materialState,
-          acceptedTotalMinor: row.acceptedTotalMinor ? row.acceptedTotalMinor.toString() : null,
-          approvedBomRuleSetId: row.approvedBomRuleSetId,
-          dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
-          selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
-          notes: row.notes ?? null,
-          manufacturingProblems: manufacturingApprovalProblems(row),
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-        }));
+        .map((row) => {
+          const specContext = manufacturingSpecContext(row.commercialStatus);
+          return {
+            id: row.id,
+            canonicalNumber: row.canonicalNumber,
+            customerName: row.customerName,
+            customerPhone: row.customerPhone,
+            customerEmail: row.customerEmail,
+            productId: row.productId,
+            productName: row.productName,
+            totalDoors: row.totalDoors,
+            basePrice: row.basePrice,
+            totalPrice: row.totalPrice,
+            commercialStatus: row.commercialStatus,
+            materialState: row.materialState,
+            acceptedTotalMinor: row.acceptedTotalMinor ? row.acceptedTotalMinor.toString() : null,
+            approvedBomRuleSetId: row.approvedBomRuleSetId,
+            dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
+            selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
+            notes: row.notes ?? null,
+            manufacturingProblems: manufacturingApprovalProblems(row, specContext),
+            legacyNotes: legacyFrameColorNotes(row, specContext),
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          };
+        });
     }),
 
   commercialDetails: requireAnyStaffRole(["admin", "sales_coordinator", "sales_person"])
@@ -385,6 +391,7 @@ const ordersRouter = router({
         };
       }
 
+      const specContext = manufacturingSpecContext(order.commercialStatus);
       return {
         id: order.id,
         canonicalNumber: order.canonicalNumber,
@@ -403,8 +410,8 @@ const ordersRouter = router({
         dimensions: typeof order.dimensions === "string" ? JSON.parse(order.dimensions || "{}") : order.dimensions,
         selections: typeof order.selections === "string" ? JSON.parse(order.selections || "{}") : order.selections,
         notes: order.notes ?? null,
-        // Same rule as orders.approve and workOrders.create: the desk shows exactly what blocks them.
-        manufacturingProblems: manufacturingApprovalProblems(order),
+        manufacturingProblems: manufacturingApprovalProblems(order, specContext),
+        legacyNotes: legacyFrameColorNotes(order, specContext),
         bomReadiness,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,

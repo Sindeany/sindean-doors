@@ -410,6 +410,7 @@ export function applyCatalogProduct(
     productName: product.name.trim(),
   };
   if (
+    form.basePrice.trim() === "" &&
     Number.isInteger(product.basePrice) &&
     product.basePrice >= 0 &&
     product.basePrice <= PRICE_MAX
@@ -417,6 +418,18 @@ export function applyCatalogProduct(
     next.basePrice = String(product.basePrice);
   }
   return next;
+}
+
+/** Fills the line total from price × doors until the staff member edits the total by hand. */
+export function syncFactoryOrderTotal(
+  form: FactoryOrderFormInput,
+  totalEditedManually: boolean
+): FactoryOrderFormInput {
+  if (totalEditedManually) return form;
+  const computed = suggestedLineTotal(form.basePrice, form.totalDoors);
+  const totalPrice = computed ?? "";
+  if (form.totalPrice === totalPrice) return form;
+  return { ...form, totalPrice };
 }
 
 export function suggestedLineTotal(basePrice: string, totalDoors: string): string | null {

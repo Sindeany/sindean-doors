@@ -10,7 +10,11 @@ import {
   jsonRecord,
 } from "../shared/order-specification.js";
 import { draftTotalMinorFromWholeSar, paymentWorklistAction } from "./advance-payment.js";
-import { manufacturingApprovalProblems } from "./commercial-order-lifecycle.js";
+import {
+  legacyFrameColorNotes,
+  manufacturingApprovalProblems,
+  manufacturingSpecContext,
+} from "./commercial-order-lifecycle.js";
 import { minorToSarInput, parseSarToMinor } from "../client/src/lib/staffOrderPayment.js";
 
 const catalog = [
@@ -78,6 +82,30 @@ describe("G: manufacturing-mandatory specification at approval", () => {
   it("never treats the structural opening height as the door leaf height", () => {
     const problems = manufacturingApprovalProblems({ ...good, dimensions: { width: 90, opening_height: 215 } });
     expect(problems.join(" ")).toContain("طول الدرفة");
+  });
+
+  it("keeps a missing frame color as an approval block while the order is still in review", () => {
+    const order = { ...good, selections: { color_choice: "beige" } };
+    for (const status of ["draft", "coordinator_review", "admin_review"] as const) {
+      const context = manufacturingSpecContext(status);
+      expect(context).toBe("approval");
+      expect(manufacturingApprovalProblems(order, context).join(" ")).toContain("frame_color");
+      expect(legacyFrameColorNotes(order, context)).toEqual([]);
+    }
+  });
+
+  it("does not treat a missing frame color as a manufacturing block after approval, and records a legacy note", () => {
+    const order = { ...good, selections: { color_choice: "beige" } };
+    const context = manufacturingSpecContext("approved");
+    expect(context).toBe("work_order");
+    expect(manufacturingApprovalProblems(order, context)).toEqual([]);
+    expect(legacyFrameColorNotes(order, context)).toEqual([
+      "لون الإطار غير محدد في هذا الطلب (اعتُمد قبل إضافة الحقل) — يحدده مدير الإنتاج عند إصدار أمر التشغيل",
+    ]);
+    expect(manufacturingSpecContext("cancelled")).toBe("work_order");
+    expect(
+      legacyFrameColorNotes({ selections: { color_choice: "beige", frame_color: "white" } }, context)
+    ).toEqual([]);
   });
 });
 

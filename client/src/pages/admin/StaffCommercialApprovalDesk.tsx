@@ -346,7 +346,8 @@ export default function StaffCommercialApprovalDesk() {
                         <div className="text-xs text-slate-700 font-medium truncate">{ord.customerName}</div>
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
                           <span>
-                            {ord.productName} ({ord.totalDoors} أبواب)
+                            {ord.productName}
+                            {typeof ord.totalDoors === "number" ? ` (${arabicDoorCount(ord.totalDoors)})` : ""}
                           </span>
                           <span className="font-bold text-slate-900 font-mono">
                             {ord.totalPrice.toLocaleString()} ر.س
@@ -484,6 +485,7 @@ export default function StaffCommercialApprovalDesk() {
                       notes={activeOrder.notes}
                       source={specificationSourceFor(activeOrder.commercialStatus, activeOrder.materialState)}
                       manufacturingProblems={activeOrder.manufacturingProblems}
+                      legacyNotes={activeOrder.legacyNotes}
                     />
 
                     {/* Prerequisites & BOM Readiness Checklist */}

@@ -173,18 +173,38 @@ describe("exact SAR to halala conversion", () => {
     expect(parseSarToMinor("0.001")).toEqual({ ok: false, code: "too_many_decimals" });
   });
 
+  it("accepts whole riyals, one decimal, thousands separators, and Arabic-Indic digits", () => {
+    expect(parseSarToMinor("1250")).toEqual({ ok: true, minor: "125000" });
+    expect(parseSarToMinor("1250.5")).toEqual({ ok: true, minor: "125050" });
+    expect(parseSarToMinor("1250.50")).toEqual({ ok: true, minor: "125050" });
+    expect(parseSarToMinor("1,250.50")).toEqual({ ok: true, minor: "125050" });
+    expect(parseSarToMinor("1,250.5")).toEqual({ ok: true, minor: "125050" });
+    expect(parseSarToMinor("1,000.00")).toEqual({ ok: true, minor: "100000" });
+    expect(parseSarToMinor("١٢٥٠")).toEqual({ ok: true, minor: "125000" });
+    expect(parseSarToMinor("10")).toEqual({ ok: true, minor: "1000" });
+    expect(parseSarToMinor("10.5")).toEqual({ ok: true, minor: "1050" });
+  });
+
+  it("rejects a second decimal separator, extra fraction digits, negatives, and other characters", () => {
+    expect(parseSarToMinor("1250.505")).toEqual({ ok: false, code: "too_many_decimals" });
+    expect(parseSarToMinor("1,250.500")).toEqual({ ok: false, code: "too_many_decimals" });
+    expect(parseSarToMinor("1250.5.0")).toEqual({ ok: false, code: "malformed" });
+    expect(parseSarToMinor("10.50.1")).toEqual({ ok: false, code: "malformed" });
+    expect(parseSarToMinor("-1250")).toEqual({ ok: false, code: "negative" });
+    expect(parseSarToMinor("-1,250.50")).toEqual({ ok: false, code: "negative" });
+    expect(parseSarToMinor("1250 ريال")).toEqual({ ok: false, code: "malformed" });
+    expect(parseSarToMinor("12a50")).toEqual({ ok: false, code: "malformed" });
+    expect(parseSarToMinor("1 250.00")).toEqual({ ok: false, code: "malformed" });
+  });
+
   it("rejects malformed input", () => {
     for (const bad of [
-      "10",
-      "10.5",
       "10.",
       ".50",
-      "1,000.00",
       "1 000.00",
       "abc",
       "1e3",
       "1e3.00",
-      "10.50.1",
       "+5.00",
       "007.50",
       "NaN",
@@ -282,10 +302,11 @@ describe("payment form validation", () => {
 
   it("validates the accepted total with the same exact parser", () => {
     expect(validateAcceptedTotalForm("1500.00")).toEqual({ ok: true, amountMinor: "150000" });
+    expect(validateAcceptedTotalForm("15")).toEqual({ ok: true, amountMinor: "1500" });
     const bad = validateAcceptedTotalForm("0.00");
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.error).toMatch(ARABIC);
-    expect(validateAcceptedTotalForm("15").ok).toBe(false);
+    expect(validateAcceptedTotalForm("15.555").ok).toBe(false);
   });
 });
 

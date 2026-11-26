@@ -54,6 +54,32 @@ export function isWorkOrderEligibleOrder(order: {
   );
 }
 
+/** Doors already covered by work orders that are not cancelled. Display aid; the server repeats the check. */
+export function activeWorkOrderDoorCount(
+  orderId: number,
+  workOrders: ReadonlyArray<{ orderId: number | null; status: string; totalDoors: number | null }>
+): number {
+  let active = 0;
+  for (const workOrder of workOrders) {
+    if (workOrder.orderId !== orderId || workOrder.status === "cancelled") continue;
+    if (
+      typeof workOrder.totalDoors === "number" &&
+      Number.isInteger(workOrder.totalDoors) &&
+      workOrder.totalDoors > 0
+    ) {
+      active += workOrder.totalDoors;
+    }
+  }
+  return active;
+}
+
+/** Contract doors still waiting for a work order. Null when the contract count itself is unusable. */
+export function remainingContractDoors(totalDoors: unknown, activeWorkOrderDoors: number): number | null {
+  if (typeof totalDoors !== "number" || !Number.isInteger(totalDoors) || totalDoors <= 0) return null;
+  if (!Number.isInteger(activeWorkOrderDoors) || activeWorkOrderDoors < 0) return null;
+  return totalDoors - activeWorkOrderDoors;
+}
+
 export function assertSubmittableOrderId(orderId: unknown): number {
   const message = orderSelectionError(orderId);
   if (message !== null || typeof orderId !== "number") {

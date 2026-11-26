@@ -117,29 +117,6 @@ const EMPTY_DOOR: DoorItem = {
   specialReqs: "",
 };
 
-// ─── خيارات الحقول ────────────────────────────────────────────
-const COLORS = [
-  "White",
-  "Ivory",
-  "Beige",
-  "Light Grey",
-  "Dark Grey",
-  "Black",
-  "Walnut",
-  "Oak",
-  "Teak",
-  "Gold",
-  "Bronze",
-];
-const LOCK_TYPES = [
-  "Mortise",
-  "Cylindrical",
-  "Deadbolt",
-  "Smart Lock",
-  "Magnetic",
-];
-const HINGE_TYPES = ["3 مفصلات", "4 مفصلات", "مفصلات مخفية", "مفصلات بيانو"];
-
 // ─── حساب توزيع الأقسام تلقائياً ─────────────────────────────
 export function autoDistribute(
   doors: DoorItem[],
@@ -660,11 +637,6 @@ function Step1POData({
 }
 
 // ─── خطوة 2: جدول الأبواب ─────────────────────────────────────
-function catalogOptions(catalog: readonly string[], current: string): string[] {
-  if (current && !catalog.includes(current)) return [current, ...catalog];
-  return [...catalog];
-}
-
 type ServerDoorSpec = {
   model: string;
   width: number;
@@ -1069,22 +1041,12 @@ function Step2Doors({
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             لون الباب
                           </label>
-                          <select
-                            value={door.doorColor}
-                            disabled
+                          <div
+                            className="text-sm font-bold text-gray-900 py-2"
                             title={door.doorColor || "يُشتق من الطلب المعتمد على الخادم"}
-                            onChange={e =>
-                              updateDoor(i, { doorColor: e.target.value })
-                            }
-                            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            <option value="">يلزم الاختيار</option>
-                            {catalogOptions(COLORS, door.doorColor).map(c => (
-                              <option key={c} value={c}>
-                                {catalogLabel.label(c)}
-                              </option>
-                            ))}
-                          </select>
+                            {door.doorColor ? catalogLabel.label(door.doorColor) : "—"}
+                          </div>
                         </div>
                         {/* Frame Color */}
                         <div>
@@ -1125,44 +1087,24 @@ function Step2Doors({
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             نوع القفل
                           </label>
-                          <select
-                            value={door.lockType}
-                            disabled
+                          <div
+                            className="text-sm font-bold text-gray-900 py-2"
                             title={door.lockType || "يُشتق من الطلب المعتمد على الخادم"}
-                            onChange={e =>
-                              updateDoor(i, { lockType: e.target.value })
-                            }
-                            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            <option value="">يلزم الاختيار</option>
-                            {catalogOptions(LOCK_TYPES, door.lockType).map(l => (
-                              <option key={l} value={l}>
-                                {catalogLabel.label(l)}
-                              </option>
-                            ))}
-                          </select>
+                            {door.lockType ? catalogLabel.label(door.lockType) : "—"}
+                          </div>
                         </div>
                         {/* Hinge */}
                         <div>
                           <label className="block text-xs font-bold text-gray-600 mb-1">
                             نوع المفصلات
                           </label>
-                          <select
-                            value={door.hingeType}
-                            disabled
+                          <div
+                            className="text-sm font-bold text-gray-900 py-2"
                             title={door.hingeType || "يُشتق من الطلب المعتمد على الخادم"}
-                            onChange={e =>
-                              updateDoor(i, { hingeType: e.target.value })
-                            }
-                            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-right appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
                           >
-                            <option value="">يلزم الاختيار</option>
-                            {catalogOptions(HINGE_TYPES, door.hingeType).map(h => (
-                              <option key={h} value={h}>
-                                {catalogLabel.label(h)}
-                              </option>
-                            ))}
-                          </select>
+                            {door.hingeType ? catalogLabel.label(door.hingeType) : "—"}
+                          </div>
                         </div>
                         {/* Quantity */}
                         <div>

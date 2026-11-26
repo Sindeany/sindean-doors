@@ -76,7 +76,7 @@ export type SarErrorCode =
 export const SAR_ERROR_MESSAGES: Record<SarErrorCode, string> = {
   empty: "أدخل المبلغ بالريال",
   negative: "المبلغ لا يمكن أن يكون سالباً",
-  malformed: "صيغة المبلغ غير صحيحة. اكتب المبلغ بخانتين عشريتين، مثال: 1500.00",
+  malformed: "صيغة المبلغ غير صحيحة. مثال: 1500 أو 1500.50",
   too_many_decimals: "لا يُقبل أكثر من خانتين عشريتين (هللة واحدة هي أصغر وحدة)",
   zero: "المبلغ يجب أن يكون أكبر من صفر",
   overflow: "المبلغ يتجاوز الحد المسموح به",
@@ -103,10 +103,13 @@ function toLatinDigits(text: string): string {
   return out;
 }
 
+const GROUPED_WHOLE = /^(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)$/;
+
 /**
- * Strict two-decimal SAR text to halala text.
- * "10.50" -> "1050". Rejects empty, negative, malformed, zero, more than two
- * decimals, and values above the signed 64-bit ceiling. Only strings and BigInt.
+ * SAR text to halala text. Accepts a whole amount, one decimal, or two decimals,
+ * optional thousands commas, and Arabic-Indic digits. Rejects a second decimal
+ * separator, more than two decimal places, negatives, and any other character.
+ * "1250" -> "125000", "1250.5" -> "125050". Only strings and BigInt.
  */
 export function parseSarToMinor(
   input: string
@@ -114,10 +117,19 @@ export function parseSarToMinor(
   const text = toLatinDigits(input.trim());
   if (!text) return { ok: false, code: "empty" };
   if (text.startsWith("-")) return { ok: false, code: "negative" };
-  if (/^\d+\.\d{3,}$/.test(text)) return { ok: false, code: "too_many_decimals" };
-  const match = /^(0|[1-9]\d*)\.(\d{2})$/.exec(text);
-  if (!match) return { ok: false, code: "malformed" };
-  const minor = BigInt(`${match[1]}${match[2]}`);
+  if ((text.match(/\./g) ?? []).length > 1) return { ok: false, code: "malformed" };
+
+  const dot = text.indexOf(".");
+  const wholePart = dot === -1 ? text : text.slice(0, dot);
+  const fractionPart = dot === -1 ? "" : text.slice(dot + 1);
+  if (dot !== -1 && fractionPart.length === 0) return { ok: false, code: "malformed" };
+  if (fractionPart !== "" && !/^\d+$/.test(fractionPart)) return { ok: false, code: "malformed" };
+  if (fractionPart.length > 2) return { ok: false, code: "too_many_decimals" };
+  if (!GROUPED_WHOLE.test(wholePart)) return { ok: false, code: "malformed" };
+
+  const wholeDigits = wholePart.replace(/,/g, "");
+  const fractionDigits = `${fractionPart}00`.slice(0, 2);
+  const minor = BigInt(`${wholeDigits}${fractionDigits}`);
   if (minor === 0n) return { ok: false, code: "zero" };
   if (minor > MAX_MINOR_UNITS) return { ok: false, code: "overflow" };
   return { ok: true, minor: minor.toString(10) };

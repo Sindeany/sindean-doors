@@ -1,4 +1,4 @@
-import { deriveApprovedSpec } from "./work-order-spec.js";
+import { deriveApprovedSpec, type SpecContext } from "./work-order-spec.js";
 import { and, eq, ne } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
@@ -553,16 +553,19 @@ export async function deleteDoorOrderIfEligible(
 
 /**
  * Problems that make an order impossible to manufacture. Shared by approval (hard refusal) and the
- * review desks (display). Uses deriveApprovedSpec in the approval context, the same rule a new order
- * must pass before it can be approved. Work-order creation uses the work_order context, which only
- * waives a missing frame_color for orders approved before that field existed.
+ * review desks (display). The default context is approval: the same rule a new order must pass
+ * before it can be approved. Work-order creation, and the display of an order that is already
+ * approved, use the work_order context, which only waives a missing frame_color.
  */
-export function manufacturingApprovalProblems(order: {
-  productName: unknown;
-  totalDoors: unknown;
-  dimensions: unknown;
-  selections: unknown;
-}): string[] {
+export function manufacturingApprovalProblems(
+  order: {
+    productName: unknown;
+    totalDoors: unknown;
+    dimensions: unknown;
+    selections: unknown;
+  },
+  context: SpecContext = "approval"
+): string[] {
   const problems: string[] = [];
   if (
     typeof order.totalDoors !== "number" ||
@@ -571,11 +574,53 @@ export function manufacturingApprovalProblems(order: {
   ) {
     problems.push("عدد الأبواب غير محدد كعدد صحيح موجب");
   }
-  const spec = deriveApprovedSpec({
-    productName: order.productName,
-    dimensions: order.dimensions,
-    selections: order.selections,
-  });
+  const spec = deriveApprovedSpec(
+    {
+      productName: order.productName,
+      dimensions: order.dimensions,
+      selections: order.selections,
+    },
+    context
+  );
   if (!spec.ok) problems.push(...spec.problems);
   return problems;
+}
+
+/** Display context. Draft and review stay on the approval gate. Approved orders and later use the work-order gate. */
+export function manufacturingSpecContext(commercialStatus: string | null | undefined): SpecContext {
+  if (commercialStatus === "approved" || commercialStatus === "cancelled") return "work_order";
+  return "approval";
+}
+
+export const LEGACY_FRAME_COLOR_NOTE =
+  "لون الإطار غير محدد في هذا الطلب (اعتُمد قبل إضافة الحقل) — يحدده مدير الإنتاج عند إصدار أمر التشغيل";
+
+function selectionRecord(value: unknown): Record<string, unknown> | null {
+  let candidate = value;
+  if (typeof candidate === "string") {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  }
+  if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+  return candidate as Record<string, unknown>;
+}
+
+/**
+ * Display-only. An approved order with no frame_color was accepted before that field existed.
+ * It is not a manufacturing block: work-order creation still asks production to choose the color.
+ */
+export function legacyFrameColorNotes(
+  order: { selections: unknown },
+  context: SpecContext
+): string[] {
+  if (context !== "work_order") return [];
+  const selections = selectionRecord(order.selections);
+  if (!selections) return [];
+  const raw = Object.prototype.hasOwnProperty.call(selections, "frame_color") ? selections.frame_color : undefined;
+  const missing = raw == null || (typeof raw === "string" && raw.trim() === "");
+  if (!missing) return [];
+  return [LEGACY_FRAME_COLOR_NOTE];
 }

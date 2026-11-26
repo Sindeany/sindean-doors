@@ -3,12 +3,18 @@
 // توجيه أقسام المصنع: خط الأبواب، خط الإطارات، قسم الإكسسوارات
 // تحديد الكميات الدقيقة لكل مرحلة إنتاجية
 // ============================================================
-import { useState, useRef } from "react";
+import { useMemo, useState, useRef } from "react";
 import { useLocation, useSearch, Link } from "wouter";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
+import { arabicDoorCount } from "@/lib/arabicDoorCount";
+import {
+  activeWorkOrderDoorCount,
+  isWorkOrderEligibleOrder,
+  remainingContractDoors,
+} from "@/components/admin/workOrderLink";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wrench,
@@ -370,7 +376,9 @@ function WorkOrderCard({
           <div className="text-xs text-gray-500 truncate">
             {wo.distributorName}
           </div>
-          <div className="text-xs text-gray-400 mt-0.5">رقم الطلب: {wo.poNumber}</div>
+          <div className="text-xs text-gray-400 mt-0.5">
+            رقم الطلب: <span dir="ltr" className="whitespace-nowrap">{wo.poNumber}</span>
+          </div>
         </div>
         <div className="text-left flex-shrink-0">
           <div className="text-sm font-bold text-gray-900">
@@ -571,6 +579,96 @@ function WorkOrderRow({ wo, onClick }: { wo: WorkOrder; onClick: () => void }) {
   );
 }
 
+function ApprovedOrdersAwaitingWorkOrder({
+  enabled,
+  workOrders,
+  workOrdersLoading,
+  workOrdersError,
+  onCreate,
+}: {
+  enabled: boolean;
+  workOrders: ReadonlyArray<{ orderId: number | null; status: string; totalDoors: number | null }>;
+  workOrdersLoading: boolean;
+  workOrdersError: boolean;
+  onCreate: (orderId: number) => void;
+}) {
+  const ordersQuery = trpc.orders.list.useQuery(undefined, {
+    enabled,
+    retry: false,
+  });
+  const waiting = useMemo(() => {
+    const rows = ordersQuery.data ?? [];
+    const result: Array<{
+      id: number;
+      number: string;
+      customerName: string;
+      productName: string;
+      remaining: number;
+    }> = [];
+    for (const order of rows) {
+      if (!isWorkOrderEligibleOrder(order)) continue;
+      const remaining = remainingContractDoors(
+        order.totalDoors,
+        activeWorkOrderDoorCount(order.id, workOrders)
+      );
+      if (remaining === null || remaining <= 0) continue;
+      result.push({
+        id: order.id,
+        number: order.canonicalNumber ?? `#${order.id}`,
+        customerName: order.customerName ?? "—",
+        productName: order.productName ?? "—",
+        remaining,
+      });
+    }
+    return result;
+  }, [ordersQuery.data, workOrders]);
+
+  if (!enabled) return null;
+  const loading = ordersQuery.isLoading || workOrdersLoading;
+  const failed = ordersQuery.isError || workOrdersError;
+
+  return (
+    <section
+      className="mb-6 rounded-2xl border border-gray-100 bg-white p-4"
+      aria-label="طلبات معتمدة تنتظر أمر تشغيل"
+    >
+      <h2 className="mb-3 text-sm font-bold text-gray-900">طلبات معتمدة تنتظر أمر تشغيل</h2>
+      {loading ? (
+        <p className="text-sm text-gray-500">جارٍ تحميل الطلبات المعتمدة...</p>
+      ) : failed ? (
+        <p className="text-sm text-red-700" role="alert">
+          تعذر تحميل الطلبات المعتمدة. أعد تحميل الصفحة.
+        </p>
+      ) : waiting.length === 0 ? (
+        <p className="text-sm text-gray-500">لا توجد طلبات معتمدة تنتظر أمر تشغيل</p>
+      ) : (
+        <ul className="space-y-2">
+          {waiting.map((order) => (
+            <li
+              key={order.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-100 px-3 py-2"
+            >
+              <div className="min-w-0 text-sm">
+                <div className="font-bold text-gray-900">
+                  رقم الطلب: <span dir="ltr" className="whitespace-nowrap">{order.number}</span>
+                </div>
+                <div className="text-xs text-gray-600">
+                  {order.customerName} · {order.productName}
+                </div>
+                <div className="text-xs text-gray-500">المتبقي: {arabicDoorCount(order.remaining)}</div>
+              </div>
+              <Button type="button" size="sm" onClick={() => onCreate(order.id)}>
+                <Plus className="w-4 h-4 ml-1" />
+                إنشاء أمر تشغيل
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 // ─── الصفحة الرئيسية ─────────────────────────────────────────
 export default function AdminWorkOrders() {
   const { lang } = useLanguage();
@@ -632,6 +730,11 @@ export default function AdminWorkOrders() {
     }
   }
 
+  function openWizardForOrder(orderId: number) {
+    manualHold.current = false;
+    navigate(`/admin/work-orders?prefillOrder=${orderId}`);
+  }
+
   function openManualWizard() {
     manualHold.current = true;
     if (readLivePrefillOrderId() !== null) {
@@ -656,6 +759,7 @@ export default function AdminWorkOrders() {
   const {
     data: dbRows = [],
     isLoading: listLoading,
+    isError: listError,
     refetch,
   } = trpc.workOrders.list.useQuery(undefined, {
     enabled: canManageWorkOrders,
@@ -767,6 +871,18 @@ export default function AdminWorkOrders() {
           جارٍ التحميل...
         </div>
       )}
+
+      <ApprovedOrdersAwaitingWorkOrder
+        enabled={canManageWorkOrders}
+        workOrders={dbRows.map((row) => ({
+          orderId: row.orderId,
+          status: row.status,
+          totalDoors: row.totalDoors,
+        }))}
+        workOrdersLoading={canManageWorkOrders && listLoading}
+        workOrdersError={canManageWorkOrders && listError}
+        onCreate={openWizardForOrder}
+      />
 
       {staffGateResolved && !canManageWorkOrders && (
         <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">

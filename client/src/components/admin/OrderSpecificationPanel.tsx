@@ -12,6 +12,7 @@ import {
   jsonRecord,
 } from "@shared/order-specification";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
+import { catalogValueLabel } from "@/lib/catalogLabels";
 
 export type SpecificationSource = "draft" | "review" | "approved" | "registered";
 
@@ -38,6 +39,7 @@ export default function OrderSpecificationPanel({
   notes,
   source,
   manufacturingProblems,
+  legacyNotes,
   coverageGaps,
 }: {
   productName?: string | null;
@@ -48,6 +50,8 @@ export default function OrderSpecificationPanel({
   source: SpecificationSource;
   /** Server-computed: problems that make the order impossible to manufacture. */
   manufacturingProblems?: string[];
+  /** Display-only notes, such as a frame color missing on an order approved before that field. */
+  legacyNotes?: string[];
   /** Server-computed: selected components the approved BOM snapshot does not cover. */
   coverageGaps?: string[];
 }) {
@@ -67,6 +71,14 @@ export default function OrderSpecificationPanel({
   const dimensionRows = rows.filter(row => row.kind === "dimension");
   const selectionRows = rows.filter(row => row.kind === "selection");
   const blocking = manufacturingProblems ?? [];
+  const notesForDisplay = legacyNotes ?? [];
+  const frameColorDisplay = (stored: string, display: string) => {
+    if (stored !== "same_as_door") return display;
+    const doorColor = selectionRecord?.color_choice;
+    if (typeof doorColor !== "string" || doorColor.trim() === "") return display;
+    const doorLabel = catalogValueLabel(catalog.data, doorColor.trim());
+    return doorLabel ? `${display} (${doorLabel})` : display;
+  };
 
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4 text-right space-y-3" aria-label="مواصفات الطلب">
@@ -100,6 +112,14 @@ export default function OrderSpecificationPanel({
           <ShieldCheck className="h-3.5 w-3.5" /> المواصفات التصنيعية الإلزامية (العرض، طول الدرفة، اللون، العدد) مكتملة.
         </p>
       ) : null}
+
+      {notesForDisplay.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+          <ul className="list-disc pr-4">
+            {notesForDisplay.map(note => <li key={note}>{note}</li>)}
+          </ul>
+        </div>
+      )}
 
       {catalogGaps.length > 0 && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
@@ -144,7 +164,7 @@ export default function OrderSpecificationPanel({
                 <div key={row.key} className="flex justify-between gap-2">
                   <dt className="text-gray-600">{row.label}</dt>
                   <dd className="font-bold text-gray-900" title={row.stored}>
-                    {row.display}
+                    {row.key === "frame_color" ? frameColorDisplay(row.stored, row.display) : row.display}
                   </dd>
                 </div>
               ))}

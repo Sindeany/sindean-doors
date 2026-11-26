@@ -25,7 +25,7 @@ import {
   setSubSelection,
   setTextSelection,
   staffOptionSectionsFromCatalog,
-  suggestedLineTotal,
+  syncFactoryOrderTotal,
   toggleMultiSelection,
   validateFactoryOrderForm,
   type FactoryOrderErrorCode,
@@ -66,7 +66,8 @@ const COPY = {
     basePrice: "السعر الأساسي",
     totalPrice: "الإجمالي",
     priceHint: "بالريال السعودي، بدون كسور",
-    useLineTotal: "وضع الإجمالي = السعر × العدد",
+    totalManual: "معدّل يدوياً",
+    recalculateTotal: "إعادة الحساب",
     options: "الخيارات",
     optionsLoading: "جاري تحميل خيارات المنتج...",
     optionsError: "تعذر تحميل الخيارات. يمكن حفظ المسودة بدونها.",
@@ -115,7 +116,8 @@ const COPY = {
     basePrice: "Base price",
     totalPrice: "Total",
     priceHint: "In Saudi riyals, with no fractions.",
-    useLineTotal: "Set total = price × count",
+    totalManual: "Edited manually",
+    recalculateTotal: "Recalculate",
     options: "Options",
     optionsLoading: "Loading product options...",
     optionsError: "Options could not be loaded. A draft can still be saved without them.",
@@ -164,7 +166,8 @@ const COPY = {
     basePrice: "基础价格",
     totalPrice: "合计",
     priceHint: "以沙特里亚尔计，不含小数。",
-    useLineTotal: "合计 = 价格 × 数量",
+    totalManual: "已手动修改",
+    recalculateTotal: "重新计算",
     options: "选项",
     optionsLoading: "正在加载产品选项...",
     optionsError: "选项未能加载。仍可在没有选项时保存草稿。",
@@ -263,6 +266,7 @@ export default function AdminFactoryOrderEntry() {
   });
 
   const [form, setForm] = useState<FactoryOrderFormInput>(emptyFactoryOrderForm);
+  const [totalEditedManually, setTotalEditedManually] = useState(false);
   const [errors, setErrors] = useState<FactoryOrderFieldError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [success, setSuccess] = useState<FactoryOrderSuccessView | null>(null);
@@ -318,6 +322,7 @@ export default function AdminFactoryOrderEntry() {
 
   const resetForAnother = () => {
     setSuccess(null);
+    setTotalEditedManually(false);
     setForm(emptyFactoryOrderForm());
     setErrors([]);
     setSubmitError(null);
@@ -336,7 +341,6 @@ export default function AdminFactoryOrderEntry() {
     return catalogRequiredGaps(optionsQuery.data, form.selections, dimensions);
   }, [optionsQuery.data, form.selections, form.dimensions]);
 
-  const lineTotal = suggestedLineTotal(form.basePrice, form.totalDoors);
   const selectedProduct = productsQuery.data?.find((product) => product.id === form.productId);
 
   return (
@@ -502,7 +506,9 @@ export default function AdminFactoryOrderEntry() {
                     }
                     const product = productsQuery.data?.find((item) => item.id === id);
                     if (!product) return;
-                    setForm((prev) => applyCatalogProduct(prev, product));
+                    setForm((prev) =>
+                      syncFactoryOrderTotal(applyCatalogProduct(prev, product), totalEditedManually)
+                    );
                   }}
                   disabled={productsQuery.isLoading}
                 >
@@ -532,9 +538,12 @@ export default function AdminFactoryOrderEntry() {
                 <Field label={copy.doors} error={fieldError("totalDoors")}>
                   <Input
                     value={form.totalDoors}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, totalDoors: event.target.value }))
-                    }
+                    onChange={(event) => {
+                      const totalDoors = event.target.value;
+                      setForm((prev) =>
+                        syncFactoryOrderTotal({ ...prev, totalDoors }, totalEditedManually)
+                      );
+                    }}
                     inputMode="numeric"
                     dir="ltr"
                   />
@@ -542,34 +551,45 @@ export default function AdminFactoryOrderEntry() {
                 <Field label={copy.basePrice} hint={copy.priceHint} error={fieldError("basePrice")}>
                   <Input
                     value={form.basePrice}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, basePrice: event.target.value }))
-                    }
+                    onChange={(event) => {
+                      const basePrice = event.target.value;
+                      setForm((prev) =>
+                        syncFactoryOrderTotal({ ...prev, basePrice }, totalEditedManually)
+                      );
+                    }}
                     inputMode="numeric"
                     dir="ltr"
                   />
                 </Field>
-                <Field label={copy.totalPrice} error={fieldError("totalPrice")}>
-                  <Input
-                    value={form.totalPrice}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, totalPrice: event.target.value }))
-                    }
-                    inputMode="numeric"
-                    dir="ltr"
-                  />
-                </Field>
+                <div>
+                  <Field label={copy.totalPrice} error={fieldError("totalPrice")}>
+                    <Input
+                      value={form.totalPrice}
+                      onChange={(event) => {
+                        setTotalEditedManually(true);
+                        setForm((prev) => ({ ...prev, totalPrice: event.target.value }));
+                      }}
+                      inputMode="numeric"
+                      dir="ltr"
+                    />
+                  </Field>
+                  {totalEditedManually && (
+                    <p className="mt-1 text-xs text-amber-800">
+                      {copy.totalManual}{" "}
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => {
+                          setTotalEditedManually(false);
+                          setForm((prev) => syncFactoryOrderTotal(prev, false));
+                        }}
+                      >
+                        {copy.recalculateTotal}
+                      </button>
+                    </p>
+                  )}
+                </div>
               </div>
-              {lineTotal && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setForm((prev) => ({ ...prev, totalPrice: lineTotal }))}
-                >
-                  {copy.useLineTotal}
-                </Button>
-              )}
             </section>
 
             <section className="space-y-3">

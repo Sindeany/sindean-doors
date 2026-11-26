@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
 import { trpc } from "@/lib/trpc";
+import { catalogValueLabel } from "@/lib/catalogLabels";
 import {
   X,
   Printer,
@@ -354,6 +355,8 @@ function OverviewTab({ wo }: { wo: WorkOrder }) {
 
 // ─── تبويب جدول الأبواب ───────────────────────────────────────
 function DoorsTab({ wo }: { wo: WorkOrder }) {
+  const catalog = trpc.productOptions.get.useQuery(undefined, { retry: false, staleTime: 60_000 });
+  const specLabel = (stored: string) => catalogValueLabel(catalog.data, stored);
   const totalDoors = wo.doors.reduce((s, d) => s + d.quantity, 0);
 
   return (
@@ -480,7 +483,7 @@ function DoorsTab({ wo }: { wo: WorkOrder }) {
                       }}
                     />
                     <span className="text-xs text-gray-700 whitespace-nowrap">
-                      {door.doorColor}
+                      {specLabel(door.doorColor)}
                     </span>
                   </div>
                 </td>
@@ -520,15 +523,15 @@ function DoorsTab({ wo }: { wo: WorkOrder }) {
                       }}
                     />
                     <span className="text-xs text-gray-700 whitespace-nowrap">
-                      {door.frameColor}
+                      {specLabel(door.frameColor)}
                     </span>
                   </div>
                 </td>
                 <td className="px-3 py-3 text-xs text-gray-600 whitespace-nowrap">
-                  {door.lockType}
+                  {specLabel(door.lockType)}
                 </td>
                 <td className="px-3 py-3 text-xs text-gray-600 whitespace-nowrap">
-                  {door.hingeType}
+                  {specLabel(door.hingeType)}
                 </td>
                 <td className="px-3 py-3 text-center">
                   <span className="font-bold text-gray-900 text-base">
