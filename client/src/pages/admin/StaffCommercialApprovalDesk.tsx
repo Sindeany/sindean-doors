@@ -7,7 +7,8 @@
 import { useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
-import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import StaffLayout from "@/components/admin/StaffLayout";
+import PageHeader from "@/components/shell/PageHeader";
 import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
 import { formatMinorAsSar } from "@/lib/staffOrderPayment";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,6 @@ import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
 import { trpc } from "@/lib/trpc";
 import {
-  ArrowRight,
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
@@ -26,11 +26,9 @@ import {
   ShieldCheck,
   ShieldAlert,
   Send,
-  FileCheck,
   XCircle,
   Eye,
   CreditCard,
-  Layers,
   Search,
   Package,
 } from "lucide-react";
@@ -161,60 +159,27 @@ export default function StaffCommercialApprovalDesk() {
     rejectOrder.isPending;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dir-rtl" dir="rtl">
-      {/* ── Top Header ────────────────────────────────────────── */}
-      <header className="border-b border-slate-200 bg-white sticky top-0 z-30 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link href="/admin/orders/new">
-              <Button variant="ghost" size="sm" className="gap-1.5 text-slate-600 hover:text-slate-900">
-                <ArrowRight className="w-4 h-4" />
-                <span>طلب مصنع جديد</span>
-              </Button>
-            </Link>
-            <div className="h-5 w-px bg-slate-200" />
-            <Link href="/admin/orders/payments">
-              <Button variant="ghost" size="sm" className="gap-1.5 text-slate-600 hover:text-slate-900">
-                <CreditCard className="w-4 h-4" />
-                <span>مكتب الدفعات</span>
-              </Button>
-            </Link>
-            <div className="h-5 w-px bg-slate-200" />
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 bg-blue-50 text-blue-700 rounded-lg">
-                <FileCheck className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-sm font-bold text-slate-900 leading-tight">
-                  مكتب الاعتماد التجاري للطلبات
-                </h1>
-                <p className="text-[11px] text-slate-500">
-                  مراجعة واعتماد طلبات المصنع من مسودة إلى مراجعة المنسق ثم الإدارة والاعتماد النهائي
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                queueQuery.refetch();
-                if (activeOrderId) detailsQuery.refetch();
-              }}
-              disabled={queueQuery.isFetching}
-              className="gap-1 text-xs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${queueQuery.isFetching ? "animate-spin" : ""}`} />
-              <span>تحديث</span>
-            </Button>
-            <StaffIdentityControl />
-          </div>
-        </div>
-      </header>
-
-      {/* ── Main Content ──────────────────────────────────────── */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
+    <StaffLayout>
+      <PageHeader
+        title="مكتب الاعتماد التجاري للطلبات"
+        description="مراجعة واعتماد طلبات المصنع من مسودة إلى مراجعة المنسق ثم الإدارة والاعتماد النهائي"
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              queueQuery.refetch();
+              if (activeOrderId) detailsQuery.refetch();
+            }}
+            disabled={queueQuery.isFetching}
+            className="gap-1 text-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${queueQuery.isFetching ? "animate-spin" : ""}`} />
+            <span>تحديث</span>
+          </Button>
+        }
+      />
+      <div className="space-y-4">
         {/* Access Checks */}
         {meQuery.isLoading && (
           <div className="flex items-center justify-center py-24 text-slate-400 gap-2">
@@ -664,7 +629,7 @@ export default function StaffCommercialApprovalDesk() {
             </div>
           </div>
         )}
-      </main>
-    </div>
+      </div>
+    </StaffLayout>
   );
 }

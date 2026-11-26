@@ -4,7 +4,8 @@
 // ============================================================
 import { useState, useMemo } from "react";
 import { Link } from "wouter";
-import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import StaffLayout from "@/components/admin/StaffLayout";
+import PageHeader from "@/components/shell/PageHeader";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { motion, AnimatePresence } from "framer-motion";
@@ -43,9 +44,6 @@ import {
   RotateCcw,
   Ban,
   Scissors,
-  Cpu,
-  Frame,
-  ArrowRight,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -324,53 +322,27 @@ export default function AdminQCInspection() {
   });
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dir-rtl" dir="rtl">
-      {/* ── Top Header ────────────────────────────────────────── */}
-      <header className="border-b border-slate-200 bg-white sticky top-0 z-30 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link href="/admin/work-orders">
-              <Button variant="ghost" size="sm" className="gap-1.5 text-slate-600 hover:text-slate-900">
-                <ArrowRight className="w-4 h-4" />
-                <span className="hidden sm:inline">أوامر التشغيل</span>
-              </Button>
-            </Link>
-            <div className="h-5 w-px bg-slate-200" />
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-purple-50 text-purple-700 rounded-lg">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-base font-bold text-slate-900 leading-tight">
-                  مكتب الفحص النهائي وضبط الجودة (Final QC Desk)
-                </h1>
-                <p className="text-xs text-slate-500">
-                  فحص الدرف والحلوق والبرور المجمعة واعتماد المطابقة للمواصفات أو إحالتها لإعادة العمل
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                queueQuery.refetch();
-                if (activeTab === "all_logs") utils.qc.list.invalidate();
-              }}
-              disabled={queueQuery.isFetching}
-              className="gap-1.5"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${queueQuery.isFetching ? "animate-spin" : ""}`} />
-              <span className="hidden sm:inline">تحديث</span>
-            </Button>
-            <StaffIdentityControl />
-          </div>
-        </div>
-      </header>
-
-      {/* ── Main Body ─────────────────────────────────────────── */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <StaffLayout>
+      <PageHeader
+        title="مكتب الفحص النهائي وضبط الجودة (Final QC Desk)"
+        description="فحص الدرف والحلوق والبرور المجمعة واعتماد المطابقة للمواصفات أو إحالتها لإعادة العمل"
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              queueQuery.refetch();
+              if (activeTab === "all_logs") utils.qc.list.invalidate();
+            }}
+            disabled={queueQuery.isFetching}
+            className="gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${queueQuery.isFetching ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">تحديث</span>
+          </Button>
+        }
+      />
+      <div className="space-y-6">
         {/* Access Checks */}
         {meQuery.isLoading && (
           <div className="flex items-center justify-center py-24 text-slate-400 gap-2">
@@ -1310,7 +1282,7 @@ export default function AdminQCInspection() {
         )}
       </>
     )}
-  </main>
-</div>
-);
+      </div>
+    </StaffLayout>
+  );
 }

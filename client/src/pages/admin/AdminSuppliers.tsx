@@ -11,6 +11,8 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
+import AdminLayout from "@/components/admin/AdminLayout";
+import PageHeader from "@/components/shell/PageHeader";
 
 const STATUS_CONFIG = {
   pending: { label: "قيد المراجعة", color: "bg-amber-100 text-amber-700", icon: Clock },
@@ -47,13 +49,12 @@ export default function AdminSuppliers() {
   };
 
   return (
-    <div className="p-6 space-y-6" dir="rtl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-stone-800">إدارة الموردين</h1>
-          <p className="text-stone-500 text-sm mt-1">إدارة الموردين المسجلين في المنصة</p>
-        </div>
-      </div>
+    <AdminLayout title="إدارة الموردين" subtitle="إدارة الموردين المسجلين في المنصة">
+    <div className="space-y-6" dir="rtl">
+      <PageHeader
+        title="إدارة الموردين"
+        description="إدارة الموردين المسجلين في المنصة"
+      />
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4">
@@ -215,5 +216,6 @@ export default function AdminSuppliers() {
         )}
       </div>
     </div>
+    </AdminLayout>
   );
 }

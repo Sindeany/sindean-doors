@@ -5,13 +5,13 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
-import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import StaffLayout from "@/components/admin/StaffLayout";
+import PageHeader from "@/components/shell/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
-import { PAYMENT_DESK_PATH } from "@/lib/staffOrderPayment";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import {
   applyCatalogProduct,
@@ -243,7 +243,7 @@ const selectClass =
   "border-input h-9 w-full rounded-md border bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]";
 
 export default function AdminFactoryOrderEntry() {
-  const { lang, dir } = useLanguage();
+  const { lang } = useLanguage();
   const copy = COPY[lang];
   const meQuery = trpc.staffAuth.me.useQuery(undefined, {
     retry: false,
@@ -344,33 +344,9 @@ export default function AdminFactoryOrderEntry() {
   const selectedProduct = productsQuery.data?.find((product) => product.id === form.productId);
 
   return (
-    <div className="min-h-screen" style={{ background: "#F8F9FA" }} dir={dir}>
-      <header className="border-b border-gray-200 bg-white">
-        <div className="max-w-3xl mx-auto px-4 py-4 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg font-semibold text-gray-900">{copy.title}</h1>
-            <p className="text-sm text-gray-500 leading-6">{copy.subtitle}</p>
-            <div className="flex items-center gap-3">
-              <Link
-                href="/admin/orders/approval"
-                className="text-sm text-blue-700 underline"
-                data-testid="commercial-approval-desk-link"
-              >
-                مكتب الاعتماد التجاري
-              </Link>
-              <Link
-                href={PAYMENT_DESK_PATH}
-                className="text-sm text-sky-700 underline"
-                data-testid="payment-desk-link"
-              >
-                مكتب الدفعات (لمنسق المبيعات)
-              </Link>
-            </div>
-          </div>
-          <StaffIdentityControl />
-        </div>
-      </header>
-      <div className="max-w-3xl mx-auto px-4 py-6 space-y-4">
+    <StaffLayout>
+      <PageHeader title={copy.title} description={copy.subtitle} />
+      <div className="space-y-4">
         {access === "loading" && <p className="text-sm text-gray-500">{copy.loading}</p>}
 
         {access === "needs_staff_identity" && (
@@ -666,7 +642,7 @@ export default function AdminFactoryOrderEntry() {
           </form>
         )}
       </div>
-    </div>
+    </StaffLayout>
   );
 }
 

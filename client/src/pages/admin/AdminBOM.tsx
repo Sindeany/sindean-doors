@@ -12,7 +12,6 @@ import {
   CheckCircle,
   Archive,
   Search,
-  ClipboardList,
   Edit,
   Loader2,
   AlertCircle,
@@ -20,6 +19,8 @@ import {
 } from "lucide-react";
 import { BOMForm } from "@/components/admin/BOMForm";
 import { BOMViewer } from "@/components/admin/BOMViewer";
+import AdminLayout from "@/components/admin/AdminLayout";
+import PageHeader from "@/components/shell/PageHeader";
 
 export default function AdminBOM() {
   const [openForm, setOpenForm] = useState(false);
@@ -72,27 +73,27 @@ export default function AdminBOM() {
   });
 
   return (
+    <AdminLayout
+      title="إدارة جداول المكونات (BOM)"
+      subtitle="تحديد نسب المواد وتكاليف العمالة والهدر لكل نوع باب مصنع"
+    >
     <div className="space-y-6 text-right" dir="rtl">
-      {/* العنوان العلوي */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-gray-100 pb-5">
-        <div>
-          <h1 className="text-2xl font-black text-gray-900 flex items-center gap-2" style={{ fontFamily: "Outfit, Inter, sans-serif" }}>
-            <ClipboardList className="w-7 h-7 text-emerald-600" />
-            إدارة جداول المكونات (BOM)
-          </h1>
-          <p className="text-xs text-gray-400 mt-1">تحديد نسب المواد وتكاليف العمالة والهدر لكل نوع باب مصنع</p>
-        </div>
-        <Button
-          onClick={() => {
-            setEditBomId(null);
-            setOpenForm(true);
-          }}
-          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl px-4 py-2.5 flex items-center gap-1.5 shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          إنشاء BOM جديد
-        </Button>
-      </div>
+      <PageHeader
+        title="إدارة جداول المكونات (BOM)"
+        description="تحديد نسب المواد وتكاليف العمالة والهدر لكل نوع باب مصنع"
+        actions={
+          <Button
+            onClick={() => {
+              setEditBomId(null);
+              setOpenForm(true);
+            }}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl px-4 py-2.5 flex items-center gap-1.5 shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            إنشاء BOM جديد
+          </Button>
+        }
+      />
 
       {/* الفلترة والبحث */}
       <div className="flex flex-col sm:flex-row items-center gap-3 bg-gray-50/50 p-4 border border-gray-100 rounded-2xl">
@@ -276,5 +277,6 @@ export default function AdminBOM() {
         </div>
       )}
     </div>
+    </AdminLayout>
   );
 }

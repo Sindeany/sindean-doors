@@ -11,6 +11,8 @@ import {
   ChevronRight, AlertCircle, CheckCircle, Loader2, Trash2
 } from "lucide-react";
 import AdminRFQDetail from "./AdminRFQDetail";
+import AdminLayout from "@/components/admin/AdminLayout";
+import PageHeader from "@/components/shell/PageHeader";
 
 const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
   draft: { label: "مسودة", color: "bg-stone-100 text-stone-600" },
@@ -100,24 +102,29 @@ export default function AdminRFQ() {
   };
 
   if (selectedRfqId) {
-    return <AdminRFQDetail rfqId={selectedRfqId} onBack={() => { setSelectedRfqId(null); refetch(); }} />;
+    return (
+      <AdminLayout title="تفاصيل طلب التسعير" subtitle="دعوة الموردين ومقارنة العروض" backHref="/admin/rfq">
+        <AdminRFQDetail rfqId={selectedRfqId} onBack={() => { setSelectedRfqId(null); refetch(); }} />
+      </AdminLayout>
+    );
   }
 
   return (
-    <div className="p-6 space-y-6" dir="rtl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-stone-800">إدارة طلبات عروض الأسعار</h1>
-          <p className="text-stone-500 text-sm mt-1">إنشاء وإدارة دورة المشتريات الكاملة</p>
-        </div>
-        <Button
-          className="bg-amber-800 hover:bg-amber-900 text-white"
-          onClick={() => setShowCreate(true)}
-        >
-          <Plus className="w-4 h-4 ml-2" />
-          طلب عرض سعر جديد
-        </Button>
-      </div>
+    <AdminLayout title="طلبات التسعير" subtitle="إنشاء وإدارة دورة المشتريات الكاملة">
+    <div className="space-y-6" dir="rtl">
+      <PageHeader
+        title="إدارة طلبات عروض الأسعار"
+        description="إنشاء وإدارة دورة المشتريات الكاملة"
+        actions={
+          <Button
+            className="bg-amber-800 hover:bg-amber-900 text-white"
+            onClick={() => setShowCreate(true)}
+          >
+            <Plus className="w-4 h-4 ml-2" />
+            طلب عرض سعر جديد
+          </Button>
+        }
+      />
 
       {/* Stats */}
       <div className="grid grid-cols-3 md:grid-cols-6 gap-3">
@@ -403,5 +410,6 @@ export default function AdminRFQ() {
         </div>
       )}
     </div>
+    </AdminLayout>
   );
 }

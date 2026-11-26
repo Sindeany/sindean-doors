@@ -21,14 +21,14 @@ import {
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
-import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import StaffLayout from "@/components/admin/StaffLayout";
+import PageHeader from "@/components/shell/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import {
-  ArrowRight,
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
@@ -225,41 +225,12 @@ export default function StaffDeliveryDesk() {
     selectedDoorIds.length === status.remainingDoorsCount;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dir-rtl" dir="rtl">
-      {/* ── Top Navigation Bar ──────────────────────────────────────── */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link href="/admin/orders">
-              <Button variant="ghost" size="sm" className="gap-1.5 text-slate-600 hover:text-slate-900">
-                <ArrowRight className="w-4 h-4" />
-                <span className="hidden sm:inline">الطلبات</span>
-              </Button>
-            </Link>
-            <div className="h-4 w-px bg-slate-200" />
-            <div className="flex items-center gap-2">
-              <div className="p-2 bg-indigo-600 text-white rounded-lg shadow-sm">
-                <Truck className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-                  مكتب التسليم الفعلي للأبواب
-                </h1>
-                <p className="text-xs text-slate-500">
-                  توثيق التسليم الكلي والجزئي بالهويات الفردية
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <StaffIdentityControl />
-          </div>
-        </div>
-      </header>
-
-      {/* ── Main Content Area ────────────────────────────────────────── */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    <StaffLayout>
+      <PageHeader
+        title="مكتب التسليم الفعلي للأبواب"
+        description="توثيق التسليم الكلي والجزئي بالهويات الفردية"
+      />
+      <div>
         {access === "loading" && (
           <div className="flex flex-col items-center justify-center py-24 text-slate-500">
             <RefreshCw className="w-8 h-8 animate-spin text-indigo-600 mb-3" />
@@ -847,7 +818,7 @@ export default function StaffDeliveryDesk() {
             </div>
           </div>
         )}
-      </main>
+      </div>
 
       {/* ── Confirmation Modal ──────────────────────────────────────── */}
       {confirmModalOpen && status && (
@@ -937,6 +908,6 @@ export default function StaffDeliveryDesk() {
           </div>
         </div>
       )}
-    </div>
+    </StaffLayout>
   );
 }

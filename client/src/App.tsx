@@ -80,6 +80,8 @@ import SupplierLogin from "./pages/supplier/SupplierLogin";
 import SupplierDashboard from "./pages/supplier/SupplierDashboard";
 
 import AdminLogin from "./pages/admin/AdminLogin";
+import StaffLogin from "./pages/staff/StaffLogin";
+import StaffHome from "./pages/staff/StaffHome";
 import { AdminAuthProvider } from "./contexts/AdminAuthContext";
 
 // User account portal
@@ -138,6 +140,8 @@ function Router() {
 
         {/* Admin Panel */}
         <Route path={"/admin/login"} component={AdminLogin} />
+        <Route path={"/staff/login"} component={StaffLogin} />
+        <Route path={"/staff"} component={StaffHome} />
         <Route path={"/admin"} component={AdminDashboard} />
         <Route path={"/admin/dashboard"} component={AdminDashboard} />
         <Route path={"/admin/distributors"} component={AdminDistributors} />

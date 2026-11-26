@@ -3,7 +3,7 @@
 // Simple, secure admin authentication
 // ============================================================
 import { useState, useEffect } from "react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -96,6 +96,13 @@ export default function AdminLogin() {
             {loginMutation.isPending ? "جاري التحقق..." : "دخول"}
           </Button>
         </form>
+
+        <Link
+          href="/staff/login"
+          className="mt-6 block text-center text-sm text-amber-500 hover:text-amber-400"
+        >
+          دخول الموظفين
+        </Link>
       </div>
     </div>
   );

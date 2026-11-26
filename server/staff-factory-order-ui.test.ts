@@ -424,7 +424,8 @@ describe("factory order page wiring", () => {
     expect(page).toContain("legacyAdminSession: false");
     expect(page).toContain("customerSession: false");
     expect(page).toContain("trpc.staffAuth.me.useQuery");
-    expect(page).toContain("StaffIdentityControl");
+    expect(page).toContain("<StaffLayout>");
+    expect(page).not.toContain("StaffIdentityControl");
     expect(page).not.toContain("AdminLayout");
     expect(page).not.toContain("useAdminAuth");
     expect(page).not.toContain("adminAuth");

@@ -10,8 +10,8 @@
  * never uses the legacy admin shell or admin session.
  */
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { Link } from "wouter";
-import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import StaffLayout from "@/components/admin/StaffLayout";
+import PageHeader from "@/components/shell/PageHeader";
 import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -87,25 +87,12 @@ export default function StaffOrderPaymentDesk() {
   };
 
   return (
-    <div className="min-h-screen" style={{ background: "#F8F9FA" }} dir="rtl">
-      <header className="border-b border-gray-200 bg-white">
-        <div className="max-w-3xl mx-auto px-4 py-4 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg font-semibold text-gray-900">مكتب الدفعات</h1>
-            <p className="text-sm text-gray-500 leading-6">
-              تحديد الإجمالي التعاقدي مرة واحدة وتسجيل الدفعات المؤكدة بعد الاعتماد التجاري.
-            </p>
-            <div className="mt-1">
-              <Link href="/admin/orders/advance-policy" className="text-xs text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1">
-                <span>إدارة سياسة الدفعة المقدمة (للإدارة) &larr;</span>
-              </Link>
-            </div>
-          </div>
-          <StaffIdentityControl />
-        </div>
-      </header>
-
-      <div className="max-w-3xl mx-auto px-4 py-6 space-y-4">
+    <StaffLayout>
+      <PageHeader
+        title="مكتب الدفعات"
+        description="تحديد الإجمالي التعاقدي مرة واحدة وتسجيل الدفعات المؤكدة بعد الاعتماد التجاري."
+      />
+      <div className="space-y-4">
         {access === "loading" && (
           <p className="text-sm text-gray-500">جاري التحقق من هوية الموظف...</p>
         )}
@@ -209,7 +196,7 @@ export default function StaffOrderPaymentDesk() {
           </>
         )}
       </div>
-    </div>
+    </StaffLayout>
   );
 }
 

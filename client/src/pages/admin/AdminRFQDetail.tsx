@@ -6,8 +6,9 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import PageHeader from "@/components/shell/PageHeader";
 import {
-  ArrowRight, Users, Send, BarChart3, Award, Brain, CheckCircle,
+  Users, Send, BarChart3, Award, Brain, CheckCircle,
   Clock, AlertCircle, Star, TrendingUp, TrendingDown, Loader2,
   Package, FileText, ChevronDown, ChevronUp, X
 } from "lucide-react";
@@ -115,15 +116,13 @@ export default function AdminRFQDetail({ rfqId, onBack }: Props) {
   const winnerQuoteId = aiEval?.winner?.quoteId;
 
   return (
-    <div className="p-6 space-y-6" dir="rtl">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <Button variant="ghost" size="sm" onClick={onBack}>
-          <ArrowRight className="w-4 h-4 ml-1" />
-          العودة
-        </Button>
-        <div className="flex-1">
-          <div className="flex items-center gap-2">
+    <div className="space-y-6" dir="rtl">
+      <PageHeader
+        title={rfq.title}
+        onBack={onBack}
+        backLabel="العودة"
+        description={
+          <span className="inline-flex items-center gap-2 flex-wrap">
             <span className="font-mono text-sm text-stone-400">{rfq.rfqNumber}</span>
             <Badge className={`text-xs ${
               rfq.status === "draft" ? "bg-stone-100 text-stone-600" :
@@ -132,13 +131,12 @@ export default function AdminRFQDetail({ rfqId, onBack }: Props) {
               rfq.status === "awarded" ? "bg-green-100 text-green-700" :
               "bg-amber-100 text-amber-700"
             }`}>
-                  {String(rfq.status === "draft" ? "مسودة" : rfq.status === "published" ? "منشور" :
-               rfq.status === "evaluated" ? "تم التقييم" : rfq.status === "awarded" ? "تمت الترسية" : rfq.status)}
+              {String(rfq.status === "draft" ? "مسودة" : rfq.status === "published" ? "منشور" :
+                rfq.status === "evaluated" ? "تم التقييم" : rfq.status === "awarded" ? "تمت الترسية" : rfq.status)}
             </Badge>
-          </div>
-          <h1 className="text-xl font-bold text-stone-800">{rfq.title}</h1>
-        </div>
-      </div>
+          </span>
+        }
+      />
 
       <Tabs defaultValue="overview">
         <TabsList className="mb-4">

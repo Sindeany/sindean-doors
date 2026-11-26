@@ -402,7 +402,8 @@ describe("payment desk page wiring", () => {
     expect(page).toContain("paymentDeskPageAccess");
     expect(page).toContain("legacyAdminSession: false");
     expect(page).toContain("customerSession: false");
-    expect(page).toContain("StaffIdentityControl");
+    expect(page).toContain("<StaffLayout>");
+    expect(page).not.toContain("StaffIdentityControl");
     expect(page).not.toContain("AdminLayout");
     expect(page).not.toContain("useAdminAuth");
     expect(page).not.toContain("adminAuth");
@@ -604,10 +605,11 @@ describe("payment desk page wiring", () => {
     expect(page).toContain('data-testid="accepted-total-error"');
   });
 
-  it("adds exactly one navigation link from the factory order page and leaves creation untouched", () => {
+  it("keeps the order-specific approval link and leaves creation untouched", () => {
     expect(factoryPage).toContain('import { Link } from "wouter"');
-    expect(factoryPage).toContain("href={PAYMENT_DESK_PATH}");
-    expect(factoryPage.match(/PAYMENT_DESK_PATH/g)).toHaveLength(2);
+    expect(factoryPage).toContain('data-testid="factory-order-go-to-approval"');
+    expect(factoryPage).not.toContain("PAYMENT_DESK_PATH");
+    expect(factoryPage).not.toContain("StaffIdentityControl");
     expect(factoryPage).toContain("trpc.orders.create.useMutation");
     expect(factoryPage).toContain("createOrder.mutate(validated.payload)");
     expect(factoryPage).not.toContain("advance.");

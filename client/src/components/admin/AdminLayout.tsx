@@ -6,6 +6,8 @@
 import { useState } from "react";
 import { Link, useLocation } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
+import AppShell from "@/components/shell/AppShell";
+import { ShellNavLink, ShellSidebar } from "@/components/shell/ShellSidebar";
 import {
   LayoutDashboard,
   Users,
@@ -16,7 +18,6 @@ import {
   Settings,
   Bell,
   Search,
-  ChevronLeft,
   ChevronRight,
   Menu,
   X,
@@ -441,8 +442,13 @@ export default function AdminLayout({
     };
 
     return (
-      <div className="flex flex-col h-full" dir={dir}>
-      {/* Logo */}
+      <ShellSidebar
+        dir={dir}
+        collapsed={collapsed}
+        isRtl={isRtl}
+        collapseLabel={collapseLabel}
+        onToggleCollapsed={() => setCollapsed((value) => !value)}
+        logo={
       <div className="flex items-center gap-3 px-5 py-5 border-b border-white/10">
         <div
           className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 font-bold text-sm"
@@ -474,61 +480,9 @@ export default function AdminLayout({
           </div>
         )}
       </div>
-
-      {/* Nav */}
-      <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
-        {navItems.map(item => {
-          const isActive = item.id === activeItem?.id;
-          return (
-            <Link
-              key={item.id}
-              href={item.path}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all group relative ${
-                isActive
-                  ? "text-white"
-                  : "text-gray-400 hover:text-white hover:bg-white/5"
-              }`}
-              style={
-                isActive ? { background: "oklch(0.38 0.06 160 / 0.8)" } : {}
-              }
-              onClick={() => setMobileOpen(false)}
-            >
-              <span
-                className={`flex-shrink-0 transition-colors ${isActive ? "text-white" : "text-gray-500 group-hover:text-gray-300"}`}
-              >
-                {item.icon}
-              </span>
-              {!collapsed && (
-                <span className="text-sm font-medium flex-1 truncate">
-                  {getNavLabel(item, lang)}
-                </span>
-              )}
-              {!collapsed && getBadgeCount(item.id) > 0 && (
-                <span
-                  className="text-xs font-bold px-1.5 py-0.5 rounded-full flex-shrink-0"
-                  style={{
-                    background: "oklch(0.68 0.10 60)",
-                    color: "oklch(0.15 0.03 160)",
-                  }}
-                >
-                  {getBadgeCount(item.id)}
-                </span>
-              )}
-              {collapsed && getBadgeCount(item.id) > 0 && (
-                <span
-                  className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full"
-                  style={{ background: "oklch(0.68 0.10 60)" }}
-                />
-              )}
-            </Link>
-          );
-        })}
-      </nav>
-
-      {/* Collapse toggle (desktop) */}
-      <div className="p-3 border-t border-white/10">
-        {/* Admin info */}
-        {!collapsed && (
+        }
+        footer={
+        !collapsed ? (
           <div
             className="flex items-center gap-3 px-3 py-2.5 rounded-xl mb-2"
             style={{ background: "rgba(255,255,255,0.05)" }}
@@ -554,76 +508,36 @@ export default function AdminLayout({
               ) : null}
             </div>
           </div>
-        )}
-        <button
-          onClick={() => setCollapsed(v => !v)}
-          className="hidden lg:flex w-full items-center justify-center gap-2 px-3 py-2 rounded-xl text-gray-500 hover:text-white hover:bg-white/5 transition-all text-xs"
-        >
-          {collapsed ? (
-            isRtl ? (
-              <ChevronLeft className="w-4 h-4" />
-            ) : (
-              <ChevronRight className="w-4 h-4" />
-            )
-          ) : isRtl ? (
-            <ChevronRight className="w-4 h-4" />
-          ) : (
-            <ChevronLeft className="w-4 h-4" />
-          )}
-          {!collapsed && collapseLabel}
-        </button>
-      </div>
-    </div>
-  );
+        ) : null
+        }
+      >
+        {navItems.map(item => {
+          const isActive = item.id === activeItem?.id;
+          return (
+            <ShellNavLink
+              key={item.id}
+              href={item.path}
+              label={getNavLabel(item, lang)}
+              icon={item.icon}
+              active={isActive}
+              collapsed={collapsed}
+              badge={getBadgeCount(item.id)}
+              onClick={() => setMobileOpen(false)}
+            />
+          );
+        })}
+      </ShellSidebar>
+    );
   };
 
   return (
-    <div
-      className="flex h-screen overflow-hidden"
-      style={{ background: "#F8F9FA" }}
+    <AppShell
       dir={dir}
-    >
-      {/* Desktop Sidebar */}
-      <motion.aside
-        animate={{ width: collapsed ? 72 : 240 }}
-        transition={{ duration: 0.2, ease: "easeInOut" }}
-        className="hidden lg:flex flex-col flex-shrink-0 overflow-hidden"
-        style={{ background: "oklch(0.18 0.03 160)" }}
-      >
-        <SidebarContent />
-      </motion.aside>
-
-      {/* Mobile Sidebar */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <>
-            <motion.div
-              className="fixed inset-0 z-40 bg-black/50 lg:hidden"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setMobileOpen(false)}
-            />
-            <motion.aside
-              className="fixed inset-y-0 z-50 w-64 flex flex-col lg:hidden overflow-hidden"
-              style={{
-                background: "oklch(0.18 0.03 160)",
-                [isRtl ? "right" : "left"]: 0,
-              }}
-              initial={{ x: isRtl ? 256 : -256 }}
-              animate={{ x: 0 }}
-              exit={{ x: isRtl ? 256 : -256 }}
-              transition={{ duration: 0.25, ease: "easeInOut" }}
-            >
-              <SidebarContent />
-            </motion.aside>
-          </>
-        )}
-      </AnimatePresence>
-
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        {/* Top Bar */}
+      collapsed={collapsed}
+      mobileOpen={mobileOpen}
+      onMobileClose={() => setMobileOpen(false)}
+      renderSidebar={() => <SidebarContent />}
+      header={
         <header
           className="flex items-center justify-between px-4 sm:px-6 py-4 border-b flex-shrink-0"
           style={{ background: "white", borderColor: "#E5E7EB" }}
@@ -746,18 +660,14 @@ export default function AdminLayout({
             </button>
           </div>
         </header>
-
-        {/* Page Content */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">{children}</main>
-      </div>
-
-      {/* Close lang menu on outside click */}
-      {langMenuOpen && (
-        <div
-          className="fixed inset-0 z-40"
-          onClick={() => setLangMenuOpen(false)}
-        />
-      )}
-    </div>
+      }
+      floating={
+        langMenuOpen ? (
+          <div className="fixed inset-0 z-40" onClick={() => setLangMenuOpen(false)} />
+        ) : null
+      }
+    >
+      {children}
+    </AppShell>
   );
 }

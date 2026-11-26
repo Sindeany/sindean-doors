@@ -6,7 +6,8 @@
 import { useState, FormEvent } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
-import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
+import StaffLayout from "@/components/admin/StaffLayout";
+import PageHeader from "@/components/shell/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +20,6 @@ import {
   ShieldAlert,
   Percent,
   RefreshCw,
-  ArrowRight,
   AlertTriangle,
   CheckCircle2,
   Calendar,
@@ -78,50 +78,24 @@ export default function StaffAdvancePolicyDesk() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dir-rtl" dir="rtl">
-      {/* ── Top Header ────────────────────────────────────────── */}
-      <header className="border-b border-slate-200 bg-white sticky top-0 z-30 shadow-xs">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link href="/admin/orders/payments">
-              <Button variant="ghost" size="sm" className="gap-1.5 text-slate-600 hover:text-slate-900">
-                <ArrowRight className="w-4 h-4" />
-                <span>مكتب الدفعات</span>
-              </Button>
-            </Link>
-            <div className="h-5 w-px bg-slate-200" />
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 bg-blue-50 text-blue-700 rounded-lg">
-                <Percent className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-sm font-bold text-slate-900 leading-tight">
-                  إدارة سياسات الدفعة المقدمة
-                </h1>
-                <p className="text-[11px] text-slate-500">
-                  تحديد ونشر نسبة الدفعة المقدمة الملزمة قبل بدء حجز مواد المصنع
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => currentPolicyQuery.refetch()}
-              disabled={currentPolicyQuery.isFetching}
-              className="gap-1 text-xs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${currentPolicyQuery.isFetching ? "animate-spin" : ""}`} />
-              <span>تحديث</span>
-            </Button>
-            <StaffIdentityControl />
-          </div>
-        </div>
-      </header>
-
-      {/* ── Main Content ──────────────────────────────────────── */}
-      <main className="max-w-4xl mx-auto px-4 py-8 space-y-6">
+    <StaffLayout>
+      <PageHeader
+        title="إدارة سياسات الدفعة المقدمة"
+        description="تحديد ونشر نسبة الدفعة المقدمة الملزمة قبل بدء حجز مواد المصنع"
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => currentPolicyQuery.refetch()}
+            disabled={currentPolicyQuery.isFetching}
+            className="gap-1 text-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${currentPolicyQuery.isFetching ? "animate-spin" : ""}`} />
+            <span>تحديث</span>
+          </Button>
+        }
+      />
+      <div className="space-y-6">
         {/* Loading */}
         {meQuery.isLoading && (
           <div className="flex items-center justify-center py-24 text-slate-400 gap-2">
@@ -356,7 +330,7 @@ export default function StaffAdvancePolicyDesk() {
             </div>
           </div>
         )}
-      </main>
-    </div>
+      </div>
+    </StaffLayout>
   );
 }
