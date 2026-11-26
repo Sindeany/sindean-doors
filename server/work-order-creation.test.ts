@@ -270,6 +270,12 @@ vi.mock("./db.js", async () => {
       workOrders: {
         findMany: async () => clone(h.tables.work_orders),
       },
+      doorOrders: {
+        findMany: async () => clone(h.tables.door_orders ?? []),
+      },
+      orderDoors: {
+        findMany: async () => clone(h.tables.order_doors ?? []),
+      },
     },
     async transaction(work: (tx: unknown) => Promise<unknown>) {
       h.transactions += 1;

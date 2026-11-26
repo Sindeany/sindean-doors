@@ -18,6 +18,12 @@ import {
   TASK_COMPLETION_NOTE_MAX,
 } from "@/lib/shopFloor";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import {
+  buildPackingStickers,
+  canPrintPackingStickers,
+  type PackingSticker,
+} from "@/lib/packingSticker";
+import QRCode from "qrcode";
 import StaffLayout from "@/components/admin/StaffLayout";
 import PageHeader from "@/components/shell/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -96,6 +102,10 @@ export default function StaffShopFloorDesk() {
     deptId: string;
     teamName: string;
     notes: string;
+  } | null>(null);
+  const [packingPrint, setPackingPrint] = useState<{
+    stickers: PackingSticker[];
+    qr: Record<string, string>;
   } | null>(null);
 
   // Rework Desk States
@@ -623,6 +633,37 @@ export default function StaffShopFloorDesk() {
                               {/* Action Buttons */}
                               <div className="flex flex-col items-end gap-1 self-center">
                               <div className="flex items-center gap-2">
+                                {task.teamId === "packing" &&
+                                  (task.status === "in_progress" || task.status === "completed") &&
+                                  canPrintPackingStickers(staff?.roles) && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      const stickers = buildPackingStickers({
+                                        canonicalNumber: ord.canonicalNumber ?? "",
+                                        totalDoors: ord.totalDoors,
+                                        doors: ord.registeredDoors ?? [],
+                                      });
+                                      void (async () => {
+                                        const qr: Record<string, string> = {};
+                                        for (const sticker of stickers) {
+                                          qr[sticker.doorId] = await QRCode.toDataURL(sticker.qrText, {
+                                            margin: 0,
+                                            width: 160,
+                                            errorCorrectionLevel: "M",
+                                          });
+                                        }
+                                        setPackingPrint({ stickers, qr });
+                                      })();
+                                    }}
+                                    className="gap-1.5 text-xs text-purple-800 border-purple-300 hover:bg-purple-50"
+                                  >
+                                    <Tag className="w-3.5 h-3.5" />
+                                    <span>طباعة ملصقات التغليف</span>
+                                  </Button>
+                                )}
+
                                 {/* Cutting Sticker Button (for cutting team) */}
                                 {task.teamId === "cutting" && ord.doors.length > 0 && (
                                   <Button
@@ -967,6 +1008,102 @@ export default function StaffShopFloorDesk() {
     )}
       </div>
 
+      {packingPrint && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs print:static print:inset-auto print:bg-white print:p-0">
+          <style>{`
+            @media print {
+              body * { visibility: hidden !important; }
+              .packing-print-root, .packing-print-root * { visibility: visible !important; }
+              .packing-print-root { position: absolute; left: 0; top: 0; width: 100%; background: white; }
+              .packing-label {
+                width: 100mm;
+                height: 60mm;
+                break-after: page;
+                page-break-after: always;
+                overflow: hidden;
+              }
+              .packing-label:last-child { break-after: auto; page-break-after: auto; }
+              @page { size: 100mm 60mm; margin: 0; }
+            }
+          `}</style>
+          <div className="packing-print-root bg-white rounded-2xl max-w-3xl w-full p-6 space-y-4 shadow-2xl border border-slate-200 text-right max-h-[85vh] overflow-y-auto print:max-h-none print:overflow-visible print:shadow-none print:border-0 print:p-0 print:rounded-none">
+            <div className="flex items-start justify-between print:hidden">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Package className="w-5 h-5 text-purple-700" />
+                  <span>ملصقات التغليف النهائي</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ملصق لكل باب: رقم الطلب وهوية الباب والمقاس. لا تُطبع بيانات العميل.
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setPackingPrint(null)}>
+                إغلاق
+              </Button>
+            </div>
+            {packingPrint.stickers.length === 0 ? (
+              <p className="text-sm text-slate-600 print:hidden">لا توجد أبواب مسجلة لهوية الملصق.</p>
+            ) : (
+              <div className="space-y-3">
+                {packingPrint.stickers.map((sticker) => (
+                  <article
+                    key={sticker.doorId}
+                    className="packing-label border border-slate-300 rounded-xl p-3 flex items-stretch justify-between gap-3 bg-white"
+                  >
+                    <div className="space-y-1 text-xs text-slate-800 min-w-0">
+                      <div className="font-bold text-sm text-slate-900">سنديان للأبواب</div>
+                      <div className="font-mono font-bold" dir="ltr">{sticker.canonicalNumber}</div>
+                      <div className="font-bold">{sticker.positionLabel}</div>
+                      <div>
+                        <span className="text-slate-500">هوية الباب: </span>
+                        <strong className="font-mono" dir="ltr">{sticker.doorId}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">المقاس: </span>
+                        <strong dir="ltr">{sticker.sizeLabel}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">اللون: </span>
+                        <strong>{sticker.color}</strong>
+                      </div>
+                      {sticker.openingType && (
+                        <div>
+                          <span className="text-slate-500">نوع الفتح: </span>
+                          <strong>{sticker.openingType}</strong>
+                        </div>
+                      )}
+                      {sticker.direction && (
+                        <div>
+                          <span className="text-slate-500">الاتجاه: </span>
+                          <strong>{sticker.direction}</strong>
+                        </div>
+                      )}
+                    </div>
+                    {packingPrint.qr[sticker.doorId] && (
+                      <img
+                        src={packingPrint.qr[sticker.doorId]}
+                        alt=""
+                        className="w-16 h-16 shrink-0"
+                      />
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end print:hidden">
+              <Button
+                size="sm"
+                onClick={() => window.print()}
+                disabled={packingPrint.stickers.length === 0}
+                className="gap-1.5 bg-slate-900 text-white"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>طباعة الملصقات</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* ── Temporary Cutting Stickers Modal (Customer Rule R23) ── */}
       {cuttingStickerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">

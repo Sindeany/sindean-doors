@@ -58,9 +58,21 @@ type MockDoorOrder = {
   materialState: string;
 };
 
+type MockRegisteredDoor = {
+  id: number;
+  orderId: number;
+  doorNumber: number;
+  doorCode: string;
+  width: number;
+  height: number;
+  doorColor: string | null;
+  direction: string | null;
+};
+
 const mockStore = {
   workOrders: [] as MockWorkOrder[],
   doorOrders: [] as MockDoorOrder[],
+  orderDoors: [] as MockRegisteredDoor[],
 };
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -152,6 +164,14 @@ vi.mock("./db.js", async () => {
               .map((o) => JSON.parse(JSON.stringify(o)));
           }),
         },
+        orderDoors: {
+          findMany: vi.fn(async ({ where }: { where?: unknown } = {}) => {
+            const ids = boundNumbers(where);
+            return mockStore.orderDoors
+              .filter((door) => ids.length === 0 || ids.includes(door.orderId))
+              .map((door) => JSON.parse(JSON.stringify(door)));
+          }),
+        },
         workOrders: {
           findMany: vi.fn(async ({ where, limit }: { where?: unknown; limit?: number } = {}) => {
             let result = [...mockStore.workOrders];
@@ -213,6 +233,7 @@ function caller(identity: StaffIdentity | null) {
 beforeEach(() => {
   sessions.clear();
   validateStaffSession.mockReset();
+  mockStore.orderDoors = [];
   mockStore.doorOrders = [
     // 501: modern commercial order, approved with released materials.
     { id: 501, status: "in_production", commercialStatus: "approved", materialState: "released" },

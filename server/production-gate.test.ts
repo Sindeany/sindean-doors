@@ -199,6 +199,9 @@ vi.mock("./db.js", async () => {
           return clone((state.doorOrders as DoorOrderRow[]).filter((o) => ids.includes(o.id)));
         },
       },
+      orderDoors: {
+        findMany: async () => [],
+      },
       qcInspections: {
         findMany: async () => clone(state.qcInspections),
       },

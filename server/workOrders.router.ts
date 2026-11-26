@@ -165,6 +165,24 @@ export function evaluatePredecessors(
 export const DEMO_WORK_ORDER_SEED_DISABLED =
   "بذر أوامر التشغيل متوقف. لا يوجد طلب تجريبي يمكن التحقق منه دون استخدام طلبات العملاء";
 
+function readOpeningType(selections: unknown): string | null {
+  let value = selections;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const key of ["opening_type", "openingType", "door_opening"]) {
+    const raw = record[key];
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  return null;
+}
+
 const woPriorityEnum = z.enum(["normal", "urgent", "vip"]);
 const isoDate = z.string().refine(isIsoDate, "التاريخ يجب أن يكون بصيغة YYYY-MM-DD صحيحة");
 
@@ -294,10 +312,34 @@ export const workOrdersRouter = router({
                 status: true,
                 commercialStatus: true,
                 materialState: true,
+                canonicalNumber: true,
+                totalDoors: true,
+                selections: true,
               },
             })
           : [];
       const parentById = new Map(parentOrders.map((o) => [o.id, o]));
+      const registeredDoorRows =
+        parentIds.length > 0
+          ? await db.query.orderDoors.findMany({
+              where: inArray(schema.orderDoors.orderId, parentIds),
+              columns: {
+                orderId: true,
+                doorNumber: true,
+                doorCode: true,
+                width: true,
+                height: true,
+                doorColor: true,
+                direction: true,
+              },
+            })
+          : [];
+      const doorsByOrder = new Map<number, typeof registeredDoorRows>();
+      for (const door of registeredDoorRows) {
+        const list = doorsByOrder.get(door.orderId) ?? [];
+        list.push(door);
+        doorsByOrder.set(door.orderId, list);
+      }
 
       const userRoles = ctx.staff.roles;
       const requestedTeam = input?.teamId ?? "all";
@@ -380,6 +422,16 @@ export const workOrdersRouter = router({
             startDate: wo.startDate,
             dueDate: wo.dueDate,
             doors: Array.isArray(wo.doors) ? wo.doors : [],
+            canonicalNumber: parent?.canonicalNumber ?? null,
+            registeredDoors: (doorsByOrder.get(wo.orderId) ?? []).map((door) => ({
+              doorNumber: door.doorNumber,
+              doorId: door.doorCode,
+              width: door.width,
+              height: door.height,
+              color: door.doorColor,
+              direction: door.direction === "none" ? null : door.direction,
+              openingType: readOpeningType(parent?.selections),
+            })),
             allDeptTasks,
             tasks: matchedTasks,
             createdAt: Number(wo.createdAt),
