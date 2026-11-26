@@ -1619,6 +1619,7 @@ export default function CreateWorkOrderWizard({
   );
   const frameCatalog = trpc.productOptions.get.useQuery(undefined, { retry: false, staleTime: 60_000 });
   const frameChoices = frameCatalog.isSuccess ? frameColorChoices(frameCatalog.data) : [];
+  const catalogLabel = useCatalogValueLabel();
 
   function manufacturingBlock(): string | null {
     const preview = previewQuery.data;
@@ -2012,7 +2013,7 @@ export default function CreateWorkOrderWizard({
                 {commercial && (initialData?.specificationGaps?.length ?? 0) > 0 && (
                   <ul className="mt-2 list-disc pr-4 text-xs text-amber-800">
                     {initialData?.specificationGaps?.map(gap => (
-                      <li key={gap}>{gap}</li>
+                      <li key={gap}>{catalogLabel.text(gap)}</li>
                     ))}
                   </ul>
                 )}

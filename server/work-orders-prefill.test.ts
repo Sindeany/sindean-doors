@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
+import { labelCatalogTokens } from "@/lib/catalogLabels";
 import {
   commercialManufacturingBlock,
   doorAfterConfigurationEdit,
@@ -809,5 +810,110 @@ describe("explicit commercial manufacture confirmation", () => {
     expect(doorsWithConfirmedManufacture([seeded])).toBeNull();
     expect(JSON.stringify(unconfirmedCommercialManufacture())).not.toContain("Standard");
     expect(JSON.stringify(unconfirmedCommercialManufacture())).not.toContain("ABS");
+  });
+});
+
+const colorCatalog = [
+  {
+    id: "door_color",
+    enabled: true,
+    groups: [
+      {
+        id: "color_choice",
+        label: "اللون",
+        enabled: true,
+        values: [
+          { id: "beige", label: "بيج" },
+          { id: "white", label: "أبيض" },
+        ],
+      },
+      {
+        id: "frame_color",
+        label: "لون الإطار",
+        enabled: true,
+        values: [
+          { id: "same_as_door", label: "نفس لون الباب" },
+          { id: "white", label: "أبيض" },
+        ],
+      },
+    ],
+  },
+];
+
+function openGaps(order: CommercialOrderPrefillSource): string {
+  const load = resolvePrefillLoad({ requestedId: 15, order, isError: false });
+  if (load.kind !== "open") throw new Error("expected open");
+  return load.prefill.specificationGaps.join("\n");
+}
+
+describe("commercial prefill notes follow stored fields", () => {
+  it("names a stored same-as-door frame color and does not call it missing", () => {
+    const gaps = openGaps({
+      ...orderA,
+      selections: { color_choice: "beige", frame_color: "same_as_door", lock: "standard_lock", hinge: "butterfly" },
+    });
+    expect(gaps).not.toContain("لون الإطار غير موجود");
+    expect(gaps).toContain("لون الإطار من الطلب: نفس لون الباب (beige)");
+    expect(labelCatalogTokens(colorCatalog, "لون الإطار من الطلب: نفس لون الباب (beige)")).toBe(
+      "لون الإطار من الطلب: نفس لون الباب (بيج)",
+    );
+  });
+
+  it("names an explicit stored frame color from the catalog id", () => {
+    const gaps = openGaps({
+      ...orderA,
+      selections: { color_choice: "beige", frame_color: "white", lock: "standard_lock", hinge: "butterfly" },
+    });
+    expect(gaps).not.toContain("لون الإطار غير موجود");
+    expect(gaps).toContain("لون الإطار من الطلب: white");
+    expect(labelCatalogTokens(colorCatalog, "لون الإطار من الطلب: white")).toBe("لون الإطار من الطلب: أبيض");
+  });
+
+  it("warns only when the commercial order has no frame_color", () => {
+    const gaps = openGaps(orderA);
+    expect(gaps).toContain("لون الإطار غير موجود في الطلب التجاري ويحتاج اختياراً قبل الإصدار.");
+  });
+
+  it("does not describe a present selection as missing, and does not invent one that failed to parse", () => {
+    const present = openGaps({
+      ...orderA,
+      selections: {
+        color_choice: "beige",
+        frame_color: "white",
+        lock: "standard_lock",
+        hinge: "butterfly",
+        direction: "left",
+      },
+    });
+    expect(present).not.toContain("لون الباب غير موجود");
+    expect(present).not.toContain("القفل غير موجود");
+    expect(present).not.toContain("المفصلات غير موجودة");
+    expect(present).not.toContain("اتجاه الفتح غير موجود");
+    expect(present).not.toContain("اتجاه الفتح ونوع الإطار ونوع الحافة غير موجودة");
+    expect(present).toContain("اتجاه الفتح من الطلب: left");
+    expect(present).toContain("نوع الإطار غير موجود في الطلب التجاري");
+    expect(present).toContain("نوع الحافة غير موجود في الطلب التجاري");
+
+    const invalid = openGaps({
+      ...orderA,
+      selections: { color_choice: 4, lock: "standard_lock", hinge: "butterfly" },
+    });
+    expect(invalid).not.toContain("لون الباب غير موجود");
+    expect(invalid).toContain("لون الباب في الطلب ليس نصاً مخزناً صالحاً");
+
+    const unreadable = openGaps({
+      ...orderA,
+      dimensions: { width: 90, door_leaf_height: 200 },
+      selections: ["not-a-record"],
+    });
+    expect(unreadable).toContain("تعذر قراءة خيارات");
+    expect(unreadable).not.toContain("لون الإطار غير موجود");
+    expect(unreadable).not.toContain("لون الباب غير موجود");
+  });
+
+  it("labels the review-box sentences with the catalog when the wizard renders them", () => {
+    const wizard = readFileSync("client/src/components/admin/CreateWorkOrderWizard.tsx", "utf8");
+    const listStart = wizard.indexOf("specificationGaps?.map");
+    expect(wizard.slice(listStart, listStart + 180)).toContain("catalogLabel.text(gap)");
   });
 });

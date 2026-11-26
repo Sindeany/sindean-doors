@@ -536,11 +536,71 @@ function firstPhysical(
   return sawInvalid ? "invalid" : "absent";
 }
 
-function textValue(record: Record<string, unknown> | null, key: string): string | null {
-  if (record == null || !Object.prototype.hasOwnProperty.call(record, key)) return null;
+type StoredText =
+  | { kind: "absent" }
+  | { kind: "invalid" }
+  | { kind: "text"; value: string };
+
+function storedText(record: Record<string, unknown> | null, key: string): StoredText {
+  if (record == null || !Object.prototype.hasOwnProperty.call(record, key)) return { kind: "absent" };
   const value = record[key];
-  if (typeof value !== "string" || value.trim() === "") return null;
-  return value;
+  if (value == null || value === "") return { kind: "absent" };
+  if (typeof value !== "string") return { kind: "invalid" };
+  const trimmed = value.trim();
+  if (trimmed === "") return { kind: "absent" };
+  return { kind: "text", value: trimmed };
+}
+
+function firstStored(record: Record<string, unknown> | null, keys: readonly string[]): StoredText {
+  let sawInvalid = false;
+  for (const key of keys) {
+    const read = storedText(record, key);
+    if (read.kind === "text") return read;
+    if (read.kind === "invalid") sawInvalid = true;
+  }
+  return sawInvalid ? { kind: "invalid" } : { kind: "absent" };
+}
+
+const FRAME_COLOR_MISSING =
+  "لون الإطار غير موجود في الطلب التجاري ويحتاج اختياراً قبل الإصدار.";
+const MANUFACTURE_CONFIRMATIONS_MISSING =
+  "اتجاه الفتح ونوع الإطار ونوع الحافة غير موجودة في الطلب التجاري وتحتاج اختياراً صريحاً قبل الإصدار.";
+
+function absentOrInvalidNote(label: string, state: StoredText, absent: string): string | null {
+  if (state.kind === "absent") return absent;
+  if (state.kind === "invalid") return `${label} في الطلب ليس نصاً مخزناً صالحاً، ولم يُستبدل بقيمة افتراضية.`;
+  return null;
+}
+
+function frameColorNote(frame: StoredText, doorColor: StoredText): string {
+  if (frame.kind === "absent") return FRAME_COLOR_MISSING;
+  if (frame.kind === "invalid") {
+    return "لون الإطار في الطلب ليس نصاً مخزناً صالحاً، ولم يُستبدل بقيمة افتراضية.";
+  }
+  if (frame.value === "same_as_door") {
+    return doorColor.kind === "text"
+      ? `لون الإطار من الطلب: نفس لون الباب (${doorColor.value})`
+      : "لون الإطار من الطلب: نفس لون الباب";
+  }
+  return `لون الإطار من الطلب: ${frame.value}`;
+}
+
+function manufactureConfirmationNotes(selections: Record<string, unknown> | null): string[] {
+  const fields: Array<{ label: string; state: StoredText }> = [
+    { label: "اتجاه الفتح", state: firstStored(selections, ["direction", "opening_direction", "door_direction"]) },
+    { label: "نوع الإطار", state: firstStored(selections, ["frame_type", "frameType"]) },
+    { label: "نوع الحافة", state: firstStored(selections, ["edge_type", "edgeType"]) },
+  ];
+  if (fields.every(field => field.state.kind === "absent")) return [MANUFACTURE_CONFIRMATIONS_MISSING];
+  return fields.flatMap(field => {
+    if (field.state.kind === "text") return [`${field.label} من الطلب: ${field.state.value}`];
+    const missing = absentOrInvalidNote(
+      field.label,
+      field.state,
+      `${field.label} غير موجود في الطلب التجاري ويحتاج اختياراً صريحاً قبل الإصدار.`,
+    );
+    return missing ? [missing] : [];
+  });
 }
 
 function plainText(value: unknown): string {
@@ -560,6 +620,7 @@ function buildCommercialPrefill(
   const dimensions = resolveRecord(order.dimensions, order.sizes, "مقاسات الطلب", gaps);
   const selections = resolveRecord(order.selections, order.options, "خيارات الطلب", gaps);
   const dimensionsUsable = !gaps.some(gap => gap.startsWith("تعذر قراءة مقاسات") || gap.startsWith("مقاسات الطلب متعارض"));
+  const selectionsUsable = !gaps.some(gap => gap.startsWith("تعذر قراءة خيارات") || gap.startsWith("خيارات الطلب متعارض"));
 
   const width = dimensionsUsable
     ? firstPhysical(dimensions, ["width", "door_leaf_width"])
@@ -585,14 +646,22 @@ function buildCommercialPrefill(
     gaps.push("طول الفتحة الإنشائية في الطلب ليس مقاساً مخزناً صالحاً، ولم يُنسخ إلى ارتفاع الباب.");
   }
 
-  const doorColor = textValue(selections, "color_choice");
-  const lockType = textValue(selections, "lock");
-  const hingeType = textValue(selections, "hinge");
-  if (doorColor === null) gaps.push("لون الباب غير موجود كنص في الطلب.");
-  if (lockType === null) gaps.push("القفل غير موجود كنص في الطلب.");
-  if (hingeType === null) gaps.push("المفصلات غير موجودة كنص في الطلب.");
-  gaps.push("لون الإطار غير موجود في الطلب التجاري ويحتاج اختياراً قبل الإصدار.");
-  gaps.push("اتجاه الفتح ونوع الإطار ونوع الحافة غير موجودة في الطلب التجاري وتحتاج اختياراً صريحاً قبل الإصدار.");
+  const doorColorState = selectionsUsable ? storedText(selections, "color_choice") : { kind: "absent" as const };
+  const lockState = selectionsUsable ? storedText(selections, "lock") : { kind: "absent" as const };
+  const hingeState = selectionsUsable ? storedText(selections, "hinge") : { kind: "absent" as const };
+  const doorColor = doorColorState.kind === "text" ? doorColorState.value : null;
+  const lockType = lockState.kind === "text" ? lockState.value : null;
+  const hingeType = hingeState.kind === "text" ? hingeState.value : null;
+  if (selectionsUsable) {
+    const doorColorNote = absentOrInvalidNote("لون الباب", doorColorState, "لون الباب غير موجود كنص في الطلب.");
+    if (doorColorNote) gaps.push(doorColorNote);
+    const lockNote = absentOrInvalidNote("القفل", lockState, "القفل غير موجود كنص في الطلب.");
+    if (lockNote) gaps.push(lockNote);
+    const hingeNote = absentOrInvalidNote("المفصلات", hingeState, "المفصلات غير موجودة كنص في الطلب.");
+    if (hingeNote) gaps.push(hingeNote);
+    gaps.push(frameColorNote(storedText(selections, "frame_color"), doorColorState));
+    gaps.push(...manufactureConfirmationNotes(selections));
+  }
 
   const quantity =
     typeof order.totalDoors === "number" &&

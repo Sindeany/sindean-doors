@@ -10,11 +10,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
-import {
-  activeWorkOrderDoorCount,
-  isWorkOrderEligibleOrder,
-  remainingContractDoors,
-} from "@/components/admin/workOrderLink";
+import { classifyProductionWorklistOrder } from "@/lib/productionWorklist";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wrench,
@@ -579,6 +575,49 @@ function WorkOrderRow({ wo, onClick }: { wo: WorkOrder; onClick: () => void }) {
   );
 }
 
+type WorklistRow = {
+  id: number;
+  number: string;
+  customerName: string;
+  productName: string;
+  remaining: number;
+};
+
+function WorklistOrderRows({
+  orders,
+  onCreate,
+}: {
+  orders: readonly WorklistRow[];
+  onCreate?: (orderId: number) => void;
+}) {
+  return (
+    <ul className="space-y-2">
+      {orders.map((order) => (
+        <li
+          key={order.id}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-100 px-3 py-2"
+        >
+          <div className="min-w-0 text-sm">
+            <div className="font-bold text-gray-900">
+              رقم الطلب: <span dir="ltr" className="whitespace-nowrap">{order.number}</span>
+            </div>
+            <div className="text-xs text-gray-600">
+              {order.customerName} · {order.productName}
+            </div>
+            <div className="text-xs text-gray-500">المتبقي: {arabicDoorCount(order.remaining)}</div>
+          </div>
+          {onCreate ? (
+            <Button type="button" size="sm" onClick={() => onCreate(order.id)}>
+              <Plus className="w-4 h-4 ml-1" />
+              إنشاء أمر تشغيل
+            </Button>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ApprovedOrdersAwaitingWorkOrder({
   enabled,
   workOrders,
@@ -597,30 +636,22 @@ function ApprovedOrdersAwaitingWorkOrder({
     retry: false,
   });
   const waiting = useMemo(() => {
-    const rows = ordersQuery.data ?? [];
-    const result: Array<{
-      id: number;
-      number: string;
-      customerName: string;
-      productName: string;
-      remaining: number;
-    }> = [];
-    for (const order of rows) {
-      if (!isWorkOrderEligibleOrder(order)) continue;
-      const remaining = remainingContractDoors(
-        order.totalDoors,
-        activeWorkOrderDoorCount(order.id, workOrders)
-      );
-      if (remaining === null || remaining <= 0) continue;
-      result.push({
+    const ready: WorklistRow[] = [];
+    const awaitingTotal: WorklistRow[] = [];
+    for (const order of ordersQuery.data ?? []) {
+      const placement = classifyProductionWorklistOrder(order, workOrders);
+      if (!placement) continue;
+      const row: WorklistRow = {
         id: order.id,
         number: order.canonicalNumber ?? `#${order.id}`,
         customerName: order.customerName ?? "—",
         productName: order.productName ?? "—",
-        remaining,
-      });
+        remaining: placement.remaining,
+      };
+      if (placement.bucket === "ready") ready.push(row);
+      else awaitingTotal.push(row);
     }
-    return result;
+    return { ready, awaitingTotal };
   }, [ordersQuery.data, workOrders]);
 
   if (!enabled) return null;
@@ -639,31 +670,28 @@ function ApprovedOrdersAwaitingWorkOrder({
         <p className="text-sm text-red-700" role="alert">
           تعذر تحميل الطلبات المعتمدة. أعد تحميل الصفحة.
         </p>
-      ) : waiting.length === 0 ? (
+      ) : waiting.ready.length === 0 && waiting.awaitingTotal.length === 0 ? (
         <p className="text-sm text-gray-500">لا توجد طلبات معتمدة تنتظر أمر تشغيل</p>
       ) : (
-        <ul className="space-y-2">
-          {waiting.map((order) => (
-            <li
-              key={order.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-100 px-3 py-2"
-            >
-              <div className="min-w-0 text-sm">
-                <div className="font-bold text-gray-900">
-                  رقم الطلب: <span dir="ltr" className="whitespace-nowrap">{order.number}</span>
-                </div>
-                <div className="text-xs text-gray-600">
-                  {order.customerName} · {order.productName}
-                </div>
-                <div className="text-xs text-gray-500">المتبقي: {arabicDoorCount(order.remaining)}</div>
-              </div>
-              <Button type="button" size="sm" onClick={() => onCreate(order.id)}>
-                <Plus className="w-4 h-4 ml-1" />
-                إنشاء أمر تشغيل
-              </Button>
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-4">
+          {waiting.ready.length > 0 && (
+            <div>
+              <h3 className="mb-2 text-sm font-bold text-gray-900">جاهزة لأمر التشغيل</h3>
+              <WorklistOrderRows orders={waiting.ready} onCreate={onCreate} />
+            </div>
+          )}
+          {waiting.awaitingTotal.length > 0 && (
+            <div>
+              <h3 className="mb-1 text-sm font-bold text-gray-900">
+                بانتظار تثبيت الإجمالي التعاقدي في مكتب الدفعات
+              </h3>
+              <p className="mb-2 text-xs text-gray-600">
+                الجهة المسؤولة عن التثبيت: {staffRoleLabelAr("sales_coordinator")}
+              </p>
+              <WorklistOrderRows orders={waiting.awaitingTotal} />
+            </div>
+          )}
+        </div>
       )}
     </section>
   );
