@@ -52,6 +52,7 @@ import { productionRouter } from "./production.router.js";
 import { analyticsRouter } from "./analytics.router.js";
 import { customerPortalRouter } from "./customer-portal.router.js";
 import { sendOrderConfirmation } from "./email.js";
+import { auditRouter } from "./audit.router.js";
 import { bomRouter } from "./bom.router.js";
 import { bomRulesRouter } from "./bom-rules.router.js";
 import { advanceRouter } from "./advance-payment.router.js";
@@ -967,6 +968,7 @@ export const appRouter = router({
   packing: packingRouter,
   workOrders: workOrdersRouter,
   decisionLog: decisionLogRouter,
+  audit: auditRouter,
   postOrderReview: postOrderReviewRouter,
   dailySummary: dailySummaryRouter,
   accounting: accountingRouter,

@@ -46,6 +46,7 @@ import AdminProductForm from "./pages/admin/AdminProductForm";
 import AdminDistributorProfile from "./pages/admin/AdminDistributorProfile";
 import AdminEfficiency from "./pages/admin/AdminEfficiency";
 import AdminDecisionLog from "./pages/admin/AdminDecisionLog";
+import AdminAuditLog from "./pages/admin/AdminAuditLog";
 import AdminDailySummary from "./pages/admin/AdminDailySummary";
 import AdminQCInspection from "./pages/admin/AdminQCInspection";
 import AdminPackingDelivery from "./pages/admin/AdminPackingDelivery";
@@ -170,6 +171,7 @@ function Router() {
         />
         <Route path={"/admin/efficiency"} component={AdminEfficiency} />
         <Route path={"/admin/decision-log"} component={AdminDecisionLog} />
+        <Route path={"/admin/audit"} component={AdminAuditLog} />
         <Route path={"/admin/daily-summary"} component={AdminDailySummary} />
         <Route path={"/admin/qc"} component={AdminQCInspection} />
         <Route path={"/admin/packing"} component={AdminPackingDelivery} />

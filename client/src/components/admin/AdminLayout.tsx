@@ -38,6 +38,7 @@ import {
   Building2,
   ShoppingCart,
   FileText,
+  ScrollText,
   BookOpen,
   Factory,
   UserCog,
@@ -247,6 +248,14 @@ const NAV_ITEMS: NavItem[] = [
     labelZh: "决策日志",
     icon: <ClipboardList className="w-5 h-5" />,
     path: "/admin/decision-log",
+  },
+  {
+    id: "audit",
+    labelAr: "سجل التدقيق",
+    labelEn: "Audit log",
+    labelZh: "审计日志",
+    icon: <ScrollText className="w-5 h-5" />,
+    path: "/admin/audit",
   },
   {
     id: "daily-summary",
