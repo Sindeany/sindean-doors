@@ -14,6 +14,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
+import { arabicDoorCount } from "@/lib/arabicDoorCount";
 import { trpc } from "@/lib/trpc";
 import {
   ArrowRight,
@@ -184,7 +186,7 @@ export default function StaffCommercialApprovalDesk() {
               </div>
               <div>
                 <h1 className="text-sm font-bold text-slate-900 leading-tight">
-                  مكتب الاعتماد التجاري للطلبات (Commercial Order Approval Desk)
+                  مكتب الاعتماد التجاري للطلبات
                 </h1>
                 <p className="text-[11px] text-slate-500">
                   مراجعة واعتماد طلبات المصنع من مسودة إلى مراجعة المنسق ثم الإدارة والاعتماد النهائي
@@ -388,9 +390,13 @@ export default function StaffCommercialApprovalDesk() {
                         </p>
                       </div>
                       <div className="text-left">
-                        <div className="text-xs text-slate-400">الإجمالي التعاقدي</div>
+                        <div className="text-xs text-slate-400">
+                          {activeOrder.acceptedTotalMinor ? "الإجمالي التعاقدي" : "سعر الطلب (لم يُثبَّت بعد)"}
+                        </div>
                         <div className="text-base font-bold font-mono text-emerald-700">
-                          {activeOrder.totalPrice.toLocaleString()} ر.س
+                          {activeOrder.acceptedTotalMinor
+                            ? `${formatMinorAsSar(activeOrder.acceptedTotalMinor)} ر.س`
+                            : `${activeOrder.totalPrice.toLocaleString()} ر.س`}
                         </div>
                       </div>
                     </div>
@@ -460,7 +466,7 @@ export default function StaffCommercialApprovalDesk() {
                         </div>
                         <div>
                           <span className="text-slate-400">عدد الأبواب: </span>
-                          <span className="font-bold text-blue-700 font-mono">{activeOrder.totalDoors} أبواب</span>
+                          <span className="font-bold text-blue-700 font-mono">{activeOrder.totalDoors == null ? "—" : arabicDoorCount(activeOrder.totalDoors)}</span>
                         </div>
                         <div>
                           <span className="text-slate-400">سعر الأساس: </span>
@@ -484,7 +490,7 @@ export default function StaffCommercialApprovalDesk() {
                     <div className="rounded-xl border border-slate-200 p-4 space-y-3">
                       <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                         <ShieldCheck className="w-4 h-4 text-slate-600" />
-                        <span>جاهزية الاعتماد والمتطلبات الفنية (Approval Prerequisites)</span>
+                        <span>جاهزية الاعتماد والمتطلبات الفنية</span>
                       </div>
 
                       <div className="space-y-2 text-xs">
@@ -497,7 +503,7 @@ export default function StaffCommercialApprovalDesk() {
                           )}
                           <div className="space-y-0.5">
                             <div className="font-bold text-slate-900">
-                              قواعد المواد والمطابقة (BOM Readiness):{" "}
+                              قواعد المواد والمطابقة:{" "}
                               {activeOrder.bomReadiness?.ready ? (
                                 <span className="text-emerald-700 font-bold">جاهزة للاعتماد</span>
                               ) : (
@@ -507,11 +513,8 @@ export default function StaffCommercialApprovalDesk() {
                             <div className="text-slate-500 text-[11px]">
                               {activeOrder.bomReadiness?.ready ? (
                                 <span>
-                                  قائمة مواد منشورة:{" "}
-                                  <code className="font-mono font-bold text-emerald-800">
-                                    {activeOrder.bomReadiness.lineageCode} (الإصدار {activeOrder.bomReadiness.version})
-                                  </code>{" "}
-                                  - عدد البنود: {activeOrder.bomReadiness.lineCount}
+                                  قائمة المواد المعتمدة — الإصدار {activeOrder.bomReadiness.version}
+                                  {" "}— عدد البنود: {activeOrder.bomReadiness.lineCount}
                                 </span>
                               ) : (
                                 <span className="text-amber-800 font-medium">
@@ -577,7 +580,7 @@ export default function StaffCommercialApprovalDesk() {
                             className="bg-blue-600 hover:bg-blue-700 text-white gap-1.5 text-xs font-bold"
                           >
                             <Send className="w-3.5 h-3.5" />
-                            <span>إرسال للمراجعة الإدارية (Admin Review)</span>
+                            <span>إرسال للمراجعة الإدارية</span>
                           </Button>
                         </div>
                       )}
@@ -586,12 +589,12 @@ export default function StaffCommercialApprovalDesk() {
                       {activeOrder.commercialStatus === "admin_review" && (
                         <div className="w-full flex items-center justify-between gap-3">
                           <div className="text-xs text-slate-500">
-                            الطلب في المراجعة الإدارية. الاعتماد محصور بحساب الإدارة (admin).
+                            الطلب في المراجعة الإدارية. الاعتماد محصور بحساب {staffRoleLabelAr("admin")}.
                           </div>
                           <div className="flex items-center gap-2">
                             {!isAdmin && (
                               <span className="text-[11px] text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-                                اعتماد الطلب يتطلب صلاحية الإدارة (admin)
+                                اعتماد الطلب يتطلب صلاحية {staffRoleLabelAr("admin")}
                               </span>
                             )}
                             <Button
@@ -622,7 +625,7 @@ export default function StaffCommercialApprovalDesk() {
                                 className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5 shadow-xs disabled:opacity-50"
                               >
                                 <CheckCircle2 className="w-4 h-4" />
-                                <span>اعتماد الطلب رسمياً (Approve)</span>
+                                <span>اعتماد الطلب رسمياً</span>
                               </Button>
                             )}
                           </div>

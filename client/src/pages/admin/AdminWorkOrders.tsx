@@ -8,6 +8,7 @@ import { useLocation, useSearch, Link } from "wouter";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { trpc } from "@/lib/trpc";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wrench,
@@ -369,7 +370,7 @@ function WorkOrderCard({
           <div className="text-xs text-gray-500 truncate">
             {wo.distributorName}
           </div>
-          <div className="text-xs text-gray-400 mt-0.5">PO: {wo.poNumber}</div>
+          <div className="text-xs text-gray-400 mt-0.5">رقم الطلب: {wo.poNumber}</div>
         </div>
         <div className="text-left flex-shrink-0">
           <div className="text-sm font-bold text-gray-900">
@@ -386,7 +387,7 @@ function WorkOrderCard({
         {getStatusBadge(wo.status)}
         <div className="flex items-center gap-1 text-xs text-gray-500">
           <Users className="w-3 h-3" />
-          <span>{wo.supervisorName}</span>
+          <span>{wo.supervisorName?.trim() ? wo.supervisorName : "غير محدد"}</span>
         </div>
       </div>
 
@@ -520,7 +521,7 @@ function WorkOrderRow({ wo, onClick }: { wo: WorkOrder; onClick: () => void }) {
         <div className="text-sm text-gray-800 font-medium">
           {wo.distributorName}
         </div>
-        <div className="text-xs text-gray-400">{wo.supervisorName}</div>
+        <div className="text-xs text-gray-400">{wo.supervisorName?.trim() ? wo.supervisorName : "غير محدد"}</div>
       </td>
       <td className="px-4 py-3 text-center">
         <div className="text-sm font-bold text-gray-900">{wo.totalDoors}</div>
@@ -769,7 +770,7 @@ export default function AdminWorkOrders() {
 
       {staffGateResolved && !canManageWorkOrders && (
         <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
-          إدارة أوامر التشغيل (العرض والإنشاء والإلغاء) تتطلب تسجيل دخول موظف بدور admin أو production_manager.
+          إدارة أوامر التشغيل (العرض والإنشاء والإلغاء) تتطلب تسجيل دخول موظف بدور {staffRoleLabelAr("admin")} أو {staffRoleLabelAr("production_manager")}.
           سجّل الدخول من لوحة هوية الموظف في الأعلى ثم أعد تحميل الصفحة.
         </div>
       )}
@@ -828,7 +829,7 @@ export default function AdminWorkOrders() {
               <div className="relative">
                 <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                 <Input
-                  placeholder="بحث برقم الأمر أو الموزع أو PO..."
+                  placeholder="بحث برقم الأمر أو العميل أو رقم الطلب..."
                   value={search}
                   onChange={e => setSearch(e.target.value)}
                   className="pr-9 text-sm h-9"
@@ -976,7 +977,7 @@ export default function AdminWorkOrders() {
                     <tr className="border-b border-gray-100 bg-gray-50">
                       {[
                         "رقم الأمر",
-                        "الموزع / المشرف",
+                        "العميل / المشرف",
                         "الأبواب",
                         "الحالة",
                         "الأولوية",
@@ -1138,7 +1139,7 @@ export default function AdminWorkOrders() {
                                       رقم الأمر
                                     </th>
                                     <th className="px-4 py-2.5 text-xs font-bold text-gray-500">
-                                      الموزع
+                                      العميل
                                     </th>
                                     <th className="px-4 py-2.5 text-xs font-bold text-gray-500">
                                       المواصفات

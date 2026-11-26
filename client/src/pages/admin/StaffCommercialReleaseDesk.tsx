@@ -13,6 +13,7 @@ import {
   commercialStatusMeta,
 } from "@/lib/commercialRelease";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -156,7 +157,7 @@ export default function StaffCommercialReleaseDesk() {
               </div>
               <div>
                 <h1 className="text-base font-bold text-slate-900 leading-tight">
-                  مكتب إذن الصرف التجاري (Commercial Release Desk)
+                  مكتب إذن الصرف التجاري
                 </h1>
                 <p className="text-xs text-slate-500">
                   إصدار إذن الصرف لمنسق المبيعات بعد اكتمال التصنيع، اجتياز الجودة، وسداد كامل المبلغ
@@ -207,7 +208,7 @@ export default function StaffCommercialReleaseDesk() {
               <h2 className="text-base font-bold">تسجيل دخول موظف مطلوب</h2>
             </div>
             <p className="text-sm text-amber-900/80 leading-relaxed">
-              هذه الصفحة تتطلب هوية موظف مسجل في النظام برتبة <strong>منسق مبيعات (sales_coordinator)</strong> أو مدير. جلسات العملاء لا تفتح هذا المكتب.
+              هذه الصفحة تتطلب هوية موظف مسجل في النظام برتبة <strong>{staffRoleLabelAr("sales_coordinator")}</strong> أو {staffRoleLabelAr("admin")}. جلسات العملاء لا تفتح هذا المكتب.
             </p>
             <Button
               className="bg-amber-800 hover:bg-amber-900 text-white"
@@ -244,7 +245,7 @@ export default function StaffCommercialReleaseDesk() {
                 <div className="text-xs text-blue-900 space-y-1">
                   <p className="font-bold">وضع المراجعة والمطابقة (صلاحية الإدارة)</p>
                   <p>
-                    أنت مسجل كمدير نظام دون رتبة <strong>منسق المبيعات (sales_coordinator)</strong>. وفقاً لسياسة المصنع، يتيح لك النظام معاينة ومراجعة شروط الأهلية بالكامل، بينما ينحصر زر إصدار الإذن التجاري في منسق المبيعات.
+                    أنت مسجل ك{staffRoleLabelAr("admin")} دون رتبة <strong>{staffRoleLabelAr("sales_coordinator")}</strong>. وفقاً لسياسة المصنع، يتيح لك النظام معاينة ومراجعة شروط الأهلية بالكامل، بينما ينحصر زر إصدار الإذن التجاري في {staffRoleLabelAr("sales_coordinator")}.
                   </p>
                 </div>
               </div>

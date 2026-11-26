@@ -123,5 +123,5 @@ export const PROOF_TYPES: Array<{ id: ProofOfDeliveryType; labelAr: string; desc
   { id: "signature", labelAr: "توقيع المستلم", desc: "توقيع حي على بيان الاستلام الميداني" },
   { id: "signed_receipt", labelAr: "سند استلام موقّع", desc: "سند استلام ورقي مرقم أو وثيقة استلام موقعة" },
   { id: "photo", labelAr: "صورة توثيقية للأبواب", desc: "التقاط صور للأبواب أثناء التحميل أو التسليم" },
-  { id: "otp", labelAr: "رمز تحقق (OTP)", desc: "رمز تأكيد نصي مستلم من جوال العميل" },
+  { id: "otp", labelAr: "رمز تحقق بالجوال", desc: "رمز تأكيد نصي مستلم من جوال العميل" },
 ];

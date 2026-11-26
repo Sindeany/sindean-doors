@@ -52,6 +52,8 @@ import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { canCreateFactoryOrder } from "@/lib/staffFactoryOrder";
 import { canUseCommercialReleaseDesk } from "@/lib/commercialRelease";
 import { canUseDeliveryDesk } from "@/lib/delivery";
+import { staffIdentityFromServer } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 
 interface NavItem {
   id: string;
@@ -381,6 +383,7 @@ export default function AdminLayout({
   const showDeliveryNav = canUseDeliveryDesk(
     staffMe.isSuccess ? staffMe.data.roles : undefined
   );
+  const staffIdentity = staffMe.isSuccess ? staffIdentityFromServer(staffMe.data) : null;
 
   const isRtl = dir === "rtl";
 
@@ -424,12 +427,6 @@ export default function AdminLayout({
         : "بحث سريع...";
   const adminPanelLabel =
     lang === "zh" ? "管理面板" : lang === "en" ? "Admin Panel" : "لوحة الإدارة";
-  const sysAdminLabel =
-    lang === "zh"
-      ? "系统管理员"
-      : lang === "en"
-        ? "System Admin"
-        : "مدير النظام";
 
   const SidebarContent = () => {
     const getBadgeCount = (itemId: string): number => {
@@ -540,15 +537,21 @@ export default function AdminLayout({
               className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0"
               style={{ background: "oklch(0.38 0.06 160)", color: "white" }}
             >
-              {lang === "zh" ? "管" : "أ"}
+              {staffIdentity?.name?.trim()
+                ? staffIdentity.name.trim().charAt(0)
+                : lang === "zh"
+                  ? "管"
+                  : "ج"}
             </div>
             <div className="min-w-0">
               <div className="text-xs font-medium text-white truncate">
-                {sysAdminLabel}
+                {staffIdentity?.name?.trim() ? staffIdentity.name : "جلسة الإدارة"}
               </div>
-              <div className="text-xs text-gray-500 truncate">
-                admin@sindian.sa
-              </div>
+              {staffIdentity?.roles[0] ? (
+                <div className="text-xs text-gray-500 truncate">
+                  {staffRoleLabelAr(staffIdentity.roles[0])}
+                </div>
+              ) : null}
             </div>
           </div>
         )}

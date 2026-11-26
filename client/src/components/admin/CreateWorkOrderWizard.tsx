@@ -45,11 +45,13 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import { arabicDoorCount } from "@/lib/arabicDoorCount";
+import { catalogValueLabel, labelCatalogTokens } from "@/lib/catalogLabels";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import type {
   DoorItem,
   DeptTask,
   WorkOrder,
-  DeptId,
   Priority,
 } from "@/pages/admin/AdminWorkOrders";
 import { DEPARTMENTS } from "@/pages/admin/AdminWorkOrders";
@@ -237,7 +239,7 @@ export function autoDistribute(
       deptId: "cutting",
       quantity: totalDoors,
       unit: "باب",
-      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت (R23)",
+      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت",
       assignedTo: "فريق القص",
       startDate: cutStart,
       dueDate: cutEnd,
@@ -249,7 +251,7 @@ export function autoDistribute(
       quantity: totalDoors,
       unit: "باب",
       specs: `تخريم مقاعد الكوالين والمفصلات · تركيب أشرطة الحواف ABS · كوالين: ${lockTypes} · مفصلات: ${hingeTypes}`,
-      assignedTo: "فريق خط السي إن سي (Auto Line)",
+      assignedTo: "فريق خط السي إن سي",
       startDate: autoStart,
       dueDate: autoEnd,
       status: "draft",
@@ -304,6 +306,14 @@ type CreationPreviewView = {
   confirmationsAllowed: boolean;
 };
 
+function useCatalogValueLabel() {
+  const catalog = trpc.productOptions.get.useQuery(undefined, { retry: false, staleTime: 60_000 });
+  return {
+    label: (stored: string | null | undefined) => catalogValueLabel(catalog.data, stored),
+    text: (value: string) => labelCatalogTokens(catalog.data, value),
+  };
+}
+
 function ServerSpecBanner({
   loading,
   failed,
@@ -313,11 +323,12 @@ function ServerSpecBanner({
   failed: boolean;
   preview: CreationPreviewView | undefined;
 }) {
+  const catalogLabel = useCatalogValueLabel();
   if (loading) {
     return <div className="mb-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600 text-right">جاري قراءة مواصفات الطلب المعتمد من الخادم...</div>;
   }
   if (failed || !preview) {
-    return <div className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 text-right">تعذر قراءة بيانات الطلب من الخادم. تأكد من تسجيل دخول موظف بدور admin أو production_manager.</div>;
+    return <div className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 text-right">تعذر قراءة بيانات الطلب من الخادم. تأكد من تسجيل دخول موظف بدور {staffRoleLabelAr("admin")} أو {staffRoleLabelAr("production_manager")}.</div>;
   }
   return (
     <div className="mb-3 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 text-right">
@@ -325,9 +336,24 @@ function ServerSpecBanner({
       {preview.spec && (
         <div>
           الموديل: {preview.spec.model} · العرض: {preview.spec.width} · الطول: {preview.spec.height} (كما هي مخزنة في الطلب)
-          {preview.spec.doorColor ? ` · اللون: ${preview.spec.doorColor}` : ""}
-          {preview.spec.lockType ? ` · القفل: ${preview.spec.lockType}` : ""}
-          {preview.spec.hingeType ? ` · المفصلات: ${preview.spec.hingeType}` : ""}
+          {preview.spec.doorColor ? (
+            <>
+              {" "}
+              · اللون: <span title={preview.spec.doorColor}>{catalogLabel.label(preview.spec.doorColor)}</span>
+            </>
+          ) : null}
+          {preview.spec.lockType ? (
+            <>
+              {" "}
+              · القفل: <span title={preview.spec.lockType}>{catalogLabel.label(preview.spec.lockType)}</span>
+            </>
+          ) : null}
+          {preview.spec.hingeType ? (
+            <>
+              {" "}
+              · المفصلات: <span title={preview.spec.hingeType}>{catalogLabel.label(preview.spec.hingeType)}</span>
+            </>
+          ) : null}
         </div>
       )}
       {preview.totalDoors !== null && (
@@ -666,6 +692,7 @@ function Step2Doors({
   serverSpec?: ServerDoorSpec | null;
 }) {
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
+  const catalogLabel = useCatalogValueLabel();
 
   function addDoor() {
     const idx = data.doors.length + 1;
@@ -811,7 +838,11 @@ function Step2Doors({
                     )}
                   </div>
                   <div className="text-xs text-gray-400 mt-0.5">
-                    {door.doorColor} · {door.lockType} · {door.hingeType}
+                    <span title={door.doorColor}>{catalogLabel.label(door.doorColor)}</span>
+                    {" · "}
+                    <span title={door.lockType}>{catalogLabel.label(door.lockType)}</span>
+                    {" · "}
+                    <span title={door.hingeType}>{catalogLabel.label(door.hingeType)}</span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
@@ -1037,7 +1068,7 @@ function Step2Doors({
                           <select
                             value={door.doorColor}
                             disabled
-                            title="يُشتق من الطلب المعتمد على الخادم"
+                            title={door.doorColor || "يُشتق من الطلب المعتمد على الخادم"}
                             onChange={e =>
                               updateDoor(i, { doorColor: e.target.value })
                             }
@@ -1046,7 +1077,7 @@ function Step2Doors({
                             <option value="">يلزم الاختيار</option>
                             {catalogOptions(COLORS, door.doorColor).map(c => (
                               <option key={c} value={c}>
-                                {c}
+                                {catalogLabel.label(c)}
                               </option>
                             ))}
                           </select>
@@ -1079,7 +1110,7 @@ function Step2Doors({
                           <select
                             value={door.lockType}
                             disabled
-                            title="يُشتق من الطلب المعتمد على الخادم"
+                            title={door.lockType || "يُشتق من الطلب المعتمد على الخادم"}
                             onChange={e =>
                               updateDoor(i, { lockType: e.target.value })
                             }
@@ -1088,7 +1119,7 @@ function Step2Doors({
                             <option value="">يلزم الاختيار</option>
                             {catalogOptions(LOCK_TYPES, door.lockType).map(l => (
                               <option key={l} value={l}>
-                                {l}
+                                {catalogLabel.label(l)}
                               </option>
                             ))}
                           </select>
@@ -1101,7 +1132,7 @@ function Step2Doors({
                           <select
                             value={door.hingeType}
                             disabled
-                            title="يُشتق من الطلب المعتمد على الخادم"
+                            title={door.hingeType || "يُشتق من الطلب المعتمد على الخادم"}
                             onChange={e =>
                               updateDoor(i, { hingeType: e.target.value })
                             }
@@ -1110,7 +1141,7 @@ function Step2Doors({
                             <option value="">يلزم الاختيار</option>
                             {catalogOptions(HINGE_TYPES, door.hingeType).map(h => (
                               <option key={h} value={h}>
-                                {h}
+                                {catalogLabel.label(h)}
                               </option>
                             ))}
                           </select>
@@ -1173,19 +1204,12 @@ function Step2Doors({
 // ─── خطوة 3: توزيع الأقسام ────────────────────────────────────
 function Step3Departments({
   data,
-  onChange,
   orderId,
 }: {
   data: WizardFormData;
-  onChange: (updates: Partial<WizardFormData>) => void;
   orderId: number | null;
 }) {
-  function updateTask(deptId: DeptId, updates: Partial<DeptTask>) {
-    const updated = data.deptTasks.map(t =>
-      t.deptId === deptId ? { ...t, ...updates } : t
-    );
-    onChange({ deptTasks: updated });
-  }
+  const catalogLabel = useCatalogValueLabel();
   const totalDoors = data.doors.reduce((s, d) => s + d.quantity, 0);
 
   // ── المواد: من لقطة BOM المعتمدة وحالة الحجز على الخادم فقط ─────────────
@@ -1281,7 +1305,7 @@ function Step3Departments({
             تم التوزيع التلقائي على الأقسام
           </p>
           <p className="text-xs text-green-700 mt-0.5">
-            بناءً على {totalDoors} باب إجمالي والمدة من {data.startDate} إلى{" "}
+            بناءً على {arabicDoorCount(totalDoors)} إجمالي والمدة من {data.startDate} إلى{" "}
             {data.dueDate}، تم حساب الكميات والمواصفات والجدول الزمني لكل قسم
             تلقائياً للعرض فقط؛ الخادم يولّد المهام الفعلية عند الإصدار.
           </p>
@@ -1294,9 +1318,16 @@ function Step3Departments({
       </div>
 
       {/* Dept Cards (عرض فقط) */}
-      <fieldset disabled className="space-y-5 border-0 p-0 m-0">
+      <div className="space-y-5">
       {data.deptTasks.map((task, i) => {
         const dept = DEPARTMENTS[task.deptId];
+        const facts = [
+          { label: "الكمية المطلوبة", value: `${task.quantity} ${task.unit}` },
+          { label: "المسؤول", value: task.assignedTo },
+          { label: "تاريخ البدء", value: task.startDate },
+          { label: "الموعد النهائي", value: task.dueDate },
+          { label: "المواصفات المطلوبة", value: task.specs ? catalogLabel.text(task.specs) : "" },
+        ].filter((fact) => fact.value.trim() !== "");
         return (
           <motion.div
             key={task.deptId}
@@ -1306,7 +1337,6 @@ function Step3Departments({
             className="rounded-2xl border border-gray-100 overflow-hidden"
             style={{ borderRight: `4px solid ${dept.color}` }}
           >
-            {/* Dept Header */}
             <div className="flex items-center gap-3 p-4 bg-white">
               <div
                 className="p-2.5 rounded-xl flex-shrink-0"
@@ -1316,7 +1346,6 @@ function Step3Departments({
               </div>
               <div className="flex-1">
                 <div className="font-bold text-gray-900">{dept.labelAr}</div>
-                <div className="text-xs text-gray-400">{dept.labelEn}</div>
               </div>
               <div className="text-left flex-shrink-0">
                 <div
@@ -1329,125 +1358,27 @@ function Step3Departments({
               </div>
             </div>
 
-            {/* Editable Fields */}
-            <div className="px-4 pb-4 bg-gray-50 border-t border-gray-100">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-4">
-                {/* Quantity */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-600 mb-1">
-                    الكمية المطلوبة
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                    readOnly
-                    aria-readonly="true"
-                      type="number"
-                      value={task.quantity}
-                      onChange={e =>
-                        updateTask(task.deptId, {
-                          quantity: Math.max(0, Number(e.target.value)),
-                        })
-                      }
-                      min={0}
-                      className="text-sm font-bold text-right"
-                    />
-                    <span className="text-xs text-gray-400 whitespace-nowrap">
-                      {task.unit}
-                    </span>
+            {facts.length > 0 && (
+              <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 px-4 py-4 bg-gray-50 border-t border-gray-100">
+                {facts.map((fact) => (
+                  <div key={fact.label} className={fact.label === "المواصفات المطلوبة" ? "sm:col-span-2" : undefined}>
+                    <dt className="text-xs font-bold text-gray-600">{fact.label}</dt>
+                    <dd className="text-sm text-gray-900 mt-0.5">{fact.value}</dd>
                   </div>
-                </div>
-                {/* Assigned To */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-600 mb-1">
-                    المسؤول
-                  </label>
-                  <Input
-                    readOnly
-                    aria-readonly="true"
-                    value={task.assignedTo}
-                    onChange={e =>
-                      updateTask(task.deptId, { assignedTo: e.target.value })
-                    }
-                    className="text-sm text-right"
-                  />
-                </div>
-                {/* Start Date */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-600 mb-1">
-                    تاريخ البدء
-                  </label>
-                  <Input
-                    readOnly
-                    aria-readonly="true"
-                    type="date"
-                    value={task.startDate}
-                    onChange={e =>
-                      updateTask(task.deptId, { startDate: e.target.value })
-                    }
-                    className="text-sm text-right"
-                  />
-                </div>
-                {/* Due Date */}
-                <div>
-                  <label className="block text-xs font-bold text-gray-600 mb-1">
-                    الموعد النهائي
-                  </label>
-                  <Input
-                    readOnly
-                    aria-readonly="true"
-                    type="date"
-                    value={task.dueDate}
-                    onChange={e =>
-                      updateTask(task.deptId, { dueDate: e.target.value })
-                    }
-                    className="text-sm text-right"
-                  />
-                </div>
-                {/* Specs */}
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-gray-600 mb-1">
-                    المواصفات المطلوبة
-                  </label>
-                  <Input
-                    readOnly
-                    aria-readonly="true"
-                    value={task.specs}
-                    onChange={e =>
-                      updateTask(task.deptId, { specs: e.target.value })
-                    }
-                    className="text-sm text-right"
-                  />
-                </div>
-                {/* Notes */}
-                <div className="sm:col-span-2 lg:col-span-3">
-                  <label className="block text-xs font-bold text-gray-600 mb-1">
-                    ملاحظات للقسم (اختياري)
-                  </label>
-                  <Input
-                    readOnly
-                    aria-readonly="true"
-                    value={task.notes || ""}
-                    onChange={e =>
-                      updateTask(task.deptId, {
-                        notes: e.target.value || undefined,
-                      })
-                    }
-                    placeholder="تعليمات خاصة لهذا القسم..."
-                    className="text-sm text-right"
-                  />
-                </div>
-              </div>
-            </div>
+                ))}
+              </dl>
+            )}
           </motion.div>
         );
       })}
-      </fieldset>
+      </div>
     </div>
   );
 }
 
 // ─── خطوة 4: المراجعة والتأكيد ────────────────────────────────
 function Step4Review({ data }: { data: WizardFormData }) {
+  const catalogLabel = useCatalogValueLabel();
   const totalDoors = data.doors.reduce((s, d) => s + d.quantity, 0);
   const priorityLabels: Record<Priority, string> = {
     normal: "عادي",
@@ -1469,7 +1400,7 @@ function Step4Review({ data }: { data: WizardFormData }) {
       <div className="bg-white border border-gray-100 rounded-2xl p-5">
         <div className="flex items-center gap-2 mb-4">
           <FileText className="w-4 h-4 text-gray-500" />
-          <h3 className="font-bold text-gray-800">بيانات أمر الشراء</h3>
+          <h3 className="font-bold text-gray-800">بيانات الطلب</h3>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm">
           {[
@@ -1477,10 +1408,10 @@ function Step4Review({ data }: { data: WizardFormData }) {
               label: "الطلب التجاري",
               value: data.orderId ? `#${data.orderId}` : "غير محدد — لن يُقبل الإصدار",
             },
-            { label: "رقم PO", value: data.poNumber },
-            { label: "الموزع", value: data.distributorName },
+            { label: "رقم الطلب", value: data.poNumber },
+            { label: "العميل", value: data.distributorName },
             { label: "الجوال", value: data.distributorPhone || "—" },
-            { label: "المشرف", value: data.supervisorName },
+            { label: "المشرف", value: data.supervisorName.trim() || "غير محدد" },
             { label: "تاريخ البدء", value: data.startDate },
             { label: "الموعد النهائي", value: data.dueDate },
             { label: "الأولوية", value: priorityLabels[data.priority] },
@@ -1517,7 +1448,7 @@ function Step4Review({ data }: { data: WizardFormData }) {
               color: "oklch(0.38 0.08 250)",
             }}
           >
-            {totalDoors} باب إجمالي
+            {arabicDoorCount(totalDoors)} إجمالي
           </Badge>
         </div>
         <div className="overflow-x-auto">
@@ -1566,8 +1497,8 @@ function Step4Review({ data }: { data: WizardFormData }) {
                       {door.edgeType === "ABS" ? "ABS" : door.edgeType === "film" ? "فيلم" : "حافة غير مؤكدة"}
                     </Badge>
                   </td>
-                  <td className="py-2 px-2 text-gray-700">{door.doorColor}</td>
-                  <td className="py-2 px-2 text-gray-600">{door.lockType}</td>
+                  <td className="py-2 px-2 text-gray-700" title={door.doorColor}>{catalogLabel.label(door.doorColor)}</td>
+                  <td className="py-2 px-2 text-gray-600" title={door.lockType}>{catalogLabel.label(door.lockType)}</td>
                   <td className="py-2 px-2 font-bold text-gray-900 text-center">
                     {door.quantity}
                   </td>
@@ -1608,7 +1539,7 @@ function Step4Review({ data }: { data: WizardFormData }) {
                     </span>
                   </div>
                   <div className="text-xs text-gray-500 mt-0.5 truncate">
-                    {task.specs}
+                    {catalogLabel.text(task.specs)}
                   </div>
                 </div>
                 <div className="text-left flex-shrink-0">
@@ -1971,7 +1902,7 @@ export default function CreateWorkOrderWizard({
 
     toast.success(`تم إنشاء أمر التشغيل ${woNumber} بنجاح`, {
       description:
-        `${created.totalDoors} باب · 5 أقسام · صرف المواد يتم لاحقًا من خلال إصدار المواد.`,
+        `${arabicDoorCount(created.totalDoors)} · 5 أقسام · صرف المواد يتم لاحقًا من خلال إصدار المواد.`,
     });
 
     onClose();
@@ -2096,7 +2027,7 @@ export default function CreateWorkOrderWizard({
                 <p className="text-sm font-bold text-emerald-800">
                   {commercial
                     ? "مراجعة بيانات الطلب التجاري"
-                    : "تم الملء التلقائي من طلب الموزع"}
+                    : "تم الملء التلقائي من الطلب"}
                 </p>
                 <p className="text-xs text-emerald-700 mt-0.5">
                   {commercial
@@ -2160,7 +2091,7 @@ export default function CreateWorkOrderWizard({
                 </>
               )}
               {step === 3 && (
-                <Step3Departments data={form} onChange={updateForm} orderId={lockedOrderId ?? form.orderId} />
+                <Step3Departments data={form} orderId={lockedOrderId ?? form.orderId} />
               )}
               {step === 4 && <Step4Review data={form} />}
             </motion.div>

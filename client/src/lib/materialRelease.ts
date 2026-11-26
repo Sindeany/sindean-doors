@@ -46,6 +46,30 @@ export function generateMaterialReleaseIdempotencyKey(orderId: number): string {
   return key;
 }
 
+export type MaterialLineStockKind = "reserved" | "unreserved" | "short";
+
+/**
+ * Display-only distinction for a BOM line.
+ * "غير محجوز بعد" when on-hand stock covers the requirement but nothing is reserved yet.
+ * "نقص" when on-hand stock is below the requirement.
+ * Uses the quantities the desk already received; it does not change reservation.
+ */
+export function materialLineStockView(line: {
+  isReserved: boolean;
+  requiredQty: number | string;
+  availableQty: number | string;
+}): { kind: MaterialLineStockKind; label: string } {
+  if (line.isReserved) return { kind: "reserved", label: "محجوز" };
+  const required = Number(line.requiredQty);
+  const available = Number(line.availableQty);
+  if (Number.isFinite(required) && Number.isFinite(available) && available >= required) {
+    return { kind: "unreserved", label: "غير محجوز بعد" };
+  }
+  const missing =
+    Number.isFinite(required) && Number.isFinite(available) ? Math.max(0, required - available) : 0;
+  return { kind: "short", label: missing > 0 ? `نقص (${missing})` : "نقص" };
+}
+
 export function materialStateMeta(state: string): {
   labelAr: string;
   color: string;

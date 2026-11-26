@@ -334,7 +334,7 @@ export default function StaffShopFloorDesk() {
                 }`}
               >
                 <Wrench className="w-4 h-4" />
-                <span>تذاكر إعادة العمل والإصلاح (Rework)</span>
+                <span>تذاكر إعادة العمل والإصلاح</span>
                 {pendingReworkCount > 0 && (
                   <Badge className="mr-1 text-[10px] bg-amber-600 text-white font-bold animate-pulse">
                     {pendingReworkCount} تذكرة مطلوبة
@@ -358,7 +358,7 @@ export default function StaffShopFloorDesk() {
                   onClick={() => setDeskMode("rework")}
                   className="text-xs h-7 border-amber-300 text-amber-900 hover:bg-amber-100 font-bold shrink-0"
                 >
-                  فتح تذاكر الإصلاح (Rework) ←
+                  فتح تذاكر الإصلاح ←
                 </Button>
               </div>
             )}
@@ -711,7 +711,7 @@ export default function StaffShopFloorDesk() {
             {/* ── Rework Tickets View ─────────────────────────────── */}
             {reworkQuery.isLoading && (
               <div className="py-20 text-center text-slate-400 text-xs">
-                جارٍ تحميل تذاكر إعادة العمل (Rework)...
+                جارٍ تحميل تذاكر إعادة العمل...
               </div>
             )}
 
@@ -882,7 +882,7 @@ export default function StaffShopFloorDesk() {
                             <div className="p-2.5 rounded-lg bg-purple-50 border border-purple-200 text-xs text-purple-900 flex items-center gap-2">
                               <Clock className="w-4 h-4 text-purple-600 shrink-0" />
                               <span>
-                                أعمال الإصلاح مكتملة بنجاح. الباب الآن بانتظار إعادة الفحص من قِبل مدير الإنتاج (QC Re-inspection) لاعتماد الجودة رسمياً.
+                                أعمال الإصلاح مكتملة بنجاح. الباب الآن بانتظار إعادة الفحص من قِبل مدير الإنتاج لاعتماد الجودة رسمياً.
                               </span>
                             </div>
                           )}
@@ -961,7 +961,7 @@ export default function StaffShopFloorDesk() {
                   <span>ملصقات القص المؤقتة — أمر {cuttingStickerModal.woNumber}</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  وفق معايير المصنع (R23): ملصق مؤقت يوضع على الدرفة بعد القص مباشرةً ويحتوي على (رقم الطلب، رقم الدرفة، المقاس).
+                  وفق معايير المصنع: ملصق مؤقت يوضع على الدرفة بعد القص مباشرةً ويحتوي على رقم الطلب ورقم الدرفة والمقاس.
                 </p>
               </div>
               <Button

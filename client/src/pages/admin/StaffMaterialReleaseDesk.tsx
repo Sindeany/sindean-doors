@@ -9,10 +9,12 @@ import {
   canPerformMaterialRelease,
   generateMaterialReleaseIdempotencyKey,
   materialReleaseDeskAccess,
+  materialLineStockView,
   materialStateMeta,
   commercialStatusMeta,
 } from "@/lib/materialRelease";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
 import { Button } from "@/components/ui/button";
@@ -228,7 +230,7 @@ export default function StaffMaterialReleaseDesk() {
               <h2 className="text-base font-bold">غير مصرّح بالدخول</h2>
             </div>
             <p className="text-sm text-rose-900/80 leading-relaxed">
-              هذه الصفحة تتطلب صلاحية <strong>مسؤول المستودع (stock_manager)</strong> أو المدير. حسابك الحالي لا يمتلك الصلاحية الكافية.
+              هذه الصفحة تتطلب صلاحية <strong>{staffRoleLabelAr("stock_manager")}</strong> أو {staffRoleLabelAr("admin")}. حسابك الحالي لا يمتلك الصلاحية الكافية.
             </p>
             <Link href="/admin/inventory">
               <Button variant="outline" className="border-rose-300 text-rose-800 hover:bg-rose-100">
@@ -472,12 +474,12 @@ export default function StaffMaterialReleaseDesk() {
                       <div className="flex items-center gap-2">
                         <Layers className="w-4 h-4 text-emerald-700" />
                         <h3 className="text-sm font-bold text-slate-900">
-                          كشف متطلبات المواد (BOM المعتمد)
+                          كشف متطلبات المواد المعتمدة
                         </h3>
                       </div>
                       {details.snapshot && (
-                        <span className="text-[11px] text-slate-500 font-mono">
-                          نسخة القاعدة v{details.snapshot.ruleSetVersion}
+                        <span className="text-[11px] text-slate-500">
+                          قائمة المواد المعتمدة — الإصدار {details.snapshot.ruleSetVersion}
                         </span>
                       )}
                     </div>
@@ -500,13 +502,13 @@ export default function StaffMaterialReleaseDesk() {
                               ) : (
                                 <Layers className="w-3.5 h-3.5" />
                               )}
-                              <span>إنشاء لقطة متطلبات المواد (Create BOM Snapshot)</span>
+                              <span>إنشاء لقطة متطلبات المواد</span>
                             </Button>
                           </div>
                         )}
                         {!isProductionManager && details.order.commercialStatus === "approved" && details.order.materialState === "pending_materials" && (
                           <p className="text-[11px] text-amber-700 bg-amber-50 py-1 px-2.5 rounded-lg border border-amber-200 inline-block font-medium">
-                            إنشاء لقطة متطلبات المواد للطلب يتطلب تسجيل دخول مدير الإنتاج (production_manager).
+                            إنشاء لقطة متطلبات المواد للطلب يتطلب تسجيل دخول {staffRoleLabelAr("production_manager")}.
                           </p>
                         )}
                       </div>
@@ -527,11 +529,13 @@ export default function StaffMaterialReleaseDesk() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {details.snapshot.lines.map((line) => (
+                            {details.snapshot.lines.map((line) => {
+                              const stock = materialLineStockView(line);
+                              return (
                               <tr
                                 key={line.snapshotLineId}
                                 className={`hover:bg-slate-50/80 ${
-                                  line.shortageQty > 0 ? "bg-amber-50/40" : ""
+                                  stock.kind === "short" ? "bg-amber-50/40" : ""
                                 }`}
                               >
                                 <td className="py-2.5 px-3 font-mono text-slate-400">{line.lineNumber}</td>
@@ -555,22 +559,23 @@ export default function StaffMaterialReleaseDesk() {
                                   {line.availableQty} {line.unit}
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
-                                  {line.isReserved ? (
+                                  {stock.kind === "reserved" ? (
                                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-semibold">
                                       <CheckCircle2 className="w-3.5 h-3.5" />
-                                      محجوز
+                                      {stock.label}
                                     </span>
-                                  ) : line.shortageQty > 0 ? (
+                                  ) : stock.kind === "short" ? (
                                     <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-semibold">
                                       <AlertTriangle className="w-3.5 h-3.5" />
-                                      نقص ({line.shortageQty})
+                                      {stock.label}
                                     </span>
                                   ) : (
-                                    <span className="text-[11px] text-slate-400">بانتظار الحجز</span>
+                                    <span className="text-[11px] text-slate-500">{stock.label}</span>
                                   )}
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -582,7 +587,7 @@ export default function StaffMaterialReleaseDesk() {
                     <div className="text-xs text-slate-500">
                       {!canPerformRelease && (
                         <span className="text-amber-800 font-medium">
-                          ملاحظة: تأكيد الصرف يتطلب دور مسؤول المستودع (stock_manager).
+                          ملاحظة: تأكيد الصرف يتطلب دور {staffRoleLabelAr("stock_manager")}.
                         </span>
                       )}
                     </div>
@@ -651,8 +656,8 @@ export default function StaffMaterialReleaseDesk() {
               </p>
               <ul className="list-disc list-inside space-y-1 text-slate-600 pr-1">
                 <li>سيتم خصم كميات {details.snapshot?.lines.length ?? 0} مواد فعلياً من المخزون.</li>
-                <li>سيتم تسجيل حركات إخراج (consume) مع رصيد ما قبل وما بعد في دفتر الأستاذ.</li>
-                <li>تنتقل حالة المواد للطلب إلى «تم الصرف (released)».</li>
+                <li>سيتم تسجيل حركات إخراج مع رصيد ما قبل وما بعد في دفتر الأستاذ.</li>
+                <li>تنتقل حالة المواد للطلب إلى «تم صرف المواد للإنتاج».</li>
               </ul>
             </div>
 

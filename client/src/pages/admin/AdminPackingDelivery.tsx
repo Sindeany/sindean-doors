@@ -565,7 +565,7 @@ export default function AdminPackingDelivery() {
             <FileCheck2 className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="font-bold text-emerald-950 text-sm">مكتب إذن الصرف التجاري (Commercial Release Desk)</h3>
+            <h3 className="font-bold text-emerald-950 text-sm">مكتب إذن الصرف التجاري</h3>
             <p className="text-xs text-emerald-700 mt-0.5">
               شرط أساسي قبل التسليم: التحقق من اكتمال الإنتاج، واجتياز الفحص النهائي للجودة، وسداد 100% من قيمة الطلب.
             </p>

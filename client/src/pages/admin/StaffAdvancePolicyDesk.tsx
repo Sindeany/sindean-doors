@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { trpc } from "@/lib/trpc";
 import {
   CreditCard,
@@ -95,7 +96,7 @@ export default function StaffAdvancePolicyDesk() {
               </div>
               <div>
                 <h1 className="text-sm font-bold text-slate-900 leading-tight">
-                  إدارة سياسات الدفعة المقدمة (Advance Payment Policy Desk)
+                  إدارة سياسات الدفعة المقدمة
                 </h1>
                 <p className="text-[11px] text-slate-500">
                   تحديد ونشر نسبة الدفعة المقدمة الملزمة قبل بدء حجز مواد المصنع
@@ -140,7 +141,7 @@ export default function StaffAdvancePolicyDesk() {
               <h2 className="text-base font-bold">يلزم تسجيل هوية الموظف</h2>
             </div>
             <p className="text-sm text-amber-900/80 leading-relaxed">
-              هذه الصفحة مخصصة لمدير النظام (admin) لنشر سياسات الدفعات المقدمة. يرجى تسجيل الدخول أولاً.
+              هذه الصفحة مخصصة ل{staffRoleLabelAr("admin")} لنشر سياسات الدفعات المقدمة. يرجى تسجيل الدخول أولاً.
             </p>
             <Button
               type="button"
@@ -163,7 +164,7 @@ export default function StaffAdvancePolicyDesk() {
               <h2 className="text-base font-bold">صلاحية الإدارة مطلوبة</h2>
             </div>
             <p className="text-sm text-rose-900/80 leading-relaxed">
-              نشر سياسات الدفعات المقدمة محصور حصراً بدور المدير التنفيذي (admin). دورك الحالي لا يتيح نشر السياسات.
+              نشر سياسات الدفعات المقدمة محصور حصراً بدور {staffRoleLabelAr("admin")}. دورك الحالي لا يتيح نشر السياسات.
             </p>
             <Link href="/admin/orders/payments">
               <Button variant="outline" className="border-rose-300 text-rose-800 hover:bg-rose-100">
@@ -202,7 +203,7 @@ export default function StaffAdvancePolicyDesk() {
                       {(currentPolicy.requiredAdvanceBps / 100).toFixed(0)}%
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono">
-                      {currentPolicy.requiredAdvanceBps} نقطة أساس (BPS)
+                      {currentPolicy.requiredAdvanceBps} نقطة أساس
                     </div>
                   </div>
 

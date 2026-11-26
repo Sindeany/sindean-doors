@@ -50,8 +50,6 @@ const COPY = {
     forbiddenBody:
       "الصفحة متاحة لمندوب المبيعات أو منسق المبيعات. أي دور آخر لا يكفي وحده.",
     yourRoles: "أدوار هذه الجلسة",
-    customerMode:
-      "إدخال عميل يدوي. لا يوجد اختيار من سجل عملاء، والعقد الحالي لا يقبل معرّف عميل.",
     customer: "العميل",
     name: "اسم العميل",
     phone: "الجوال",
@@ -66,22 +64,21 @@ const COPY = {
     doors: "عدد الأبواب",
     basePrice: "السعر الأساسي",
     totalPrice: "الإجمالي",
-    priceHint: "ريال سعودي صحيح، كما تُخزَّن حقول السعر الحالية. بلا تحويل إلى هللة.",
+    priceHint: "بالريال السعودي، بدون كسور",
     useLineTotal: "وضع الإجمالي = السعر × العدد",
     options: "الخيارات",
     optionsLoading: "جاري تحميل خيارات المنتج...",
     optionsError: "تعذر تحميل الخيارات. يمكن حفظ المسودة بدونها.",
-    optionsEmpty: "لا توجد خيارات مفعّلة. تُرسل الاختيارات فارغة.",
+    optionsEmpty: "لم يُجهَّز كتالوج خيارات الطلب بعد. تواصل مع مدير النظام.",
     none: "بدون",
     fileHint: "مرجع نصي فقط. لا يُرفع ملف من هذه الصفحة.",
     notes: "ملاحظات",
     submit: "إنشاء مسودة",
     submitting: "جارٍ إنشاء المسودة...",
     created: "تم إنشاء مسودة طلب المصنع",
-    internalRef: "مرجع داخلي",
     status: "الحالة التجارية",
     another: "إنشاء طلب آخر",
-    bomReady: "القواعد المنشورة حالياً تقبل هذا الطلب. الربط يتم عند الاعتماد، وليس الآن:",
+    bomReady: "قواعد المواد جاهزة لهذا المنتج.",
     customer_name: "اسم العميل مطلوب",
     customer_phone: "رقم الجوال مطلوب",
     customer_email: "البريد غير صالح",
@@ -102,8 +99,6 @@ const COPY = {
     forbiddenTitle: "This role cannot create a factory order",
     forbiddenBody: "Only a sales person or sales coordinator can use this page.",
     yourRoles: "Roles on this session",
-    customerMode:
-      "Manual customer entry. There is no customer directory, and the create contract has no customer id.",
     customer: "Customer",
     name: "Customer name",
     phone: "Phone",
@@ -118,22 +113,21 @@ const COPY = {
     doors: "Door count",
     basePrice: "Base price",
     totalPrice: "Total",
-    priceHint: "Whole Saudi riyals, matching the current price columns. No minor-unit conversion.",
+    priceHint: "In Saudi riyals, with no fractions.",
     useLineTotal: "Set total = price × count",
     options: "Options",
     optionsLoading: "Loading product options...",
     optionsError: "Options could not be loaded. A draft can still be saved without them.",
-    optionsEmpty: "No enabled options. Selections will be empty.",
+    optionsEmpty: "The order options catalog is not ready yet. Contact a system administrator.",
     none: "None",
     fileHint: "Text reference only. This page does not upload a file.",
     notes: "Notes",
     submit: "Create draft",
     submitting: "Creating draft...",
     created: "Factory order draft created",
-    internalRef: "Internal ref",
     status: "Commercial status",
     another: "Create another",
-    bomReady: "The rules published now can evaluate this order. Binding happens at approval, not yet:",
+    bomReady: "Material rules are ready for this product.",
     customer_name: "Customer name is required",
     customer_phone: "Phone is required",
     customer_email: "Email is not valid",
@@ -154,7 +148,6 @@ const COPY = {
     forbiddenTitle: "当前角色不能创建工厂订单",
     forbiddenBody: "只有销售人员或销售协调员可以使用此页面。",
     yourRoles: "当前会话角色",
-    customerMode: "手工填写客户。没有客户名录，创建接口也不接收客户编号。",
     customer: "客户",
     name: "客户姓名",
     phone: "电话",
@@ -169,22 +162,21 @@ const COPY = {
     doors: "门数量",
     basePrice: "基础价格",
     totalPrice: "合计",
-    priceHint: "整数沙特里亚尔，沿用当前价格字段，不换算为最小货币单位。",
+    priceHint: "以沙特里亚尔计，不含小数。",
     useLineTotal: "合计 = 价格 × 数量",
     options: "选项",
     optionsLoading: "正在加载产品选项...",
     optionsError: "选项未能加载。仍可在没有选项时保存草稿。",
-    optionsEmpty: "没有启用的选项。选择将为空。",
+    optionsEmpty: "订单选项目录尚未准备。请联系系统管理员。",
     none: "无",
     fileHint: "只保存文字说明。此页面不上传文件。",
     notes: "备注",
     submit: "创建草稿",
     submitting: "正在创建草稿...",
     created: "已创建工厂订单草稿",
-    internalRef: "内部编号",
     status: "商务状态",
     another: "再创建一单",
-    bomReady: "当前已发布规则可以计算此订单。绑定发生在批准时，而不是现在：",
+    bomReady: "物料规则已可用于此产品。",
     customer_name: "客户姓名为必填",
     customer_phone: "电话为必填",
     customer_email: "邮箱无效",
@@ -415,8 +407,7 @@ export default function AdminFactoryOrderEntry() {
                 data-testid="factory-order-commercial-status"
                 data-status={success.commercialStatus}
               >
-                {success.commercialStatusLabel}{" "}
-                <span dir="ltr">({success.commercialStatus})</span>
+                {success.commercialStatusLabel}
               </span>
             </p>
             <p className="text-sm text-gray-600">
@@ -429,12 +420,9 @@ export default function AdminFactoryOrderEntry() {
             )}
             {readinessQuery.data?.ready === true && (
               <p className="text-sm text-emerald-800" data-testid="factory-order-bom-readiness">
-                {copy.bomReady} {readinessQuery.data.lineageCode} v{readinessQuery.data.version}
+                {copy.bomReady}
               </p>
             )}
-            <p className="text-xs text-gray-400" dir="ltr">
-              {copy.internalRef} #{success.orderId}
-            </p>
             <div className="flex flex-wrap gap-2">
               <Button type="button" onClick={resetForAnother}>
                 {copy.another}
@@ -452,12 +440,6 @@ export default function AdminFactoryOrderEntry() {
 
         {access === "allowed" && !success && (
           <form className="space-y-4" onSubmit={onSubmit} noValidate data-testid="factory-order-form">
-            <div
-              className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-sm text-sky-950 leading-6"
-              data-customer-mode="manual"
-            >
-              {copy.customerMode}
-            </div>
 
             <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
               <h2 className="text-sm font-semibold text-gray-900">{copy.customer}</h2>

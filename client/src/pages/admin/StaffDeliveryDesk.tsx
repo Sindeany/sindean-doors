@@ -19,6 +19,8 @@ import {
   type RecipientType,
 } from "@/lib/delivery";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
+import { arabicDoorCount } from "@/lib/arabicDoorCount";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -177,7 +179,7 @@ export default function StaffDeliveryDesk() {
 
   const handleOpenConfirm = () => {
     if (!canExecuteDelivery) {
-      toast.error("صلاحية تسجيل التسليم محصورة بمدير الإنتاج (Production Manager)");
+      toast.error(`صلاحية تسجيل التسليم محصورة ب${staffRoleLabelAr("production_manager")}`);
       return;
     }
     if (!status?.canDeliver) {
@@ -244,7 +246,7 @@ export default function StaffDeliveryDesk() {
                   مكتب التسليم الفعلي للأبواب
                 </h1>
                 <p className="text-xs text-slate-500">
-                  توثيق التسليم الكلي والجزئي بالهويات الفردية (Door IDs)
+                  توثيق التسليم الكلي والجزئي بالهويات الفردية
                 </p>
               </div>
             </div>
@@ -272,7 +274,7 @@ export default function StaffDeliveryDesk() {
               <h2 className="text-base font-bold">تسجيل دخول موظف مطلوب</h2>
             </div>
             <p className="text-sm text-amber-900/80 leading-relaxed">
-              هذه الصفحة مخصصة لكوادر المصنع برتبة <strong>مدير الإنتاج (production_manager)</strong> أو الإدارة لمتابعة التسليم الفعلي.
+              هذه الصفحة مخصصة لكوادر المصنع برتبة <strong>{staffRoleLabelAr("production_manager")}</strong> أو {staffRoleLabelAr("admin")} لمتابعة التسليم الفعلي.
             </p>
             <Button
               className="bg-amber-800 hover:bg-amber-900 text-white"
@@ -309,7 +311,7 @@ export default function StaffDeliveryDesk() {
                 <div className="text-xs text-blue-900 space-y-1">
                   <p className="font-bold">وضع الاستعراض والمطابقة (صلاحية الإدارة)</p>
                   <p>
-                    أنت مسجل بحساب لا يحمل رتبة <strong>مدير الإنتاج (production_manager)</strong>. وفق وثائق المصنع الرسمية، يتيح لك النظام معاينة جاهزية التسليم وهويات الأبواب وسجل الدفعات، بينما ينحصر زر تأكيد التسليم في مدير الإنتاج فقط.
+                    أنت مسجل بحساب لا يحمل رتبة <strong>{staffRoleLabelAr("production_manager")}</strong>. وفق وثائق المصنع الرسمية، يتيح لك النظام معاينة جاهزية التسليم وهويات الأبواب وسجل الدفعات، بينما ينحصر زر تأكيد التسليم في {staffRoleLabelAr("production_manager")} فقط.
                   </p>
                 </div>
               </div>
@@ -503,7 +505,7 @@ export default function StaffDeliveryDesk() {
                             <li key={idx}>{reason}</li>
                           ))}
                           {status.totalDoorsCount === 0 && (
-                            <li>تنبيه: هذا الطلب يفتقر إلى هويات أبواب فردية في جدول order_doors (طلب قديم). لا يمكن التسليم دون تسجيل الأبواب.</li>
+                            <li>تنبيه: هذا الطلب بلا هويات أبواب فردية مسجّلة. لا يمكن التسليم دون تسجيل الأبواب.</li>
                           )}
                         </ul>
                       </div>
@@ -514,7 +516,7 @@ export default function StaffDeliveryDesk() {
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                         <div className="flex items-center gap-2">
                           <Layers className="w-4 h-4 text-indigo-600" />
-                          <h3 className="font-bold text-sm text-slate-900">الأبواب الفردية بالطلب (Door IDs)</h3>
+                          <h3 className="font-bold text-sm text-slate-900">الأبواب الفردية بالطلب</h3>
                         </div>
 
                         {status.remainingDoors.length > 0 && status.canDeliver && (
@@ -547,7 +549,7 @@ export default function StaffDeliveryDesk() {
                       {/* Doors List */}
                       {status.totalDoorsCount === 0 ? (
                         <div className="p-8 text-center border border-dashed border-amber-300 bg-amber-50/50 rounded-lg text-amber-800 text-xs">
-                          لا توجد هويات أبواب مسجلة لهذا الطلب بعد في جدول order_doors.
+                          لا توجد هويات أبواب مسجلة لهذا الطلب بعد.
                         </div>
                       ) : (
                         <div className="space-y-2">
@@ -590,9 +592,6 @@ export default function StaffDeliveryDesk() {
                                       <span className="text-[11px] text-slate-500 font-mono bg-slate-100 px-1.5 py-0.5 rounded">
                                         {door.doorCode}
                                       </span>
-                                      <span className="text-[10px] text-slate-400 font-mono">
-                                        (ID: {door.id})
-                                      </span>
                                     </div>
                                     <div className="text-[11px] text-slate-500 flex items-center gap-3 mt-0.5">
                                       <span>المقاس: {door.width} × {door.height} سم</span>
@@ -627,9 +626,6 @@ export default function StaffDeliveryDesk() {
                                       <span className="text-[11px] text-slate-500 font-mono bg-slate-200/70 px-1.5 py-0.5 rounded">
                                         {door.doorCode}
                                       </span>
-                                      <span className="text-[10px] text-slate-400 font-mono">
-                                        (ID: {door.orderDoorId})
-                                      </span>
                                     </div>
                                     <div className="text-[11px] text-slate-500 mt-0.5">
                                       سُلّم ضمن دفعة: <strong className="font-mono">{del.deliveryNumber}</strong> ({new Date(del.deliveredAt).toLocaleDateString("ar-SA")})
@@ -650,9 +646,7 @@ export default function StaffDeliveryDesk() {
                       {status.remainingDoorsCount > 0 && (
                         <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div>
-                            الأبواب المحددة للتسليم الآن:{" "}
-                            <strong className="text-indigo-700 font-mono text-sm">{selectedDoorIds.length}</strong> من{" "}
-                            <strong className="font-mono">{status.remainingDoorsCount}</strong> باب متبقٍ
+                            الأبواب المحددة للتسليم الآن: {arabicDoorCount(selectedDoorIds.length)} · المتبقي: {arabicDoorCount(status.remainingDoorsCount)}
                           </div>
                           {selectedDoorIds.length > 0 && (
                             <Badge
@@ -662,7 +656,7 @@ export default function StaffDeliveryDesk() {
                                   : "bg-amber-600 text-white"
                               }
                             >
-                              {isFinalDelivery ? "دفعة تسليم نهائي (Final)" : "دفعة تسليم جزئي (Partial)"}
+                              {isFinalDelivery ? "دفعة تسليم نهائي" : "دفعة تسليم جزئي"}
                             </Badge>
                           )}
                         </div>
@@ -773,13 +767,13 @@ export default function StaffDeliveryDesk() {
                             ) : (
                               <>
                                 <Truck className="w-4 h-4" />
-                                تأكيد وتسجيل تسليم ({selectedDoorIds.length}) أبواب
+                                تأكيد وتسجيل تسليم {arabicDoorCount(selectedDoorIds.length)}
                               </>
                             )}
                           </Button>
                           {!canExecuteDelivery && (
                             <p className="text-[11px] text-amber-700 text-center mt-2">
-                              زر التأكيد معطل: تسجيل التسليم متاح حصرياً لمدير الإنتاج (Production Manager).
+                              زر التأكيد معطل: تسجيل التسليم متاح حصرياً ل{staffRoleLabelAr("production_manager")}.
                             </p>
                           )}
                         </div>
@@ -881,7 +875,7 @@ export default function StaffDeliveryDesk() {
               <div className="flex justify-between">
                 <span className="text-slate-500">نوع التسليم:</span>
                 <span className="font-bold text-indigo-700">
-                  {isFinalDelivery ? "تسليم نهائي (Final Delivery)" : "تسليم جزئي (Partial Delivery)"}
+                  {isFinalDelivery ? "تسليم نهائي" : "تسليم جزئي"}
                 </span>
               </div>
               <div className="flex justify-between">

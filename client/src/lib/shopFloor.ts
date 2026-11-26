@@ -196,7 +196,7 @@ export function computeDependencyReadiness(
       return { ready: true, reasonAr: "اكتمل مسارا الأبواب والحلق — جاهز للفحص النهائي والتغليف", variant: "ready" };
     }
     if (!autoDone && !frameDone) {
-      return { ready: false, reasonAr: "بانتظار اكتمال مساري الأبواب (CNC) والإطارات", variant: "waiting" };
+      return { ready: false, reasonAr: "بانتظار اكتمال مساري الأبواب والخط الآلي والإطارات", variant: "waiting" };
     }
     if (!autoDone) {
       return { ready: false, reasonAr: "بانتظار انتهاء الأبواب من خط السي إن سي", variant: "waiting" };

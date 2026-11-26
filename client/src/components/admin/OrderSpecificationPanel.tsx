@@ -11,6 +11,7 @@ import {
   describeOrderSpecification,
   jsonRecord,
 } from "@shared/order-specification";
+import { arabicDoorCount } from "@/lib/arabicDoorCount";
 
 export type SpecificationSource = "draft" | "review" | "approved" | "registered";
 
@@ -74,7 +75,7 @@ export default function OrderSpecificationPanel({
           <FileText className="h-4 w-4 text-gray-500" />
           مواصفات الطلب
           {productName ? <span className="font-normal text-gray-600">· {productName}</span> : null}
-          {typeof totalDoors === "number" ? <span className="font-normal text-gray-600">· {totalDoors} باب</span> : null}
+          {typeof totalDoors === "number" ? <span className="font-normal text-gray-600">· {arabicDoorCount(totalDoors)}</span> : null}
         </h3>
         <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{SOURCE_LABEL[source]}</span>
       </div>
@@ -142,11 +143,8 @@ export default function OrderSpecificationPanel({
               {selectionRows.map(row => (
                 <div key={row.key} className="flex justify-between gap-2">
                   <dt className="text-gray-600">{row.label}</dt>
-                  <dd className="font-bold text-gray-900">
+                  <dd className="font-bold text-gray-900" title={row.stored}>
                     {row.display}
-                    {row.display !== row.stored && (
-                      <span className="mr-1 text-xs font-normal text-gray-500" dir="ltr">({row.stored})</span>
-                    )}
                   </dd>
                 </div>
               ))}

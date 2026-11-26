@@ -6,6 +6,7 @@ import { useState, useMemo } from "react";
 import { Link } from "wouter";
 import StaffIdentityControl from "@/components/admin/StaffIdentityControl";
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ShieldCheck,
@@ -203,7 +204,7 @@ export default function AdminQCInspection() {
             : "✅ تم اعتماد اجتياز الجودة بنجاح"
           : data.createdTicketsCount && data.createdTicketsCount > 0
           ? `⚠️ تم تسجيل عدم اجتياز الجودة وإنشاء ${data.createdTicketsCount} تذكرة إعادة عمل وإسنادها للفرق`
-          : "⚠️ تم تسجيل عدم اجتياز الجودة وإحالة الطلب لإعادة العمل (Rework)"
+          : "⚠️ تم تسجيل عدم اجتياز الجودة وإحالة الطلب لإعادة العمل"
       );
       // Reset checklist inputs
       setCheckItems({
@@ -245,7 +246,7 @@ export default function AdminQCInspection() {
   const handleRecord = (result: "pass" | "fail") => {
     if (!activeOrder) return;
     if (!canInspect) {
-      toast.error("صلاحية اعتماد أو رفض الجودة محصورة حصرياً بمدير الإنتاج (production_manager)");
+      toast.error(`صلاحية اعتماد أو رفض الجودة محصورة حصرياً ب${staffRoleLabelAr("production_manager")}`);
       return;
     }
 
@@ -423,7 +424,7 @@ export default function AdminQCInspection() {
                 <div className="text-xs text-blue-900 space-y-1">
                   <p className="font-bold">وضع الاستعراض والمطابقة (صلاحية المشاهدة)</p>
                   <p>
-                    أنت مسجل بحساب لا يحمل رتبة <strong>مدير الإنتاج (production_manager)</strong>. وفق وثائق المصنع الرسمية، يتيح لك النظام معاينة طابور الفحص النهائي وسجل الفحوصات وتذاكر الإصلاح، بينما تنحصر صلاحية اعتماد أو رفض الجودة رسمياً في مدير الإنتاج فقط.
+                    أنت مسجل بحساب لا يحمل رتبة <strong>{staffRoleLabelAr("production_manager")}</strong>. وفق وثائق المصنع الرسمية، يتيح لك النظام معاينة طابور الفحص النهائي وسجل الفحوصات وتذاكر الإصلاح، بينما تنحصر صلاحية اعتماد أو رفض الجودة رسمياً في {staffRoleLabelAr("production_manager")} فقط.
                   </p>
                 </div>
               </div>
@@ -570,7 +571,7 @@ export default function AdminQCInspection() {
                           </div>
 
                           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-100">
-                            <span>PO: {wo.poNumber}</span>
+                            <span>رقم الطلب: {wo.poNumber}</span>
                             <span>تقدم: {wo.progressPercent}%</span>
                           </div>
                         </div>
@@ -601,7 +602,7 @@ export default function AdminQCInspection() {
                           )}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
-                          العميل: <strong className="text-slate-800">{activeOrder.distributorName}</strong> | PO:{" "}
+                          العميل: <strong className="text-slate-800">{activeOrder.distributorName}</strong> | رقم الطلب:{" "}
                           <strong className="text-slate-800">{activeOrder.poNumber}</strong>
                         </p>
                       </div>
@@ -621,7 +622,7 @@ export default function AdminQCInspection() {
                           {activeOrder.qcStatus === "passed"
                             ? "مجتاز للجودة (QC Passed)"
                             : activeOrder.qcStatus === "failed"
-                            ? "مرفوض / يلزم إعادة عمل (Rework)"
+                            ? "مرفوض / يلزم إعادة عمل"
                             : activeOrder.qcStatus === "pending"
                             ? "بانتظار الفحص النهائي"
                             : "قيد التصنيع (غير جاهز)"}

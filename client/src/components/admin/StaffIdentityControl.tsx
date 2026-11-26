@@ -7,6 +7,7 @@ import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import { BadgeCheck, LogOut } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { staffIdentityFromServer } from "@/lib/staffIdentity";
+import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { useLanguage } from "@/contexts/LanguageContext";
 
 const COPY = {
@@ -153,9 +154,9 @@ export default function StaffIdentityControl() {
                         <li
                           key={role}
                           className="text-[11px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-700"
-                          dir="ltr"
+                          title={role}
                         >
-                          {role}
+                          {staffRoleLabelAr(role)}
                         </li>
                       ))}
                     </ul>

@@ -1091,7 +1091,7 @@ function Amount({
         )}
       </div>
       <dd className="text-base font-semibold text-gray-900" dir="ltr" data-testid={testId}>
-        {formatMinorAsSar(minor)} <span className="text-xs font-normal text-gray-500">SAR</span>
+        {formatMinorAsSar(minor)} <span className="text-xs font-normal text-gray-500">ر.س</span>
       </dd>
     </div>
   );
@@ -1191,9 +1191,9 @@ function PaymentWorklist({
                 <span className="block font-medium text-blue-800">{WORKLIST_ACTION_LABEL[row.action] ?? row.action}</span>
                 <span className="block text-gray-500" dir="ltr">
                   {row.acceptedTotalMinor
-                    ? `${formatMinorAsSar(row.remainingMinor)} / ${formatMinorAsSar(row.acceptedTotalMinor)} SAR`
+                    ? `${formatMinorAsSar(row.remainingMinor)} / ${formatMinorAsSar(row.acceptedTotalMinor)} ر.س`
                     : row.draftTotalMinor
-                      ? `سعر الطلب ${formatMinorAsSar(row.draftTotalMinor)} SAR`
+                      ? `سعر الطلب ${formatMinorAsSar(row.draftTotalMinor)} ر.س`
                       : "بلا سعر مسجل"}
                 </span>
               </span>

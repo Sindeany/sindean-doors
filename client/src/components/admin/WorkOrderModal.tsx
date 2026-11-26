@@ -134,7 +134,7 @@ function OverviewTab({ wo }: { wo: WorkOrder }) {
             color: "oklch(0.50 0.16 250)",
           },
           {
-            label: "رقم PO",
+            label: "رقم الطلب",
             value: wo.poNumber,
             icon: <FileText className="w-4 h-4" />,
             color: "oklch(0.50 0.16 140)",
@@ -171,7 +171,7 @@ function OverviewTab({ wo }: { wo: WorkOrder }) {
       <div className={`grid grid-cols-1 ${commercialHref ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-4`}>
         <div className="bg-gray-50 rounded-xl p-4">
           <div className="text-xs font-bold text-gray-500 mb-3 uppercase tracking-wide">
-            بيانات الموزع
+            بيانات العميل
           </div>
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center shadow-sm">
@@ -199,9 +199,8 @@ function OverviewTab({ wo }: { wo: WorkOrder }) {
             </div>
             <div>
               <div className="font-bold text-gray-900 text-sm">
-                {wo.supervisorName}
+                {wo.supervisorName?.trim() ? wo.supervisorName : "غير محدد"}
               </div>
-              <div className="text-xs text-gray-500 mt-0.5">مشرف الإنتاج</div>
             </div>
           </div>
         </div>
@@ -1275,7 +1274,7 @@ export default function WorkOrderModal({
           <div className="flex items-center justify-between px-6 py-4 border-t border-gray-100 bg-gray-50 flex-shrink-0">
             <div className="flex items-center gap-3">
               <div className="text-xs text-gray-400">
-                صدر بتاريخ: {localWO.issuedAt} · المشرف: {localWO.supervisorName}
+                صدر بتاريخ: {localWO.issuedAt} · المشرف: {localWO.supervisorName?.trim() ? localWO.supervisorName : "غير محدد"}
               </div>
               {localWO.progressPercent > 0 && (
                 <div className="flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-3 py-1.5">
