@@ -206,6 +206,63 @@ function buildOptionsSummary(opts: ParsedOptions): string {
   return lines.join("\n");
 }
 
+// doorOrders.selections is a flat map keyed by option-group id
+// (see client/src/lib/staffFactoryOrder.ts and DoorOrderWizard SelectionMap).
+// Group ids must therefore be unique across the whole catalog.
+const CATALOG_CONFLICT_MESSAGE =
+  "تم تعديل الكتالوج من جلسة أخرى. أعد تحميل الصفحة قبل الحفظ.";
+
+const optionValueSchema = z
+  .object({
+    id: z.string().min(1),
+  })
+  .passthrough();
+
+const optionGroupSchema = z
+  .object({
+    id: z.string().min(1),
+    values: z.array(optionValueSchema),
+  })
+  .passthrough();
+
+const optionSectionSchema = z
+  .object({
+    id: z.string().min(1),
+    groups: z.array(optionGroupSchema),
+  })
+  .passthrough();
+
+const optionSectionsSchema = z.array(optionSectionSchema).min(1);
+
+type CatalogSections = z.infer<typeof optionSectionsSchema>;
+
+function duplicateGroupId(sections: CatalogSections): string | null {
+  const seen = new Set<string>();
+  for (const section of sections) {
+    for (const group of section.groups) {
+      if (seen.has(group.id)) return group.id;
+      seen.add(group.id);
+    }
+  }
+  return null;
+}
+
+function affectedRowCount(result: unknown): number {
+  const header = Array.isArray(result) ? result[0] : result;
+  if (header && typeof header === "object" && "affectedRows" in header) {
+    const count = Number((header as { affectedRows: unknown }).affectedRows);
+    return Number.isFinite(count) ? count : 0;
+  }
+  return 0;
+}
+
+function conflictError(): TRPCError {
+  return new TRPCError({
+    code: "CONFLICT",
+    message: CATALOG_CONFLICT_MESSAGE,
+  });
+}
+
 // ── Product Options Router ────────────────────────────────────────────────────
 const productOptionsRouter = router({
   // جلب الخيارات الحالية (يُستخدم في نموذج الموزع)
@@ -233,42 +290,101 @@ const productOptionsRouter = router({
     }
   }),
 
+  // نسخة التحرير كما هي في الصف، بدون تعديل door_shape الذي يجريه get.
+  getForEdit: adminProcedure.query(async () => {
+    const row = await db.query.productOptions.findFirst({
+      orderBy: [desc(schema.productOptions.updatedAt)],
+    });
+    if (!row) return null;
+    let sections: unknown;
+    try {
+      sections = JSON.parse(row.sectionsJson);
+    } catch {
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "تعذّر قراءة الكتالوج المحفوظ",
+      });
+    }
+    return {
+      sections,
+      updatedAt: row.updatedAt,
+      updatedBy: row.updatedBy,
+    };
+  }),
+
   // حفظ الخيارات (يُستخدم من لوحة الإدارة عند التعديل)
   save: adminProcedure
     .input(
       z.object({
         sectionsJson: z.string().min(1),
         updatedBy: z.string().default("admin"),
+        expectedUpdatedAt: z.number().nullable(),
       })
     )
     .mutation(async ({ input }) => {
-      const now = Date.now();
+      let parsed: unknown;
       try {
-        JSON.parse(input.sectionsJson);
+        parsed = JSON.parse(input.sectionsJson);
       } catch {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "بيانات الخيارات غير صحيحة",
         });
       }
-      const existing = await db.query.productOptions.findFirst();
-      if (existing) {
-        await db
-          .update(schema.productOptions)
-          .set({
-            sectionsJson: input.sectionsJson,
-            updatedAt: now,
-            updatedBy: input.updatedBy,
-          })
-          .where(eq(schema.productOptions.id, existing.id));
-      } else {
-        await db.insert(schema.productOptions).values({
-          sectionsJson: input.sectionsJson,
-          updatedAt: now,
-          updatedBy: input.updatedBy,
+      const validated = optionSectionsSchema.safeParse(parsed);
+      if (!validated.success) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "بيانات الخيارات غير صحيحة",
         });
       }
-      return { success: true };
+      const duplicate = duplicateGroupId(validated.data);
+      if (duplicate) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `معرّف المجموعة «${duplicate}» مكرر. اختيارات الطلب تُحفظ بمفتاح معرّف المجموعة ويجب أن يكون فريداً في الكتالوج كله.`,
+        });
+      }
+
+      const sectionsJson = JSON.stringify(validated.data);
+      const existing = await db.query.productOptions.findFirst({
+        orderBy: [desc(schema.productOptions.updatedAt)],
+      });
+
+      if (input.expectedUpdatedAt === null) {
+        if (existing) throw conflictError();
+        const updatedAt = Date.now();
+        await db.insert(schema.productOptions).values({
+          sectionsJson,
+          updatedAt,
+          updatedBy: input.updatedBy,
+        });
+        return { success: true as const, updatedAt };
+      }
+
+      if (!existing) throw conflictError();
+
+      let updatedAt = Date.now();
+      if (updatedAt <= input.expectedUpdatedAt) {
+        updatedAt = input.expectedUpdatedAt + 1;
+      }
+
+      const result = await db
+        .update(schema.productOptions)
+        .set({
+          sectionsJson,
+          updatedAt,
+          updatedBy: input.updatedBy,
+        })
+        .where(
+          and(
+            eq(schema.productOptions.id, existing.id),
+            eq(schema.productOptions.updatedAt, input.expectedUpdatedAt)
+          )
+        );
+
+      if (affectedRowCount(result) === 0) throw conflictError();
+      return { success: true as const, updatedAt };
     }),
 });
 

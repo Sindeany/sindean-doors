@@ -2,17 +2,29 @@
  * AdminProductOptions — لوحة تحكم إدارة خيارات طلب الباب
  * تتيح: تفعيل/تعطيل الأقسام والمجموعات والقيم، تحديد الإلزامية، تعديل الأسعار، إضافة خيارات جديدة
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Settings, ToggleLeft, ToggleRight, DollarSign, Plus, Trash2,
   ChevronDown, ChevronUp, Eye, EyeOff, Lock, Unlock,
   GripVertical, Edit2, Check, X, AlertTriangle, Package,
-  Layers, Tag, Save, RotateCcw, Cloud,
+  Layers, Tag, Save, RotateCcw, Cloud, Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import AdminLayout from "@/components/admin/AdminLayout";
 import { trpc } from "@/lib/trpc";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  DEFAULT_SECTIONS,
+  productOptionsStore,
   useProductOptions,
   type Section,
   type OptionGroup,
@@ -640,31 +652,122 @@ function SectionCard({ section: sectionProp }: { section: Section }) {
 export default function AdminProductOptions() {
   const { sections, store: store3 } = useProductOptions();
   // نستدعي عبر store3 مباشرةً للحفاظ على سياق this
+  const utils = trpc.useUtils();
+  const editQuery = trpc.productOptions.getForEdit.useQuery(undefined, {
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
   const [newSectionLabel, setNewSectionLabel] = useState("");
   const [showAddSection, setShowAddSection] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [baselineUpdatedAt, setBaselineUpdatedAt] = useState<number | null>(null);
+  const [baselineJson, setBaselineJson] = useState<string | null>(null);
+  const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  const [confirmCreate, setConfirmCreate] = useState(false);
+  const [confirmReload, setConfirmReload] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const sectionSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
+  );
+
+  useEffect(() => {
+    if (!editQuery.isSuccess) return;
+    if (editQuery.data === null) {
+      productOptionsStore.hydrate([]);
+      setBaselineUpdatedAt(null);
+      setBaselineJson(null);
+      return;
+    }
+    if (!Array.isArray(editQuery.data.sections)) return;
+    if (!reloading && editQuery.data.updatedAt === baselineUpdatedAt) return;
+    productOptionsStore.hydrate(editQuery.data.sections as Section[]);
+    setBaselineUpdatedAt(editQuery.data.updatedAt);
+    setBaselineJson(JSON.stringify(productOptionsStore.getSections()));
+  }, [editQuery.data, editQuery.dataUpdatedAt, editQuery.isSuccess, reloading, baselineUpdatedAt]);
+
+  const malformed =
+    editQuery.isSuccess &&
+    editQuery.data !== null &&
+    !Array.isArray(editQuery.data.sections);
+
+  const screen: "loading" | "error" | "empty" | "ready" =
+    editQuery.isLoading || (editQuery.isPending && !editQuery.isError)
+      ? "loading"
+      : editQuery.isError || malformed || editQuery.data === undefined
+        ? "error"
+        : editQuery.data === null
+          ? "empty"
+          : "ready";
+
+  const view =
+    reloading || (screen === "ready" && baselineJson === null) ? "loading" : screen;
+
+  const dirty =
+    view === "ready" && baselineJson !== null && JSON.stringify(sections) !== baselineJson;
+  const saveDisabled = view !== "ready" || isSyncing || baselineUpdatedAt === null;
 
   const saveOptionsMutation = trpc.productOptions.save.useMutation({
-    onSuccess: () => {
+    onSuccess: (result) => {
+      const saved = productOptionsStore.getSections();
+      setBaselineJson(JSON.stringify(saved));
+      setBaselineUpdatedAt(result.updatedAt);
+      setConflictMessage(null);
+      setIsSyncing(false);
+      utils.productOptions.getForEdit.setData(undefined, {
+        sections: saved,
+        updatedAt: result.updatedAt,
+        updatedBy: "admin",
+      });
       toast.success("تم حفظ الخيارات ومزامنتها", {
         description: "ستنعكس التغييرات على نموذج الموزع فوراً",
       });
-      setIsSyncing(false);
+      void utils.productOptions.get.invalidate();
+      void utils.productOptions.getForEdit.invalidate();
     },
-    onError: () => {
-      toast.error("تعذّر المزامنة مع الخادم", {
-        description: "تم الحفظ محلياً فقط. حاول مرة أخرى.",
-      });
+    onError: (error) => {
       setIsSyncing(false);
+      if (editQuery.data == null) productOptionsStore.hydrate([]);
+      if (error.data?.code === "CONFLICT") {
+        setConflictMessage(error.message);
+        return;
+      }
+      toast.error("تعذّر الحفظ", { description: error.message });
     },
   });
 
   const handleSave = () => {
+    if (saveDisabled || baselineUpdatedAt === null) return;
     setIsSyncing(true);
+    setConflictMessage(null);
     saveOptionsMutation.mutate({
-      sectionsJson: JSON.stringify(sections),
+      sectionsJson: JSON.stringify(productOptionsStore.getSections()),
       updatedBy: "admin",
+      expectedUpdatedAt: baselineUpdatedAt,
     });
+  };
+
+  const createFromTemplate = () => {
+    setConfirmCreate(false);
+    const next = structuredClone(DEFAULT_SECTIONS);
+    productOptionsStore.hydrate(next);
+    setIsSyncing(true);
+    setConflictMessage(null);
+    saveOptionsMutation.mutate({
+      sectionsJson: JSON.stringify(next),
+      updatedBy: "admin",
+      expectedUpdatedAt: null,
+    });
+  };
+
+  const reloadLatest = async () => {
+    setConfirmReload(false);
+    setReloading(true);
+    setConflictMessage(null);
+    try {
+      await editQuery.refetch();
+    } finally {
+      setReloading(false);
+    }
   };
 
   const enabledSectionsCount = sections.filter((s) => s.enabled).length;
@@ -701,9 +804,14 @@ export default function AdminProductOptions() {
         {/* Header */}
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-black text-gray-800 flex items-center gap-2">
+            <h1 className="text-2xl font-black text-gray-800 flex items-center gap-2 flex-wrap">
               <Settings className="w-6 h-6 text-oak" />
               إدارة خيارات الطلب
+              {dirty && (
+                <span className="text-xs font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                  تغييرات غير محفوظة
+                </span>
+              )}
             </h1>
             <p className="text-gray-500 text-sm mt-1">
               تحكم في خيارات نموذج طلب الباب — تفعيل/تعطيل، إلزامية، تسعير
@@ -712,14 +820,15 @@ export default function AdminProductOptions() {
           <div className="flex items-center gap-2">
             <button
               onClick={handleReset}
-              className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 rounded-xl text-sm text-gray-600 hover:border-red-300 hover:text-red-600 transition-colors"
+              disabled={view !== "ready"}
+              className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 rounded-xl text-sm text-gray-600 hover:border-red-300 hover:text-red-600 transition-colors disabled:opacity-60"
             >
               <RotateCcw className="w-4 h-4" />
               إعادة الضبط
             </button>
             <button
               onClick={handleSave}
-              disabled={isSyncing}
+              disabled={saveDisabled}
               className="flex items-center gap-1.5 px-4 py-2 bg-oak text-white rounded-xl text-sm font-semibold hover:bg-oak/90 transition-colors disabled:opacity-60"
             >
               {isSyncing ? <Cloud className="w-4 h-4 animate-pulse" /> : <Save className="w-4 h-4" />}
@@ -728,6 +837,61 @@ export default function AdminProductOptions() {
           </div>
         </div>
 
+        {conflictMessage && (
+          <div className="flex items-start justify-between gap-3 bg-red-50 border border-red-200 rounded-xl p-4">
+            <div>
+              <p className="text-sm font-semibold text-red-800">تعارض في الحفظ</p>
+              <p className="text-xs text-red-700 mt-0.5">{conflictMessage}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setConfirmReload(true)}
+              className="shrink-0 px-3 py-2 bg-red-700 text-white rounded-xl text-sm font-semibold hover:bg-red-800"
+            >
+              تحميل أحدث نسخة
+            </button>
+          </div>
+        )}
+
+        {view === "loading" && (
+          <div className="flex flex-col items-center justify-center gap-3 py-16 bg-white rounded-2xl border border-gray-100">
+            <Loader2 className="w-8 h-8 animate-spin text-oak" />
+            <p className="text-sm text-gray-500">جارٍ تحميل الكتالوج</p>
+          </div>
+        )}
+
+        {view === "error" && (
+          <div className="flex flex-col items-center justify-center gap-3 py-16 bg-white rounded-2xl border border-red-100 text-center px-6">
+            <AlertTriangle className="w-8 h-8 text-red-500" />
+            <p className="text-sm font-semibold text-gray-800">تعذّر تحميل كتالوج الخيارات من الخادم</p>
+            <p className="text-xs text-gray-500">لم يُعرض قالب افتراضي. أعد المحاولة عندما يعود الاتصال.</p>
+            <button
+              type="button"
+              onClick={() => void editQuery.refetch()}
+              className="px-4 py-2 bg-oak text-white rounded-xl text-sm font-semibold hover:bg-oak/90"
+            >
+              إعادة المحاولة
+            </button>
+          </div>
+        )}
+
+        {view === "empty" && (
+          <div className="flex flex-col items-center justify-center gap-3 py-16 bg-white rounded-2xl border border-gray-100 text-center px-6">
+            <Package className="w-8 h-8 text-oak" />
+            <p className="text-sm font-semibold text-gray-800">لا يوجد كتالوج محفوظ بعد</p>
+            <button
+              type="button"
+              onClick={() => setConfirmCreate(true)}
+              disabled={isSyncing}
+              className="px-4 py-2 bg-oak text-white rounded-xl text-sm font-semibold hover:bg-oak/90 disabled:opacity-60"
+            >
+              إنشاء الكتالوج من القالب الافتراضي
+            </button>
+          </div>
+        )}
+
+        {view === "ready" && (
+        <>
         {/* KPI Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
@@ -760,7 +924,7 @@ export default function AdminProductOptions() {
         {/* Sections */}
         <div className="space-y-4">
           <DndContext
-            sensors={useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))}
+            sensors={sectionSensors}
             collisionDetection={closestCenter}
             onDragEnd={(e: DragEndEvent) => {
               const { active, over } = e;
@@ -824,6 +988,42 @@ export default function AdminProductOptions() {
             إضافة قسم رئيسي جديد
           </button>
         )}
+        </>
+        )}
+
+        <AlertDialog open={confirmCreate} onOpenChange={setConfirmCreate}>
+          <AlertDialogContent dir="rtl">
+            <AlertDialogHeader>
+              <AlertDialogTitle>إنشاء الكتالوج من القالب الافتراضي؟</AlertDialogTitle>
+              <AlertDialogDescription>
+                لا يوجد كتالوج محفوظ على الخادم. سيتم إنشاء الكتالوج من القالب الافتراضي وحفظه الآن.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter className="gap-2 sm:justify-start">
+              <AlertDialogCancel>إلغاء</AlertDialogCancel>
+              <AlertDialogAction onClick={createFromTemplate}>
+                إنشاء الكتالوج
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={confirmReload} onOpenChange={setConfirmReload}>
+          <AlertDialogContent dir="rtl">
+            <AlertDialogHeader>
+              <AlertDialogTitle>تحميل أحدث نسخة؟</AlertDialogTitle>
+              <AlertDialogDescription>
+                ستُفقد التعديلات المحلية غير المحفوظة، وتُستبدل بنسخة الكتالوج المحفوظة على الخادم.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter className="gap-2 sm:justify-start">
+              <AlertDialogCancel>إلغاء</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void reloadLatest()}>
+                تحميل أحدث نسخة
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </AdminLayout>
   );

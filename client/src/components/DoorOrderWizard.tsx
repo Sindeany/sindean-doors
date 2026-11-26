@@ -1,7 +1,7 @@
 /**
  * DoorOrderWizard — نموذج طلب الباب الاحترافي متعدد الخطوات
  * Design: Architectural Luxury | Oak #2C4A3E + Copper #C4956A + Beige #F5F0E8
- * يقرأ الخيارات ديناميكياً من productOptionsStore
+ * يقرأ الخيارات من كتالوج الخادم (productOptions.get) فقط.
  */
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
@@ -27,12 +27,14 @@ import {
   CheckCircle2,
   LogIn,
   UserPlus,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "wouter";
 import { useUserAuth } from "@/contexts/UserAuthContext";
+import { trpc } from "@/lib/trpc";
 import {
-  useProductOptions,
+  selectEnabledSections,
   type Section,
   type OptionGroup,
   type OptionValue,
@@ -999,7 +1001,20 @@ export default function DoorOrderWizard({
   productOptions,
 }: DoorOrderWizardProps) {
   const { user, login, register } = useUserAuth();
-  const { enabledSections } = useProductOptions();
+  const catalogQuery = trpc.productOptions.get.useQuery(undefined, {
+    enabled: isOpen,
+    retry: false,
+  });
+  const catalogReady = Array.isArray(catalogQuery.data) && !catalogQuery.isError;
+  const catalogLoading =
+    !catalogReady &&
+    !catalogQuery.isError &&
+    catalogQuery.data !== null &&
+    (catalogQuery.isLoading || catalogQuery.isPending || catalogQuery.isFetching);
+  const catalogUnavailable = !catalogReady && !catalogLoading;
+  const enabledSections = catalogReady
+    ? selectEnabledSections(catalogQuery.data as Section[])
+    : [];
   const { dir } = useLanguage();
   const isRTL = dir === "rtl";
 
@@ -1039,18 +1054,23 @@ export default function DoorOrderWizard({
       section.groups.some((grp: any) => grp.type !== "section_header")
     );
 
-  const activeSections =
-    filteredSections.length > 0 ? filteredSections : enabledSections;
+  const activeSections = !catalogReady
+    ? []
+    : filteredSections.length > 0
+      ? filteredSections
+      : enabledSections;
 
-  const allSteps = [
-    ...activeSections,
-    {
-      id: "__summary__",
-      label: "مراجعة الطلب",
-      icon: "✅",
-      order: 999,
-    } as Section & { id: "__summary__" },
-  ];
+  const allSteps = catalogReady
+    ? [
+        ...activeSections,
+        {
+          id: "__summary__",
+          label: "مراجعة الطلب",
+          icon: "✅",
+          order: 999,
+        } as Section & { id: "__summary__" },
+      ]
+    : [];
 
   const [currentStep, setCurrentStep] = useState(0);
   const [selections, setSelections] = useState<SelectionMap>({});
@@ -1137,7 +1157,8 @@ export default function DoorOrderWizard({
 
   const currentSection = allSteps[currentStep];
   const isSummary = currentSection?.id === "__summary__";
-  const progress = (currentStep / (allSteps.length - 1)) * 100;
+  const progress =
+    catalogReady && allSteps.length > 1 ? (currentStep / (allSteps.length - 1)) * 100 : 0;
 
   const handleSelect = useCallback(
     (groupId: string, value: string | boolean | number | string[]) => {
@@ -1181,6 +1202,7 @@ export default function DoorOrderWizard({
   };
 
   const handleNext = () => {
+    if (catalogLoading || catalogUnavailable) return;
     if (!validateCurrentStep()) {
       toast.error("يرجى تعبئة الحقول الإلزامية");
       return;
@@ -1195,6 +1217,7 @@ export default function DoorOrderWizard({
   };
 
   const handleSubmit = () => {
+    if (catalogLoading || catalogUnavailable) return;
     toast.error("هذه الصفحة لا تنشئ طلب مصنع. إرسال طلب العميل غير متاح حالياً.");
   };
 
@@ -1223,11 +1246,19 @@ export default function DoorOrderWizard({
             <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-gray-100">
               <div className="flex-1">
                 <h2 className="font-bold text-gray-800 text-base">
-                  {isSummary ? "مراجعة الطلب" : currentSection?.label}
+                  {catalogLoading
+                    ? "جارٍ تحميل الخيارات"
+                    : catalogUnavailable
+                      ? "خيارات الطلب"
+                      : isSummary
+                        ? "مراجعة الطلب"
+                        : currentSection?.label}
                 </h2>
-                <p className="text-xs text-gray-400 mt-0.5">
-                  الخطوة {currentStep + 1} من {allSteps.length}
-                </p>
+                {catalogReady && (
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    الخطوة {currentStep + 1} من {allSteps.length}
+                  </p>
+                )}
               </div>
               {/* Price badge */}
               <div className="mx-4 text-center">
@@ -1277,7 +1308,18 @@ export default function DoorOrderWizard({
             {/* ── Content ─────────────────────────────────────── */}
             <div ref={contentRef} className="flex-1 overflow-y-auto px-5 py-4">
               <AnimatePresence mode="wait">
-                {submitted ? (
+                {!catalogReady ? (
+                  <div className="flex flex-col items-center justify-center py-16 text-center gap-3">
+                    {catalogLoading ? (
+                      <>
+                        <Loader2 className="w-8 h-8 animate-spin text-oak" />
+                        <p className="text-sm text-gray-500">جارٍ تحميل خيارات الطلب</p>
+                      </>
+                    ) : (
+                      <p className="text-sm text-gray-600">خيارات الطلب غير متاحة حالياً</p>
+                    )}
+                  </div>
+                ) : submitted ? (
                   <motion.div
                     key="success"
                     initial={{ opacity: 0, scale: 0.95 }}
@@ -1416,7 +1458,7 @@ export default function DoorOrderWizard({
             {!submitted && (
               <div className="px-5 pb-5 pt-3 border-t border-gray-100">
                 <div className="flex gap-3">
-                  {currentStep > 0 && (
+                  {catalogReady && currentStep > 0 && (
                     <button
                       onClick={handleBack}
                       className="flex-1 py-3 border-2 border-gray-200 rounded-xl font-semibold text-gray-700 hover:border-oak/50 transition-colors flex items-center justify-center gap-2"
@@ -1433,7 +1475,8 @@ export default function DoorOrderWizard({
                     <button
                       type="button"
                       onClick={handleSubmit}
-                      className="flex-1 py-3 bg-oak text-white rounded-xl font-bold hover:bg-oak/90 transition-colors flex items-center justify-center gap-2"
+                      disabled={catalogLoading || catalogUnavailable}
+                      className="flex-1 py-3 bg-oak text-white rounded-xl font-bold hover:bg-oak/90 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       <ShoppingCart className="w-4 h-4" />
                       إرسال غير متاح
@@ -1441,7 +1484,8 @@ export default function DoorOrderWizard({
                   ) : (
                     <button
                       onClick={handleNext}
-                      className="flex-1 py-3 bg-oak text-white rounded-xl font-bold hover:bg-oak/90 transition-colors flex items-center justify-center gap-2"
+                      disabled={catalogLoading || catalogUnavailable}
+                      className="flex-1 py-3 bg-oak text-white rounded-xl font-bold hover:bg-oak/90 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       التالي
                       {isRTL ? (

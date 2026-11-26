@@ -1,7 +1,7 @@
 /**
- * productOptionsStore — نظام بيانات خيارات الباب
- * يدعم: التفعيل/التعطيل، الإلزامي/الاختياري، التسعير، الإضافة الديناميكية
- * يُحفظ في localStorage ويُشارك بين صفحة الطلب ولوحة التحكم
+ * productOptionsStore — حالة تحرير كتالوج خيارات الباب في لوحة الإدارة.
+ * الكتالوج نفسه يُجلب من الخادم عبر hydrate. DEFAULT_SECTIONS قالب فقط
+ * ولا يُحمَّل إلا بعد تأكيد صريح من المستخدم.
  */
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -78,7 +78,7 @@ export interface Section {
 
 // ─── البيانات الافتراضية ──────────────────────────────────────────────────────
 
-const DEFAULT_SECTIONS: Section[] = [
+export const DEFAULT_SECTIONS: Section[] = [
   // ══════════════════════════════════════════════════════════
   // 1. نوع الباب
   // ══════════════════════════════════════════════════════════
@@ -578,86 +578,44 @@ const DEFAULT_SECTIONS: Section[] = [
   },
 ];
 
-// ─── Store ────────────────────────────────────────────────────────────────────
+// ─── Enabled catalog view ─────────────────────────────────────────────────────
 
-const STORAGE_KEY = "sindian_product_options_v3";
-
-function loadSections(): Section[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Section[];
-      // Merge with defaults to pick up any new sections/groups
-      return mergeWithDefaults(parsed);
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_SECTIONS;
-}
-
-function mergeWithDefaults(saved: Section[]): Section[] {
-  const savedMap = new Map(saved.map((s) => [s.id, s]));
-  const mergedDefaults = DEFAULT_SECTIONS.map((def) => {
-    const sv = savedMap.get(def.id);
-    if (!sv) return def;
-    // Merge groups
-    const savedGroupMap = new Map(sv.groups.map((g) => [g.id, g]));
-    const mergedGroups = def.groups.map((dg) => {
-      const sg = savedGroupMap.get(dg.id);
-      if (!sg) return dg;
-      // Merge values
-      const savedValMap = new Map(sg.values.map((v) => [v.id, v]));
-      const mergedValues = dg.values.map((dv) => ({
-        ...dv,
-        ...(savedValMap.get(dv.id) ?? {}),
-      }));
-      // Add custom values that don't exist in defaults
-      const extraValues = sg.values.filter((v) => !dg.values.find((dv) => dv.id === v.id));
-      return { ...dg, ...sg, type: dg.type, values: [...mergedValues, ...extraValues] };
-    });
-    // Add custom groups not in defaults
-    const extraGroups = sv.groups.filter((g) => !def.groups.find((dg) => dg.id === g.id));
-    return { ...def, ...sv, groups: [...mergedGroups, ...extraGroups] };
-  });
-
-  // Add custom sections that don't exist in defaults
-  const extraSections = saved.filter(
-    (s) => !DEFAULT_SECTIONS.some((def) => def.id === s.id)
-  );
-
-  return [...mergedDefaults, ...extraSections];
-}
-
-function saveSections(sections: Section[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(sections));
-  } catch {
-    // ignore
-  }
+/** Enabled sections, groups, and values, in catalog order. Does not read storage. */
+export function selectEnabledSections(sections: Section[]): Section[] {
+  return sections
+    .filter((s) => s.enabled)
+    .sort((a, b) => a.order - b.order)
+    .map((s) => ({
+      ...s,
+      groups: (s.groups ?? [])
+        .filter((g) => g.enabled)
+        .sort((a, b) => a.order - b.order)
+        .map((g) => ({
+          ...g,
+          values: (g.values ?? []).filter((v) => v.enabled),
+        })),
+    }));
 }
 
 // ─── Reactive Store ───────────────────────────────────────────────────────────
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
-let _sections: Section[] = loadSections();
+let _sections: Section[] = [];
 
 export const productOptionsStore = {
   getSections(): Section[] {
     return _sections;
   },
 
+  /** Replace the in-memory catalog and notify subscribers. */
+  hydrate(sections: Section[]): void {
+    _sections = structuredClone(sections);
+    this._notify();
+  },
+
   getEnabledSections(): Section[] {
-    return _sections
-      .filter((s) => s.enabled)
-      .sort((a, b) => a.order - b.order)
-      .map((s) => ({
-        ...s,
-        groups: s.groups
-          .filter((g) => g.enabled)
-          .sort((a, b) => a.order - b.order),
-      }));
+    return selectEnabledSections(_sections);
   },
 
   subscribe(listener: Listener): () => void {
@@ -673,7 +631,6 @@ export const productOptionsStore = {
     _sections = _sections.map((s) =>
       s.id === sectionId ? { ...s, ...updates } : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
@@ -688,7 +645,6 @@ export const productOptionsStore = {
           }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
@@ -710,19 +666,16 @@ export const productOptionsStore = {
           }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
   addSection(section: Section): void {
     _sections = [..._sections, section];
-    saveSections(_sections);
     this._notify();
   },
 
   deleteSection(sectionId: string): void {
     _sections = _sections.filter((s) => s.id !== sectionId);
-    saveSections(_sections);
     this._notify();
   },
 
@@ -730,7 +683,6 @@ export const productOptionsStore = {
     _sections = _sections.map((s) =>
       s.id === sectionId ? { ...s, groups: [...s.groups, group] } : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
@@ -747,7 +699,6 @@ export const productOptionsStore = {
           }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
@@ -764,7 +715,6 @@ export const productOptionsStore = {
           }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
@@ -774,13 +724,11 @@ export const productOptionsStore = {
         ? { ...s, groups: s.groups.filter((g) => g.id !== groupId) }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
   resetToDefaults(): void {
-    _sections = DEFAULT_SECTIONS;
-    saveSections(_sections);
+    _sections = structuredClone(DEFAULT_SECTIONS);
     this._notify();
   },
 
@@ -789,7 +737,6 @@ export const productOptionsStore = {
       ...s,
       order: orderedIds.indexOf(s.id),
     }));
-    saveSections(_sections);
     this._notify();
   },
 
@@ -805,7 +752,6 @@ export const productOptionsStore = {
           }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 
@@ -828,7 +774,6 @@ export const productOptionsStore = {
           }
         : s
     );
-    saveSections(_sections);
     this._notify();
   },
 };
