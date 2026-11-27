@@ -65,15 +65,6 @@ export type AuditEventRow = {
   afterJson: unknown;
 };
 
-export type AuditPageQuery = {
-  page?: number;
-  canonicalNumber?: string;
-  eventType?: string;
-  actor?: string;
-  from?: number;
-  to?: number;
-};
-
 export type AuditFieldChange = {
   field: string;
   label: string;
@@ -132,48 +123,13 @@ export function auditFieldChanges(before: unknown, after: unknown): AuditFieldCh
   return changes;
 }
 
-function actorOf(
-  event: AuditEventRow,
-  actors: ReadonlyMap<number, AuditActor>
-): AuditActor | null {
-  if (event.actorStaffUserId == null) return null;
-  return actors.get(event.actorStaffUserId) ?? null;
-}
-
-function matchesActor(actor: AuditActor | null, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  if (!actor) return false;
-  if (String(actor.id) === needle) return true;
-  return actor.name.toLowerCase().includes(needle) || actor.loginName.toLowerCase().includes(needle);
-}
-
-export function buildAuditPage(
+/** Labels and actor names for rows the database already filtered and paged. */
+export function presentAuditRows(
   events: readonly AuditEventRow[],
-  actors: ReadonlyMap<number, AuditActor>,
-  query: AuditPageQuery = {}
-): { page: number; pageSize: number; total: number; rows: AuditPageRow[] } {
-  const canonical = query.canonicalNumber?.trim().toLowerCase() ?? "";
-  const eventType = query.eventType?.trim() ?? "";
-  const actorQuery = query.actor?.trim() ?? "";
-  const from = query.from;
-  const to = query.to;
-  const filtered = events.filter((event) => {
-    if (canonical) {
-      const number = (event.canonicalNumber ?? "").toLowerCase();
-      if (!number.includes(canonical)) return false;
-    }
-    if (eventType && event.eventType !== eventType) return false;
-    if (from != null && event.occurredAt < from) return false;
-    if (to != null && event.occurredAt > to) return false;
-    if (actorQuery && !matchesActor(actorOf(event, actors), actorQuery)) return false;
-    return true;
-  });
-  const sorted = [...filtered].sort((a, b) => b.occurredAt - a.occurredAt || b.id - a.id);
-  const page = query.page && query.page > 0 ? Math.floor(query.page) : 1;
-  const start = (page - 1) * AUDIT_PAGE_SIZE;
-  const rows = sorted.slice(start, start + AUDIT_PAGE_SIZE).map((event) => {
-    const actor = actorOf(event, actors);
+  actors: ReadonlyMap<number, AuditActor>
+): AuditPageRow[] {
+  return events.map((event) => {
+    const actor = event.actorStaffUserId == null ? null : (actors.get(event.actorStaffUserId) ?? null);
     return {
       id: event.id,
       occurredAt: event.occurredAt,
@@ -186,5 +142,4 @@ export function buildAuditPage(
       afterJson: event.afterJson,
     };
   });
-  return { page, pageSize: AUDIT_PAGE_SIZE, total: sorted.length, rows };
 }
