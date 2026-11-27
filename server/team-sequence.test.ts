@@ -124,3 +124,21 @@ describe("shop-floor readiness follows the server reasons", () => {
     expect(readiness.ready).toBe(true);
   });
 });
+
+describe("production gate material modes (pure)", () => {
+  it("block refuses, warn and off allow with materialsPending, approval still required", async () => {
+    const { evaluateProductionExecution, finalInspectionBlockers } = await import("./production-gate.js");
+    const wo = { status: "issued" };
+    const order = { status: "confirmed", commercialStatus: "approved", materialState: "partially_reserved" };
+    expect(evaluateProductionExecution(wo, order)).toMatchObject({ ok: false, code: "PRECONDITION_FAILED" });
+    expect(evaluateProductionExecution(wo, order, "block")).toMatchObject({ ok: false });
+    expect(evaluateProductionExecution(wo, order, "warn")).toEqual({ ok: true, mode: "commercial", materialsPending: true });
+    expect(evaluateProductionExecution(wo, order, "off")).toEqual({ ok: true, mode: "commercial", materialsPending: true });
+    expect(
+      evaluateProductionExecution(wo, { ...order, commercialStatus: "admin_review" }, "off")
+    ).toMatchObject({ ok: false, message: "الطلب التجاري المرتبط لم يُعتمد بعد" });
+    const notCompleted = { status: "in_progress", totalDoors: 1, deptTasks: [] };
+    expect(finalInspectionBlockers(notCompleted, order, "warn").join(" ")).not.toContain("صرف المواد");
+    expect(finalInspectionBlockers(notCompleted, order, "block").join(" ")).toContain("صرف المواد");
+  });
+});

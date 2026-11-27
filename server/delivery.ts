@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
+import type { MaterialGateMode } from "./production-gate.js";
 import { formatHalalasAsSar } from "../shared/money-format.js";
 import { commercialStatusLabelAr, materialStateLabelAr, qcResultLabelAr } from "../shared/status-labels.js";
 import {
@@ -193,7 +194,8 @@ export type OrderDeliveryStatus = {
 
 export async function readOrderDeliveryStatus(
   reader: any,
-  orderId: number
+  orderId: number,
+  materialGate: MaterialGateMode = "block"
 ): Promise<OrderDeliveryStatus> {
   const [order] = await reader
     .select({
@@ -230,8 +232,8 @@ export async function readOrderDeliveryStatus(
     );
   }
 
-  // 1b. Material issue (release) must be complete
-  if (order.materialState !== "released") {
+  // 1b. Material issue (release) must be complete when productionMaterialGate = block.
+  if (order.materialState !== "released" && materialGate === "block") {
     ineligibilityReasons.push(materialNotReleasedMessage(order.materialState));
   }
 
@@ -492,7 +494,8 @@ export async function readDeliveryQueue(
   input?: {
     search?: string;
     filter?: DeliveryQueueFilter;
-  }
+  },
+  materialGate: MaterialGateMode = "block"
 ): Promise<DeliveryQueueItem[]> {
   const searchQuery = input?.search?.trim() || "";
   const filter = input?.filter ?? "all";
@@ -536,7 +539,7 @@ export async function readDeliveryQueue(
       if (!matchCanonical && !matchCustomer && !matchPhone) continue;
     }
 
-    const status = await readOrderDeliveryStatus(reader, order.id);
+    const status = await readOrderDeliveryStatus(reader, order.id, materialGate);
 
     if (filter === "ready" && status.deliveryState !== "ready_for_delivery") continue;
     if (filter === "partial" && status.deliveryState !== "partially_delivered") continue;
@@ -633,7 +636,8 @@ type DeliveryTx = Pick<
 export async function recordDelivery(
   tx: DeliveryTx,
   input: RecordDeliveryInput,
-  actor: { userId: number }
+  actor: { userId: number },
+  materialGate: MaterialGateMode = "block"
 ): Promise<RecordDeliveryResult> {
   const now = Date.now();
   const orderId = input.orderId;
@@ -736,9 +740,9 @@ export async function recordDelivery(
     };
   }
 
-  // 2b. Material issue is required for every NEW delivery. It is checked after the
-  // idempotent replay above so a historical delivery can still be returned unchanged.
-  if (order.materialState !== "released") {
+  // 2b. Material issue is required for every NEW delivery when productionMaterialGate = block.
+  // It is checked after the idempotent replay above so a historical delivery can still be returned unchanged.
+  if (order.materialState !== "released" && materialGate === "block") {
     throw new DeliveryDomainError(
       "PRECONDITION_FAILED",
       `لا يمكن تسجيل التسليم قبل صرف المواد للطلب. ${materialNotReleasedMessage(order.materialState)}`

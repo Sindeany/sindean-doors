@@ -16,6 +16,7 @@ import {
 import { STAFF_IDENTITY_OPEN_EVENT } from "@/lib/staffIdentity";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import StaffLayout from "@/components/admin/StaffLayout";
+import MaterialWarningBadge from "@/components/admin/MaterialWarningBadge";
 import PageHeader from "@/components/shell/PageHeader";
 import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
 import { Button } from "@/components/ui/button";
@@ -300,6 +301,12 @@ export default function StaffMaterialReleaseDesk() {
                       <div className="text-xs font-semibold text-slate-800 truncate mb-1">
                         {ord.customerName}
                       </div>
+
+                      {ord.productionStartedBeforeRelease && (
+                        <div className="mb-1">
+                          <MaterialWarningBadge label="الإنتاج بدأ — المواد لم تُصرف بعد" />
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between text-[11px] text-slate-500">
                         <span>{ord.productName || "باب WPC"} ({ord.totalDoors} باب)</span>

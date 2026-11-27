@@ -526,6 +526,16 @@ export default function StaffCommercialReleaseDesk() {
                       )}
                     </div>
 
+                    {(elig.warnings?.length ?? 0) > 0 && !elig.alreadyReleased && (
+                      <div className="rounded-xl border border-yellow-300 bg-yellow-50 p-3 space-y-1" data-testid="release-warnings">
+                        {elig.warnings.map((warning, idx) => (
+                          <div key={idx} className="text-xs font-bold text-yellow-900">
+                            تنبيه: {warning}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Ineligibility Reasons Banner (if any) */}
                     {elig.ineligibilityReasons.length > 0 && !elig.alreadyReleased && (
                       <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2">

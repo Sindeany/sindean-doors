@@ -10,6 +10,7 @@ import {
   REWORK_TEAMS,
 } from "./rework.js";
 import { finalInspectionBlockers, lockProductionContext } from "./production-gate.js";
+import { getFactorySettings } from "./factory-settings.js";
 
 export type QCStatus = "not_ready" | "pending" | "passed" | "failed";
 
@@ -27,6 +28,7 @@ export const qcRouter = router({
     .query(async ({ input }) => {
       const statusFilter = input?.status ?? "all";
       const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+      const { productionMaterialGate } = await getFactorySettings();
 
       const workOrders = await db.query.workOrders.findMany({
         where: ne(schema.workOrders.status, "cancelled"),
@@ -75,7 +77,7 @@ export const qcRouter = router({
         }
 
         // Real readiness: material released + order active + WO completed + every task completed with full quantity.
-        const inspectionBlockers = finalInspectionBlockers(wo, orderFacts);
+        const inspectionBlockers = finalInspectionBlockers(wo, orderFacts, productionMaterialGate);
         const isStageReady = inspectionBlockers.length === 0;
 
         // Inspections for this specific work order
@@ -203,13 +205,19 @@ export const qcRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       const runTx = typeof db.transaction === "function" ? db.transaction.bind(db) : async (cb: any) => cb(db);
+      const { productionMaterialGate } = await getFactorySettings();
       return await runTx(async (tx: any) => {
         // door_orders FOR UPDATE, then work_orders FOR UPDATE. Rejects cancelled/on_hold work
-        // orders, cancelled/rejected orders, and commercial orders without released materials.
-        const { workOrder: wo, order: lockedOrder } = await lockProductionContext(tx, input.workOrderId);
+        // orders, cancelled/rejected orders, and (when productionMaterialGate = block) commercial
+        // orders without released materials. The QC gate itself is never relaxed.
+        const { workOrder: wo, order: lockedOrder } = await lockProductionContext(
+          tx,
+          input.workOrderId,
+          productionMaterialGate
+        );
 
         // Applies to both pass and fail: the work order must be completed with every task fully done.
-        const inspectionBlockers = finalInspectionBlockers(wo, lockedOrder);
+        const inspectionBlockers = finalInspectionBlockers(wo, lockedOrder, productionMaterialGate);
         if (inspectionBlockers.length > 0) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",

@@ -78,7 +78,7 @@
 - [x] 0 الخطة
 - [x] 1 إعدادات المصنع — `factory_settings` + migration `0016_factory_settings` (يزرع الصف)، `server/factory-settings.ts`، راوتر `factorySettings` (get/current/save)، صفحة `/admin/settings/factory`، تبويب "الإدارة" في قائمة الموظفين.
 - [x] 2 التسلسل المرن — `shared/team-sequence.ts` (قاعدة نقية مشتركة)، `evaluateSequenceForAction` في workOrders.router (strict يفوض للدالة القديمة حرفياً)، floorQueue يعيد سبب منع البدء/الإتمام لكل مهمة، أرضية المصنع تعرض السبب وتعطل زر الإتمام أيضاً. قرار: free بلا شروط بدء ولا شروط إتمام إلا للتغليف.
-- [ ] 3 المواد تنبيه
+- [x] 3 المواد تنبيه — `evaluateProductionExecution/lockProductionContext/finalInspectionBlockers` تأخذ `materialGate` (الافتراضي block)؛ startTask/completeTask تسجل `startedBeforeMaterialRelease` وحدثي تدقيق `work_order.task.{started,completed}_before_material_release`؛ floorQueue يعيد `materialWarning`؛ الإفراج التجاري والتسليم والفحص النهائي لا يشترطون الصرف في warn/off (تنبيه في warn)؛ شارة صفراء في أرضية المصنع (تشمل عرض مدير الإنتاج) ومكتب صرف المواد ومكتب الإفراج.
 - [ ] 4 المواد تلقائياً
 - [ ] 5 الدفعات
 - [ ] 6 الإفراج قبل السداد

@@ -10,6 +10,7 @@ import {
   minorToString,
 } from "./advance-payment.js";
 import type { StaffIdentity } from "./staff-sessions.js";
+import type { MaterialGateMode } from "./production-gate.js";
 
 export class CommercialReleaseError extends Error {
   readonly code: "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST" | "FORBIDDEN" | "PRECONDITION_FAILED";
@@ -134,6 +135,8 @@ export type CommercialReleaseEligibility = {
   releasedByStaffUserId: number | null;
   canIssue: boolean;
   ineligibilityReasons: string[];
+  /** Non-blocking notes (e.g. materials not yet released while productionMaterialGate = warn). */
+  warnings: string[];
   financials: {
     acceptedTotalMinor: string | null;
     totalPaidMinor: string;
@@ -170,7 +173,8 @@ export type CommercialReleaseEligibility = {
 
 export async function readCommercialReleaseEligibility(
   reader: any,
-  orderId: number
+  orderId: number,
+  materialGate: MaterialGateMode = "block"
 ): Promise<CommercialReleaseEligibility> {
   const [order] = await reader
     .select({
@@ -199,6 +203,7 @@ export async function readCommercialReleaseEligibility(
 
   const alreadyReleased = !!existingRelease;
   const ineligibilityReasons: string[] = [];
+  const warnings: string[] = [];
 
   if (alreadyReleased) {
     ineligibilityReasons.push("تم إصدار إذن الصرف التجاري لهذا الطلب مسبقاً");
@@ -211,7 +216,8 @@ export async function readCommercialReleaseEligibility(
   }
 
   if (order.materialState !== "released") {
-    ineligibilityReasons.push(materialNotReleasedReason(order.materialState));
+    if (materialGate === "block") ineligibilityReasons.push(materialNotReleasedReason(order.materialState));
+    else if (materialGate === "warn") warnings.push(materialNotReleasedReason(order.materialState));
   }
 
   const accepted = parseExactMinor(order.acceptedTotalMinor);
@@ -344,6 +350,7 @@ export async function readCommercialReleaseEligibility(
     releasedByStaffUserId: existingRelease?.releasedByStaffUserId ?? null,
     canIssue,
     ineligibilityReasons,
+    warnings,
     financials: {
       acceptedTotalMinor: acceptedStr,
       totalPaidMinor: paidStr,
@@ -376,7 +383,8 @@ export async function readCommercialReleaseEligibility(
 export async function issueCommercialRelease(
   dbInstance: MySql2Database<typeof schema>,
   staffActor: StaffIdentity,
-  input: { orderId: number; idempotencyKey: string; notes?: string }
+  input: { orderId: number; idempotencyKey: string; notes?: string },
+  materialGate: MaterialGateMode = "block"
 ): Promise<{
   id: number;
   doorOrderId: number;
@@ -461,7 +469,7 @@ export async function issueCommercialRelease(
           "لا يمكن إصدار إذن الصرف التجاري إلا لطلب معتمد تجارياً برقم موحد"
         );
       }
-      if (order.materialState !== "released") {
+      if (order.materialState !== "released" && materialGate === "block") {
         throw new CommercialReleaseError(
           "CONFLICT",
           `لا يمكن إصدار إذن الصرف التجاري قبل صرف المواد للطلب. ${materialNotReleasedReason(order.materialState)}`
@@ -598,6 +606,7 @@ export async function issueCommercialRelease(
           idempotencyKey: input.idempotencyKey,
           acceptedTotalMinor: accepted.toString(),
           paidTotalMinor: totalPaid.toString(),
+          materialState: order.materialState,
           qcInspectionIds: qualifyingQcIds,
           workOrderIds: activeWos.map((w) => w.id),
         },
@@ -628,7 +637,8 @@ export async function readCommercialReleaseQueue(
   input?: {
     search?: string;
     filter?: "all" | "eligible" | "released" | "ineligible";
-  }
+  },
+  materialGate: MaterialGateMode = "block"
 ) {
   const searchQuery = input?.search?.trim() || "";
   const filter = input?.filter ?? "all";
@@ -665,7 +675,7 @@ export async function readCommercialReleaseQueue(
       if (!matchCanonical && !matchCustomer && !matchPhone) continue;
     }
 
-    const elig = await readCommercialReleaseEligibility(reader, o.id);
+    const elig = await readCommercialReleaseEligibility(reader, o.id, materialGate);
 
     if (filter === "eligible" && (!elig.canIssue || elig.alreadyReleased)) continue;
     if (filter === "released" && !elig.alreadyReleased) continue;
@@ -688,6 +698,7 @@ export async function readCommercialReleaseQueue(
       releasedByStaffUserId: elig.releasedByStaffUserId,
       canIssue: elig.canIssue,
       ineligibilityReasons: elig.ineligibilityReasons,
+      warnings: elig.warnings,
       production: elig.production,
       qc: elig.qc,
       createdAt: Number(o.createdAt),

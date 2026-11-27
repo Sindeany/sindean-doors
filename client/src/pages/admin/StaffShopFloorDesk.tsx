@@ -26,6 +26,7 @@ import {
 import { catalogValueLabelKeepingNote } from "@/lib/catalogLabels";
 import QRCode from "qrcode";
 import StaffLayout from "@/components/admin/StaffLayout";
+import MaterialWarningBadge from "@/components/admin/MaterialWarningBadge";
 import PageHeader from "@/components/shell/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -530,6 +531,8 @@ export default function StaffShopFloorDesk() {
                           </Badge>
                         )}
 
+                        {ord.materialWarning && <MaterialWarningBadge label={ord.materialWarning} />}
+
                         <span className="text-xs font-bold text-slate-800">{ord.distributorName}</span>
                       </div>
 
@@ -601,6 +604,10 @@ export default function StaffShopFloorDesk() {
                                       ? "قيد التنفيذ"
                                       : "بانتظار البدء"}
                                   </Badge>
+
+                                  {task.startedBeforeMaterialRelease && (
+                                    <MaterialWarningBadge label="بدأت المهمة قبل صرف المواد" />
+                                  )}
 
                                   {/* Readiness Advisory Badge */}
                                   <span

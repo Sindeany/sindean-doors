@@ -1,3 +1,4 @@
+import { getFactorySettings } from "./factory-settings.js";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { db } from "./db.js";
@@ -35,7 +36,8 @@ export const deliveryRouter = router({
     )
     .query(async ({ input }) => {
       try {
-        const orders = await readDeliveryQueue(db, input);
+        const settings = await getFactorySettings();
+        const orders = await readDeliveryQueue(db, input, settings.productionMaterialGate);
         return { orders };
       } catch (error) {
         rethrow(error);
@@ -46,7 +48,8 @@ export const deliveryRouter = router({
     .input(z.object({ orderId }).strict())
     .query(async ({ input }) => {
       try {
-        return await readOrderDeliveryStatus(db, input.orderId);
+        const settings = await getFactorySettings();
+        return await readOrderDeliveryStatus(db, input.orderId, settings.productionMaterialGate);
       } catch (error) {
         rethrow(error);
       }
@@ -77,6 +80,7 @@ export const deliveryRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       try {
+        const settings = await getFactorySettings();
         return await db.transaction(async (tx) => {
           return await recordDelivery(
             tx,
@@ -92,7 +96,8 @@ export const deliveryRouter = router({
               notes: input.notes,
               idempotencyKey: input.idempotencyKey,
             },
-            { userId: ctx.staff.userId }
+            { userId: ctx.staff.userId },
+            settings.productionMaterialGate
           );
         });
       } catch (error) {

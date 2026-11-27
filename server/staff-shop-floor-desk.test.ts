@@ -74,6 +74,7 @@ const mockStore = {
   workOrders: [] as MockWorkOrder[],
   doorOrders: [] as MockDoorOrder[],
   orderDoors: [] as MockRegisteredDoor[],
+  audits: [] as Array<Record<string, unknown>>,
 };
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -151,6 +152,13 @@ vi.mock("./db.js", async () => {
                     return [{ affectedRows: 1 }];
                   },
                 };
+              },
+            };
+          },
+          insert() {
+            return {
+              async values(values: Record<string, unknown>) {
+                mockStore.audits.push(values);
               },
             };
           },
@@ -236,6 +244,7 @@ beforeEach(() => {
   sessions.clear();
   validateStaffSession.mockReset();
   mockStore.orderDoors = [];
+  mockStore.audits = [];
   mockStore.doorOrders = [
     // 501: modern commercial order, approved with released materials.
     { id: 501, status: "in_production", commercialStatus: "approved", materialState: "released" },
@@ -856,5 +865,69 @@ describe("team sequence setting on the floor procedures", () => {
     expect(cutting.startBlockedReason).toContain("لم يبدأ فريق التلبيس بعد");
     const frame = order.tasks.find((t) => t.deptId === "frame_architrave")!;
     expect(frame.startBlockedReason).toBeNull();
+  });
+});
+
+describe("productionMaterialGate on the floor procedures", () => {
+  afterEach(() => resetTestFactorySettings());
+
+  function unreleased() {
+    mockStore.doorOrders.find((o) => o.id === 501)!.materialState = "fully_reserved";
+  }
+
+  it("block: refuses to start before materials are released (strict behaviour)", async () => {
+    unreleased();
+    await expect(
+      caller(makeStaff(["laminating"])).workOrders.startTask({ workOrderId: 101, deptId: "laminating" })
+    ).rejects.toThrow("لم يتم صرف المواد");
+    expect(mockStore.audits).toHaveLength(0);
+  });
+
+  it("warn: starts and completes, flags the task and audits both actions", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    unreleased();
+    const worker = caller(makeStaff(["laminating"], 33));
+    const started = await worker.workOrders.startTask({ workOrderId: 101, deptId: "laminating" });
+    expect(started.materialWarning).toBe("المواد لم تُصرف بعد");
+    const task = mockStore.workOrders.find((w) => w.id === 101)!.deptTasks.find((t) => t.deptId === "laminating")!;
+    expect((task as Record<string, unknown>).startedBeforeMaterialRelease).toBe(true);
+    await worker.workOrders.completeTask({ workOrderId: 101, deptId: "laminating" });
+    expect(mockStore.audits.map((a) => a.eventType)).toEqual([
+      "work_order.task.started_before_material_release",
+      "work_order.task.completed_before_material_release",
+    ]);
+    expect(mockStore.audits[0]).toMatchObject({
+      entityType: "work_order",
+      entityId: 101,
+      actorStaffUserId: 33,
+      afterJson: { deptId: "laminating", startedBeforeMaterialRelease: true },
+    });
+    const queue = await caller(makeStaff(["production_manager"])).workOrders.floorQueue({ teamId: "all", status: "all" });
+    const order = queue.orders.find((o) => o.id === 101)!;
+    expect(order.materialWarning).toBe("المواد لم تُصرف بعد");
+    expect(order.executionBlocked).toBe(false);
+    expect(order.tasks.find((t) => t.deptId === "laminating")!.startedBeforeMaterialRelease).toBe(true);
+  });
+
+  it("off: starts with no flag, no audit and no badge", async () => {
+    setTestFactorySettings({ productionMaterialGate: "off" });
+    unreleased();
+    const result = await caller(makeStaff(["laminating"])).workOrders.startTask({ workOrderId: 101, deptId: "laminating" });
+    expect(result.materialWarning).toBeNull();
+    expect(mockStore.audits).toHaveLength(0);
+    const task = mockStore.workOrders.find((w) => w.id === 101)!.deptTasks.find((t) => t.deptId === "laminating")!;
+    expect((task as Record<string, unknown>).startedBeforeMaterialRelease).toBeUndefined();
+    const queue = await caller(makeStaff(["production_manager"])).workOrders.floorQueue({ teamId: "all", status: "all" });
+    expect(queue.orders.find((o) => o.id === 101)!.materialWarning).toBeNull();
+  });
+
+  it("warn does not waive commercial approval", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    const order = mockStore.doorOrders.find((o) => o.id === 501)!;
+    order.commercialStatus = "admin_review";
+    order.materialState = "not_started";
+    await expect(
+      caller(makeStaff(["laminating"])).workOrders.startTask({ workOrderId: 101, deptId: "laminating" })
+    ).rejects.toThrow("لم يُعتمد بعد");
   });
 });

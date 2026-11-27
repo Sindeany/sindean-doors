@@ -1566,6 +1566,7 @@ describe("a created work order passes the phase 2 gates", () => {
     expect(evaluateProductionExecution(wo, { status: "confirmed", commercialStatus: "approved", materialState: "released" })).toEqual({
       ok: true,
       mode: "commercial",
+      materialsPending: false,
     });
     expect(evaluateProductionExecution(wo, { status: "confirmed", commercialStatus: "approved", materialState: "not_started" })).toMatchObject({ ok: false });
     // Completing every task with the exact quantity makes the work order ready for final QC.

@@ -43,8 +43,23 @@ export type ProductionExecutionBlock = {
 };
 
 export type ProductionExecutionDecision =
-  | { ok: true; mode: "commercial" | "legacy" }
+  | {
+      ok: true;
+      mode: "commercial" | "legacy";
+      /** True when a commercial order executes while its materials are not yet released (warn/off). */
+      materialsPending: boolean;
+    }
   | ({ ok: false } & ProductionExecutionBlock);
+
+/**
+ * productionMaterialGate from factory settings. block is the pre-phase-2 rule and the default for
+ * every caller that does not pass the setting, so a forgotten argument fails closed.
+ */
+export type MaterialGateMode = "block" | "warn" | "off";
+
+export const MATERIALS_NOT_RELEASED_BADGE = "المواد لم تُصرف بعد";
+export const TASK_STARTED_BEFORE_MATERIAL_RELEASE_EVENT = "work_order.task.started_before_material_release";
+export const TASK_COMPLETED_BEFORE_MATERIAL_RELEASE_EVENT = "work_order.task.completed_before_material_release";
 
 export const PRODUCTION_BLOCK_MESSAGES = {
   workOrderCancelled: "أمر التشغيل ملغى",
@@ -64,7 +79,8 @@ function materialsNotReleasedMessage(materialState: string | null): string {
 /** Pure policy. No I/O; shared by the write gate and the read-only queues. */
 export function evaluateProductionExecution(
   workOrder: ProductionWorkOrderFacts,
-  order: ProductionOrderFacts | null
+  order: ProductionOrderFacts | null,
+  materialGate: MaterialGateMode = "block"
 ): ProductionExecutionDecision {
   if (workOrder.status === "cancelled") {
     return { ok: false, code: "CONFLICT", message: PRODUCTION_BLOCK_MESSAGES.workOrderCancelled };
@@ -82,28 +98,33 @@ export function evaluateProductionExecution(
     return { ok: false, code: "CONFLICT", message: PRODUCTION_BLOCK_MESSAGES.orderRejected };
   }
   if (order.commercialStatus === null) {
-    return { ok: true, mode: "legacy" };
+    return { ok: true, mode: "legacy", materialsPending: false };
   }
+  // Admin approval before manufacturing is one of the two hard gates. No setting waives it.
   if (order.commercialStatus !== "approved") {
     return { ok: false, code: "PRECONDITION_FAILED", message: PRODUCTION_BLOCK_MESSAGES.orderNotApproved };
   }
   if (order.materialState !== "released") {
-    return {
-      ok: false,
-      code: "PRECONDITION_FAILED",
-      message: materialsNotReleasedMessage(order.materialState),
-    };
+    if (materialGate === "block") {
+      return {
+        ok: false,
+        code: "PRECONDITION_FAILED",
+        message: materialsNotReleasedMessage(order.materialState),
+      };
+    }
+    return { ok: true, mode: "commercial", materialsPending: true };
   }
-  return { ok: true, mode: "commercial" };
+  return { ok: true, mode: "commercial", materialsPending: false };
 }
 
 export type LockedWorkOrder = typeof schema.workOrders.$inferSelect;
-export type LockedOrderFacts = ProductionOrderFacts & { id: number };
+export type LockedOrderFacts = ProductionOrderFacts & { id: number; canonicalNumber?: string | null };
 
 export type ProductionContext = {
   workOrder: LockedWorkOrder;
   order: LockedOrderFacts;
   mode: "commercial" | "legacy";
+  materialsPending: boolean;
 };
 
 /**
@@ -112,7 +133,8 @@ export type ProductionContext = {
  */
 export async function lockProductionContext(
   tx: ProductionGateTx,
-  workOrderId: number
+  workOrderId: number,
+  materialGate: MaterialGateMode = "block"
 ): Promise<ProductionContext> {
   // 1. Unlocked peek: only to discover which order to lock first.
   const [peek] = await tx
@@ -128,6 +150,7 @@ export async function lockProductionContext(
   const [order] = await tx
     .select({
       id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
       status: schema.doorOrders.status,
       commercialStatus: schema.doorOrders.commercialStatus,
       materialState: schema.doorOrders.materialState,
@@ -153,11 +176,16 @@ export async function lockProductionContext(
   }
 
   // 4. Policy.
-  const decision = evaluateProductionExecution(workOrder, order ?? null);
+  const decision = evaluateProductionExecution(workOrder, order ?? null, materialGate);
   if (!decision.ok) {
     throw new TRPCError({ code: decision.code, message: decision.message });
   }
-  return { workOrder, order: order as LockedOrderFacts, mode: decision.mode };
+  return {
+    workOrder,
+    order: order as LockedOrderFacts,
+    mode: decision.mode,
+    materialsPending: decision.materialsPending,
+  };
 }
 
 export type MutationContext = {
@@ -373,9 +401,10 @@ export type ReadinessTask = QuantityTask & { deptId: string; status: string };
  */
 export function finalInspectionBlockers(
   workOrder: { status: string; totalDoors: unknown; deptTasks: unknown },
-  order: ProductionOrderFacts | null
+  order: ProductionOrderFacts | null,
+  materialGate: MaterialGateMode = "block"
 ): string[] {
-  const decision = evaluateProductionExecution(workOrder, order);
+  const decision = evaluateProductionExecution(workOrder, order, materialGate);
   if (!decision.ok) return [decision.message];
 
   const blockers: string[] = [];

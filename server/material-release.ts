@@ -612,6 +612,8 @@ export type MaterialReleaseQueueItem = {
   commercialStatus: string;
   materialState: string;
   canRelease: boolean;
+  /** A team started work on this order while its materials were still unreleased. */
+  productionStartedBeforeRelease: boolean;
   createdAt: number;
 };
 
@@ -721,8 +723,30 @@ export async function readMaterialReleaseQueue(
       commercialStatus: row.commercialStatus,
       materialState: row.materialState,
       canRelease: row.commercialStatus === "approved" && row.materialState === "fully_reserved",
+      productionStartedBeforeRelease: false,
       createdAt: Number(row.createdAt),
     }));
+
+  const unreleasedIds = items.filter((item) => item.materialState !== "released").map((item) => item.id);
+  if (unreleasedIds.length > 0) {
+    const workOrders = await reader
+      .select({
+        orderId: schema.workOrders.orderId,
+        status: schema.workOrders.status,
+        deptTasks: schema.workOrders.deptTasks,
+      })
+      .from(schema.workOrders)
+      .where(inArray(schema.workOrders.orderId, unreleasedIds));
+    const started = new Set<number>();
+    for (const wo of Array.isArray(workOrders) ? workOrders : []) {
+      if (wo.status === "cancelled") continue;
+      const tasks = Array.isArray(wo.deptTasks) ? (wo.deptTasks as Array<{ status?: unknown }>) : [];
+      if (tasks.some((task) => task?.status === "in_progress" || task?.status === "completed")) {
+        started.add(wo.orderId);
+      }
+    }
+    items = items.map((item) => ({ ...item, productionStartedBeforeRelease: started.has(item.id) }));
+  }
 
   if (filter?.status && filter.status !== "all") {
     if (filter.status === "ready_for_release") {

@@ -7,7 +7,11 @@ import { OrderDoorDomainError } from "./order-doors.js";
 import {
   evaluateProductionExecution,
   lockProductionContext,
+  MATERIALS_NOT_RELEASED_BADGE,
   requiredTaskQuantity,
+  TASK_COMPLETED_BEFORE_MATERIAL_RELEASE_EVENT,
+  TASK_STARTED_BEFORE_MATERIAL_RELEASE_EVENT,
+  type ProductionContext,
 } from "./production-gate.js";
 import {
   createWorkOrder,
@@ -182,6 +186,36 @@ export function evaluateSequenceForAction(
   if (mode === "strict") return evaluatePredecessors(targetDeptId, tasks);
   const decision = evaluateTeamSequence(targetDeptId, tasks, action, mode);
   return decision.ok ? { ok: true } : { ok: false, reason: decision.reason };
+}
+
+/**
+ * Audit row for a team action taken while the order's materials are not yet released
+ * (productionMaterialGate = warn). Written in the same transaction as the task update.
+ */
+async function auditTaskBeforeMaterialRelease(
+  tx: { insert: typeof db.insert },
+  context: ProductionContext,
+  deptId: string,
+  action: "start" | "complete",
+  actorStaffUserId: number,
+  now: number
+): Promise<void> {
+  await tx.insert(schema.auditEvents).values({
+    eventType:
+      action === "start" ? TASK_STARTED_BEFORE_MATERIAL_RELEASE_EVENT : TASK_COMPLETED_BEFORE_MATERIAL_RELEASE_EVENT,
+    entityType: "work_order",
+    entityId: context.workOrder.id,
+    canonicalNumber: context.order.canonicalNumber ?? null,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: { materialState: context.order.materialState },
+    afterJson: {
+      woNumber: context.workOrder.woNumber,
+      deptId,
+      startedBeforeMaterialRelease: true,
+      materialState: context.order.materialState,
+    },
+  });
 }
 
 export const DEMO_WORK_ORDER_SEED_DISABLED =
@@ -397,9 +431,14 @@ export const workOrdersRouter = router({
         ) {
           continue;
         }
-        const decision = evaluateProductionExecution(wo, parent);
+        const decision = evaluateProductionExecution(wo, parent, settings.productionMaterialGate);
         const executionBlocked = !decision.ok;
         const executionBlockedReason = decision.ok ? null : decision.message;
+        // Yellow badge only in warn mode; off shows nothing, block already blocks.
+        const materialWarning =
+          decision.ok && decision.materialsPending && settings.productionMaterialGate === "warn"
+            ? MATERIALS_NOT_RELEASED_BADGE
+            : null;
 
         const allDeptTasks = tasksRaw.map((t) => ({ deptId: t.deptId, status: t.status }));
         const matchedTasks = [];
@@ -449,6 +488,7 @@ export const workOrdersRouter = router({
             status: wo.status,
             executionBlocked,
             executionBlockedReason,
+            materialWarning,
             totalDoors: wo.totalDoors,
             progressPercent: wo.progressPercent,
             startDate: wo.startDate,
@@ -513,7 +553,8 @@ export const workOrdersRouter = router({
       const settings = await getFactorySettings();
       return await db.transaction(async (tx) => {
         // door_orders FOR UPDATE, then work_orders FOR UPDATE, then policy checks.
-        const { workOrder: wo } = await lockProductionContext(tx, input.workOrderId);
+        const context = await lockProductionContext(tx, input.workOrderId, settings.productionMaterialGate);
+        const { workOrder: wo } = context;
 
         const tasks = Array.isArray(wo.deptTasks) ? ([...wo.deptTasks] as TaskJson[]) : [];
         const taskIndex = tasks.findIndex((t) => t.deptId === input.deptId);
@@ -543,8 +584,11 @@ export const workOrdersRouter = router({
           });
         }
 
+        const startedAt = Date.now();
         targetTask.status = "in_progress";
-        if (typeof targetTask.startedAt !== "number") targetTask.startedAt = Date.now();
+        if (typeof targetTask.startedAt !== "number") targetTask.startedAt = startedAt;
+        const beforeRelease = context.materialsPending && settings.productionMaterialGate === "warn";
+        if (beforeRelease) targetTask.startedBeforeMaterialRelease = true;
         tasks[taskIndex] = targetTask;
 
         const completedCount = tasks.filter((t) => t.status === "completed").length;
@@ -566,7 +610,16 @@ export const workOrdersRouter = router({
           })
           .where(eq(schema.workOrders.id, input.workOrderId));
 
-        return { success: true, status: "in_progress", progressPercent };
+        if (beforeRelease) {
+          await auditTaskBeforeMaterialRelease(tx, context, targetTask.deptId, "start", ctx.staff.userId, startedAt);
+        }
+
+        return {
+          success: true,
+          status: "in_progress",
+          progressPercent,
+          materialWarning: beforeRelease ? MATERIALS_NOT_RELEASED_BADGE : null,
+        };
       });
     }),
 
@@ -601,7 +654,8 @@ export const workOrdersRouter = router({
       const settings = await getFactorySettings();
       return await db.transaction(async (tx) => {
         // door_orders FOR UPDATE, then work_orders FOR UPDATE, then policy checks.
-        const { workOrder: wo } = await lockProductionContext(tx, input.workOrderId);
+        const context = await lockProductionContext(tx, input.workOrderId, settings.productionMaterialGate);
+        const { workOrder: wo } = context;
 
         const tasks = Array.isArray(wo.deptTasks) ? ([...wo.deptTasks] as TaskJson[]) : [];
         const taskIndex = tasks.findIndex((t) => t.deptId === input.deptId);
@@ -650,9 +704,12 @@ export const workOrdersRouter = router({
           });
         }
 
+        const completedAt = Date.now();
+        const beforeRelease = context.materialsPending && settings.productionMaterialGate === "warn";
         targetTask.status = "completed";
         targetTask.completedQty = completedQty;
-        targetTask.completedAt = Date.now();
+        targetTask.completedAt = completedAt;
+        if (beforeRelease) targetTask.startedBeforeMaterialRelease = true;
         if (input.notes && input.notes.trim()) {
           targetTask.notes = targetTask.notes
             ? `${targetTask.notes} | ${input.notes.trim()}`
@@ -675,7 +732,17 @@ export const workOrdersRouter = router({
           })
           .where(eq(schema.workOrders.id, input.workOrderId));
 
-        return { success: true, status: "completed", progressPercent, allCompleted };
+        if (beforeRelease) {
+          await auditTaskBeforeMaterialRelease(tx, context, targetTask.deptId, "complete", ctx.staff.userId, completedAt);
+        }
+
+        return {
+          success: true,
+          status: "completed",
+          progressPercent,
+          allCompleted,
+          materialWarning: beforeRelease ? MATERIALS_NOT_RELEASED_BADGE : null,
+        };
       });
     }),
 

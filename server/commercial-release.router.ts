@@ -8,6 +8,7 @@ import {
   readCommercialReleaseQueue,
 } from "./commercial-release.js";
 import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
+import { getFactorySettings } from "./factory-settings.js";
 import { eq } from "drizzle-orm";
 import * as schema from "../drizzle/schema.js";
 
@@ -33,7 +34,8 @@ export const commercialReleaseRouter = router({
     )
     .query(async ({ input }) => {
       try {
-        const orders = await readCommercialReleaseQueue(db, input);
+        const settings = await getFactorySettings();
+        const orders = await readCommercialReleaseQueue(db, input, settings.productionMaterialGate);
         return { orders };
       } catch (error) {
         rethrow(error);
@@ -52,7 +54,8 @@ export const commercialReleaseRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       try {
-        return await issueCommercialRelease(db, ctx.staff, input);
+        const settings = await getFactorySettings();
+        return await issueCommercialRelease(db, ctx.staff, input, settings.productionMaterialGate);
       } catch (error) {
         rethrow(error);
       }
@@ -62,7 +65,8 @@ export const commercialReleaseRouter = router({
     .input(z.object({ orderId }).strict())
     .query(async ({ input }) => {
       try {
-        return await readCommercialReleaseEligibility(db, input.orderId);
+        const settings = await getFactorySettings();
+        return await readCommercialReleaseEligibility(db, input.orderId, settings.productionMaterialGate);
       } catch (error) {
         rethrow(error);
       }

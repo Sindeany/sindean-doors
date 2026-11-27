@@ -12,7 +12,8 @@
  * - Block creating new work orders after commercial release.
  * - Block updating result of saved final QC inspections.
  */
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { resetTestFactorySettings, setTestFactorySettings } from "./test-support/strict-factory-settings.js";
 import type { StaffIdentity, StaffRole } from "./staff-sessions.js";
 
 // ── In-Memory Mock Store ─────────────────────────────────────────
@@ -145,6 +146,7 @@ function boundValues(node: unknown): any[] {
   return values.filter((v) => typeof v === "number" || (typeof v === "string" && v.length > 2));
 }
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const schema = await import("../drizzle/schema.js");
   const { getTableName } = await import("drizzle-orm");
@@ -1018,4 +1020,42 @@ describe("Commercial Release Engine (0012)", () => {
       })
     ).rejects.toThrow("لا يمكن إنشاء فحص نهائي عبر هذا الإجراء؛ استخدم recordFinalInspection");
   });
+
+  describe("productionMaterialGate on commercial release", () => {
+    afterEach(() => resetTestFactorySettings());
+
+  it("warn: releases an order whose materials are not issued, records the state, and shows a warning", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    store.auditEvents = [];
+    setupReadyOrder(1);
+    store.doorOrders[0].materialState = "fully_reserved";
+    const coordinator = caller(makeStaff(["sales_coordinator"]));
+    const eligibility = await coordinator.commercialRelease.eligibility({ orderId: 1 });
+    expect(eligibility.canIssue).toBe(true);
+    expect(eligibility.warnings.join(" ")).toContain("لم يتم صرف المواد");
+    const result = await coordinator.commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID });
+    expect(result.isRetry).toBe(false);
+    const audit = store.auditEvents.find((event) => event.eventType === "order.commercial_release.issued");
+    expect(audit?.afterJson.materialState).toBe("fully_reserved");
+  });
+
+  it("off: no warning and no block", async () => {
+    setTestFactorySettings({ productionMaterialGate: "off" });
+    setupReadyOrder(1);
+    store.doorOrders[0].materialState = "pending_materials";
+    const eligibility = await caller(makeStaff(["sales_coordinator"])).commercialRelease.eligibility({ orderId: 1 });
+    expect(eligibility.canIssue).toBe(true);
+    expect(eligibility.warnings).toEqual([]);
+  });
+
+  it("warn never waives final QC", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    setupReadyOrder(1);
+    store.doorOrders[0].materialState = "pending_materials";
+    store.qcInspections = [];
+    await expect(
+      caller(makeStaff(["sales_coordinator"])).commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+    ).rejects.toThrow("لم يخضع للفحص النهائي للجودة");
+  });
+});
 });
