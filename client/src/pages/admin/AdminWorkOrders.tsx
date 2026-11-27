@@ -161,7 +161,7 @@ export const DEPARTMENTS: Record<
   }
 > = {
   laminating: {
-    labelAr: "التلبيس (الكبس)",
+    labelAr: "التلبيس",
     labelEn: "Laminating",
     icon: <Layers className="w-4 h-4" />,
     color: "oklch(0.50 0.16 260)",
@@ -175,14 +175,14 @@ export const DEPARTMENTS: Record<
     bgColor: "oklch(0.95 0.03 200)",
   },
   auto_line: {
-    labelAr: "خط السي إن سي (Auto Line)",
+    labelAr: "الخط الآلي",
     labelEn: "Auto Line / CNC",
     icon: <Cpu className="w-4 h-4" />,
     color: "oklch(0.50 0.16 150)",
     bgColor: "oklch(0.95 0.03 150)",
   },
   frame_architrave: {
-    labelAr: "الحلق والبرور",
+    labelAr: "الحلق والبرواز",
     labelEn: "Frame & Architrave",
     icon: <Frame className="w-4 h-4" />,
     color: "oklch(0.50 0.16 100)",

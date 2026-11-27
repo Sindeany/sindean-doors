@@ -352,7 +352,7 @@ export function taskStructureBlockers(
     if (!idsByStage.has(stage)) {
       blockers.push(
         stage === "packing"
-          ? "مهمة التغليف والفحص مفقودة من أمر التشغيل"
+          ? "مهمة التغليف مفقودة من أمر التشغيل"
           : `مرحلة ${stage} المطلوبة مفقودة من أمر التشغيل`
       );
     }

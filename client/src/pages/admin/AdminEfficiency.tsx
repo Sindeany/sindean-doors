@@ -80,7 +80,7 @@ const initialStages: StageMetric[] = [
   },
   {
     id: "packaging",
-    name: "التعبئة والتغليف",
+    name: "التغليف",
     icon: <Package className="w-5 h-5" />,
     color: "#8b5cf6",
     bgColor: "#f5f3ff",
@@ -545,7 +545,7 @@ export default function AdminEfficiency() {
       { id: "approval", name: "مرحلة الموافقة", avgTime: 0, throughput: 0, errorRate: 0, bottleneck: false },
       { id: "production", name: "مرحلة الإنتاج", avgTime: 0, throughput: 0, errorRate: 0, bottleneck: false },
       { id: "qc", name: "مراقبة الجودة", avgTime: 0, throughput: 0, errorRate: 0, bottleneck: false },
-      { id: "packaging", name: "التعبئة والتغليف", avgTime: 0, throughput: 0, errorRate: 0, bottleneck: false },
+      { id: "packaging", name: "التغليف", avgTime: 0, throughput: 0, errorRate: 0, bottleneck: false },
       { id: "shipping", name: "الشحن والتوصيل", avgTime: 0, throughput: 0, errorRate: 0, bottleneck: false },
     ];
 

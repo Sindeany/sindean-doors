@@ -123,7 +123,7 @@ export function evaluatePredecessors(
     if (cutStatus && cutStatus !== "completed") {
       return {
         ok: false,
-        reason: "لا يمكن بدء أو إتمام خط السي إن سي قبل اكتمال مرحلة القص",
+        reason: "لا يمكن بدء أو إتمام الخط الآلي قبل اكتمال مرحلة القص",
       };
     }
   }
@@ -142,19 +142,19 @@ export function evaluatePredecessors(
     if (!autoMissingOrDone && !frameMissingOrDone) {
       return {
         ok: false,
-        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مساري السي إن سي والحلق والبرور",
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مساري الخط الآلي والحلق والبرواز",
       };
     }
     if (!autoMissingOrDone) {
       return {
         ok: false,
-        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار السي إن سي",
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار الخط الآلي",
       };
     }
     if (!frameMissingOrDone) {
       return {
         ok: false,
-        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار الحلق والبرور",
+        reason: "لا يمكن بدء أو إتمام التغليف قبل اكتمال مسار الحلق والبرواز",
       };
     }
   }

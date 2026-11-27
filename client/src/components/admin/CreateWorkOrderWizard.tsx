@@ -145,11 +145,11 @@ export function autoDistribute(
   }
 
   // توزيع الوقت بناءً على تسلسل العمليات الحقيقي للفرق الخمسة المعتمدة (DOMAIN_LEARNINGS.md):
-  // 1. التلبيس والكبس (Laminating): البداية المستقلة للدرفة (25% من الوقت)
+  // 1. التلبيس (Laminating): البداية المستقلة للدرفة (25% من الوقت)
   // 2. القص (Cutting): قص فتحات العميل وإصدار ملصق القص (25% من الوقت)
-  // 3. خط السي إن سي (Auto Line): مقاعد الكوالين وشريط ABS (25% من الوقت)
-  // 4. الحلق والبرور (Frame & Architrave): مسار متوازٍ ومستقل تماماً (60% من الوقت)
-  // 5. التغليف والفحص النهائي (Packing): فحص مدير الإنتاج وملصق التسليم (25% من الوقت)
+  // 3. الخط الآلي (Auto Line): مقاعد الكوالين وشريط ABS (25% من الوقت)
+  // 4. الحلق والبرواز (Frame & Architrave): مسار متوازٍ ومستقل تماماً (60% من الوقت)
+  // 5. التغليف (Packing): فحص مدير الإنتاج وملصق التسليم (25% من الوقت)
   const totalDays = Math.max(4, Math.ceil(totalMs / 86400000));
   const lamDays = Math.max(1, Math.round(totalDays * 0.25));
   const cutDays = Math.max(1, Math.round(totalDays * 0.25));
@@ -195,7 +195,7 @@ export function autoDistribute(
       quantity: totalDoors,
       unit: "باب",
       specs: `ألوان: ${colorsList} · كبس وتلبيس الفيلم على الألواح الخام${hasFilm ? " (فيلم)" : ""}${hasSpecial ? " · متطلبات خاصة" : ""} · ${uniqueColors} لون مختلف`,
-      assignedTo: "فريق التلبيس (الكبس)",
+      assignedTo: "التلبيس",
       startDate: lamStart,
       dueDate: lamEnd,
       status: "draft",
@@ -209,7 +209,7 @@ export function autoDistribute(
       quantity: totalDoors,
       unit: "باب",
       specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت",
-      assignedTo: "فريق القص",
+      assignedTo: "القص",
       startDate: cutStart,
       dueDate: cutEnd,
       status: "draft",
@@ -220,7 +220,7 @@ export function autoDistribute(
       quantity: totalDoors,
       unit: "باب",
       specs: `تخريم مقاعد الكوالين والمفصلات · تركيب أشرطة الحواف ABS · كوالين: ${lockTypes} · مفصلات: ${hingeTypes}`,
-      assignedTo: "فريق خط السي إن سي",
+      assignedTo: "الخط الآلي",
       startDate: autoStart,
       dueDate: autoEnd,
       status: "draft",
@@ -231,7 +231,7 @@ export function autoDistribute(
       quantity: totalFrames,
       unit: "طقم",
       specs: `ألوان الإطارات: ${frameColorsList} · أنواع الإطارات: ${Array.from(new Set(doors.map(d => d.frameType))).join("، ")} · مسار مستقل متوازٍ`,
-      assignedTo: "فريق الحلق والبرور",
+      assignedTo: "الحلق والبرواز",
       startDate: frameStart,
       dueDate: frameEnd,
       status: "draft",
@@ -241,8 +241,8 @@ export function autoDistribute(
       deptId: "packing",
       quantity: totalDoors,
       unit: "طقم",
-      specs: "تجميع الدرف والحلوق والبرور · فحص مدير الإنتاج النهائي · طباعة ملصق التسليم النهائي",
-      assignedTo: "فريق التغليف والفحص النهائي",
+      specs: "تجميع الدرف والحلق والبرواز · فحص مدير الإنتاج النهائي · طباعة ملصق التسليم النهائي",
+      assignedTo: "التغليف",
       startDate: packStart,
       dueDate: packEnd,
       status: "draft",

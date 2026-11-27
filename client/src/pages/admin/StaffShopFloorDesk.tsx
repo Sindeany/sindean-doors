@@ -245,7 +245,7 @@ export default function StaffShopFloorDesk() {
     <StaffLayout>
       <PageHeader
         title="لوحة أرضية المصنع — فرق الإنتاج الخمسة"
-        description="متابعة وتحديث مسار التصنيع: التلبيس · القص · السي إن سي · الحلق والبرور · التغليف"
+        description="متابعة وتحديث مسار التصنيع: التلبيس · القص · الخط الآلي · الحلق والبرواز · التغليف"
         actions={
           <Button
             variant="outline"

@@ -186,7 +186,7 @@ export default function AdminQCInspection() {
     { key: "color", label: "اللون والفيلم سليم وخالٍ من الخدوش أو التموج" },
     { key: "direction", label: "اتجاه فتح الأبواب مطابق لجدول الأبواب (يمين/يسار)" },
     { key: "lockPosition", label: "أماكن وتفريز الكوالين والمفصلات دقيقة" },
-    { key: "defects", label: "خلو الدرف والحلوق والبرور من الشروخ والعيوب البصرية" },
+    { key: "defects", label: "خلو الدرف والحلق والبرواز من الشروخ والعيوب البصرية" },
     { key: "functional", label: "الحركة الميكانيكية وإحكام الربر والتجميع سليم" },
   ];
 
@@ -326,7 +326,7 @@ export default function AdminQCInspection() {
     <StaffLayout>
       <PageHeader
         title="مكتب الفحص النهائي وضبط الجودة"
-        description="فحص الدرف والحلوق والبرور المجمعة واعتماد المطابقة للمواصفات أو إحالتها لإعادة العمل"
+        description="فحص الدرف والحلق والبرواز المجمعة واعتماد المطابقة للمواصفات أو إحالتها لإعادة العمل"
         actions={
           <Button
             variant="outline"
@@ -835,13 +835,13 @@ export default function AdminQCInspection() {
                                   <div className="flex items-center gap-1.5">
                                     <Badge variant="outline" className="text-[10px] bg-white font-bold">
                                       فريق: {ticket.responsibleTeam === "laminating"
-                                        ? "كبس وتلبيس القشرة"
+                                        ? "التلبيس"
                                         : ticket.responsibleTeam === "cutting"
-                                        ? "القص والتحجيم"
+                                        ? "القص"
                                         : ticket.responsibleTeam === "auto_line"
-                                        ? "خط الدرف والـ CNC"
+                                        ? "الخط الآلي"
                                         : ticket.responsibleTeam === "frame_architrave"
-                                        ? "الحلوق والبرور"
+                                        ? "الحلق والبرواز"
                                         : "التغليف"}
                                     </Badge>
 
@@ -1017,11 +1017,11 @@ export default function AdminQCInspection() {
                                       }
                                       className="w-full h-8 text-xs rounded-lg border border-slate-200 bg-white px-2 font-medium"
                                     >
-                                      <option value="laminating">كبس وتلبيس القشرة</option>
-                                      <option value="cutting">القص والتحجيم</option>
-                                      <option value="auto_line">خط الدرف الآلي</option>
-                                      <option value="frame_architrave">تجميع الحلوق والبرور</option>
-                                      <option value="packing">التغليف والفحص النهائي</option>
+                                      <option value="laminating">التلبيس</option>
+                                      <option value="cutting">القص</option>
+                                      <option value="auto_line">الخط الآلي</option>
+                                      <option value="frame_architrave">الحلق والبرواز</option>
+                                      <option value="packing">التغليف</option>
                                     </select>
                                   </div>
 

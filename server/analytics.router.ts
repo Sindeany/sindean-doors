@@ -697,7 +697,7 @@ export const analyticsRouter = router({
     const failedQCs = completedQCs.filter(q => q.result === "fail").length;
     const qcErrorRate = completedQCs.length > 0 ? Math.round((failedQCs / completedQCs.length) * 1000) / 10 : 0;
 
-    // التعبئة والتغليف
+    // التغليف
     const completedPackings = packingOrdersList.filter(p => p.packingStatus === "done");
     const totalPackingTime = completedPackings.reduce((sum, p) => sum + (p.updatedAt - p.createdAt), 0);
     const packingAvgTime = completedPackings.length > 0 ? Math.round((totalPackingTime / completedPackings.length) / 360000) / 10 : 0;
@@ -847,7 +847,7 @@ export const analyticsRouter = router({
         { id: "approval", name: "مرحلة الموافقة", avgTime: approvalAvgTime, throughput: approvalThroughput, errorRate: approvalErrorRate, bottleneck: false },
         { id: "production", name: "مرحلة الإنتاج", avgTime: prodAvgTime, throughput: prodThroughput, errorRate: prodErrorRate, bottleneck: false },
         { id: "qc", name: "مراقبة الجودة", avgTime: qcAvgTime, throughput: qcThroughput, errorRate: qcErrorRate, bottleneck: false },
-        { id: "packaging", name: "التعبئة والتغليف", avgTime: packingAvgTime, throughput: packingThroughput, errorRate: packingErrorRate, bottleneck: false },
+        { id: "packaging", name: "التغليف", avgTime: packingAvgTime, throughput: packingThroughput, errorRate: packingErrorRate, bottleneck: false },
         { id: "shipping", name: "الشحن والتوصيل", avgTime: shippingAvgTime, throughput: shippingThroughput, errorRate: shippingErrorRate, bottleneck: false },
       ],
       weeklyTrend,

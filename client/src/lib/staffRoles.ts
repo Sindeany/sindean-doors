@@ -22,11 +22,11 @@ export const STAFF_ROLE_LABELS_AR: Record<StaffRoleId, string> = {
   sales_person: "مندوب مبيعات",
   stock_manager: "مسؤول المخزون",
   production_manager: "مدير الإنتاج",
-  laminating: "فريق التغليف / التلبيس",
-  cutting: "فريق القص",
+  laminating: "التلبيس",
+  cutting: "القص",
   auto_line: "الخط الآلي",
   frame_architrave: "الحلق والبرواز",
-  packing: "التعبئة والتغليف",
+  packing: "التغليف",
 };
 
 export function staffRoleLabelAr(role: string): string {

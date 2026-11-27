@@ -512,7 +512,7 @@ describe("Server Predecessor Evaluation (evaluatePredecessors)", () => {
       { deptId: "packing", status: "issued" },
     ]);
     expect(blockedBoth.ok).toBe(false);
-    expect(blockedBoth.reason).toContain("قبل اكتمال مساري السي إن سي والحلق والبرور");
+    expect(blockedBoth.reason).toContain("قبل اكتمال مساري الخط الآلي والحلق والبرواز");
 
     const blockedFrameOnly = evaluatePredecessors("packing", [
       { deptId: "auto_line", status: "completed" },
@@ -520,7 +520,7 @@ describe("Server Predecessor Evaluation (evaluatePredecessors)", () => {
       { deptId: "packing", status: "issued" },
     ]);
     expect(blockedFrameOnly.ok).toBe(false);
-    expect(blockedFrameOnly.reason).toContain("قبل اكتمال مسار الحلق والبرور");
+    expect(blockedFrameOnly.reason).toContain("قبل اكتمال مسار الحلق والبرواز");
 
     const allReady = evaluatePredecessors("packing", [
       { deptId: "auto_line", status: "completed" },
