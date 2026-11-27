@@ -166,6 +166,14 @@ export const STAFF_DESKS: readonly StaffDeskDefinition[] = [
     allow: canOpenFactorySettings,
   },
   {
+    id: "bom-rules",
+    group: "management",
+    labelAr: "قواعد المواد",
+    path: "/admin/bom-rules",
+    aliases: ["/admin/bom"],
+    allow: canOpenFactorySettings,
+  },
+  {
     id: "factory-settings",
     group: "management",
     labelAr: "إعدادات المصنع",

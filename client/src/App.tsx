@@ -2,7 +2,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { LanguageProvider } from "./contexts/LanguageContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
-import { Route, Switch } from "wouter";
+import { Redirect, Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { DistributorAuthProvider } from "./contexts/DistributorAuthContext";
@@ -53,7 +53,7 @@ import AdminPackingDelivery from "./pages/admin/AdminPackingDelivery";
 import AdminPostOrderReview from "./pages/admin/AdminPostOrderReview";
 import AdminWorkOrders from "./pages/admin/AdminWorkOrders";
 import AdminProductionPlanning from "./pages/admin/AdminProductionPlanning";
-import AdminBOM from "./pages/admin/AdminBOM";
+import StaffBomRulesPage from "./pages/admin/StaffBomRulesPage";
 import AdminInventory from "./pages/admin/AdminInventory";
 import AdminStocktaking from "./pages/admin/AdminStocktaking";
 import AdminProductOptions from "./pages/admin/AdminProductOptions";
@@ -183,7 +183,11 @@ function Router() {
         <Route path={"/admin/work-orders"} component={AdminWorkOrders} />
         <Route path={"/admin/production"} component={AdminProductionPlanning} />
         <Route path={"/admin/production/floor"} component={StaffShopFloorDesk} />
-        <Route path={"/admin/bom"} component={AdminBOM} />
+        {/* The legacy BOM page is retired from navigation; its server code stays. */}
+        <Route path={"/admin/bom"}>
+          <Redirect to="/admin/bom-rules" />
+        </Route>
+        <Route path={"/admin/bom-rules"} component={StaffBomRulesPage} />
         <Route path={"/admin/bi"} component={AdminBIDashboard} />
         <Route path={"/admin/inventory"} component={AdminInventory} />
         <Route path={"/admin/inventory/material-release"} component={StaffMaterialReleaseDesk} />

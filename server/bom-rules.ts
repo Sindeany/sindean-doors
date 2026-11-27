@@ -1538,3 +1538,145 @@ export async function bindApprovedOrderBomRuleSet(
   });
   return { bound: true, applied: true, ruleSetId: readiness.ruleSetId };
 }
+
+// ── Phase 2: read models for the BOM rules admin page (no locks, no writes) ──
+
+export type BomRuleSetSummary = {
+  id: number;
+  name: string;
+  version: number;
+  status: "draft" | "published";
+  publishedAt: number | null;
+  updatedAt: number;
+  ruleCount: number;
+};
+
+export type BomLineageSummary = {
+  id: number;
+  lineageCode: string;
+  scopeKind: "factory" | "product";
+  productId: string | null;
+  versions: BomRuleSetSummary[];
+};
+
+export async function listBomLineages(reader: BomTx): Promise<BomLineageSummary[]> {
+  const lineages = await reader
+    .select({
+      id: schema.bomLineages.id,
+      lineageCode: schema.bomLineages.lineageCode,
+      scopeKind: schema.bomLineages.scopeKind,
+      productId: schema.bomLineages.productId,
+    })
+    .from(schema.bomLineages)
+    .orderBy(asc(schema.bomLineages.lineageCode));
+  const sets = await reader
+    .select({
+      id: schema.bomRuleSets.id,
+      lineageId: schema.bomRuleSets.lineageId,
+      name: schema.bomRuleSets.name,
+      version: schema.bomRuleSets.version,
+      status: schema.bomRuleSets.status,
+      publishedAt: schema.bomRuleSets.publishedAt,
+      updatedAt: schema.bomRuleSets.updatedAt,
+    })
+    .from(schema.bomRuleSets)
+    .orderBy(desc(schema.bomRuleSets.version));
+  const rules = await reader.select({ ruleSetId: schema.bomRules.ruleSetId }).from(schema.bomRules);
+  const counts = new Map<number, number>();
+  for (const rule of rules) counts.set(rule.ruleSetId, (counts.get(rule.ruleSetId) ?? 0) + 1);
+  return lineages.map((lineage) => ({
+    ...lineage,
+    versions: sets
+      .filter((set) => set.lineageId === lineage.id)
+      .map((set) => ({
+        id: set.id,
+        name: set.name,
+        version: set.version,
+        status: set.status,
+        publishedAt: set.publishedAt == null ? null : Number(set.publishedAt),
+        updatedAt: Number(set.updatedAt),
+        ruleCount: counts.get(set.id) ?? 0,
+      })),
+  }));
+}
+
+export async function readBomRuleSet(reader: BomTx, ruleSetId: number) {
+  const [set] = await reader
+    .select({
+      id: schema.bomRuleSets.id,
+      lineageId: schema.bomRuleSets.lineageId,
+      name: schema.bomRuleSets.name,
+      version: schema.bomRuleSets.version,
+      status: schema.bomRuleSets.status,
+      publishedAt: schema.bomRuleSets.publishedAt,
+    })
+    .from(schema.bomRuleSets)
+    .where(eq(schema.bomRuleSets.id, ruleSetId))
+    .limit(1);
+  if (!set) throw new BomDomainError("NOT_FOUND", "مجموعة القواعد غير موجودة");
+  const rules = await loadRules(reader, set.id, false);
+  return {
+    ...set,
+    publishedAt: set.publishedAt == null ? null : Number(set.publishedAt),
+    readOnly: set.status === "published",
+    rules,
+  };
+}
+
+export type BomPreviewLine = {
+  ruleId: number;
+  inventoryItemId: number;
+  itemCode: string;
+  itemName: string;
+  requiredQty: number;
+  unit: string;
+};
+
+/**
+ * Computes what a rule set (draft or published) would require for an existing order, without
+ * binding, snapshotting or reserving anything. The same evaluator approval and snapshots use.
+ */
+export async function previewRuleSetForOrder(
+  reader: BomTx,
+  ruleSetId: number,
+  orderId: number
+): Promise<{ ok: true; lines: BomPreviewLine[] } | { ok: false; message: string }> {
+  const [order] = await reader
+    .select({
+      id: schema.doorOrders.id,
+      productId: schema.doorOrders.productId,
+      totalDoors: schema.doorOrders.totalDoors,
+      selections: schema.doorOrders.selections,
+      dimensions: schema.doorOrders.dimensions,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, orderId))
+    .limit(1);
+  if (!order) throw new BomDomainError("NOT_FOUND", "الطلب غير موجود");
+  try {
+    const rules = await loadRules(reader, ruleSetId, false);
+    if (rules.length === 0) return { ok: false, message: "مجموعة القواعد بلا قواعد بعد" };
+    const config = readOrderConfiguration(order);
+    const units = await loadItemUnits(
+      reader,
+      rules.filter((rule) => rule.enabled).map((rule) => rule.inventoryItemId),
+      false
+    );
+    const lines = evaluateBomRules(rules, config, units);
+    const items = await reader
+      .select({ id: schema.inventoryItems.id, code: schema.inventoryItems.code, name: schema.inventoryItems.name })
+      .from(schema.inventoryItems);
+    const byId = new Map(items.map((item) => [item.id, item]));
+    return {
+      ok: true,
+      lines: lines.map((line) => ({
+        ...line,
+        itemCode: byId.get(line.inventoryItemId)?.code ?? "",
+        itemName: byId.get(line.inventoryItemId)?.name ?? "",
+      })),
+    };
+  } catch (error) {
+    if (error instanceof BomDomainError) return { ok: false, message: error.message };
+    throw error;
+  }
+}

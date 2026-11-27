@@ -9,13 +9,17 @@ import {
   createNextBomRuleVersion,
   createOrderBomSnapshot,
   previewOrderBomReadiness,
+  previewRuleSetForOrder,
+  listBomLineages,
+  readBomRuleSet,
   publishBomRuleSet,
   setDraftBomRules,
   updateDraftBomRuleSet,
   type BomRuleDraft,
   type BomTx,
 } from "./bom-rules.js";
-import { db } from "./db.js";
+import { db, schema } from "./db.js";
+import { asc, desc, isNotNull } from "drizzle-orm";
 import { runRepeatableTransaction } from "./repeatable-transaction.js";
 import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
 import { assertOrderVisible } from "./order-visibility.js";
@@ -122,6 +126,68 @@ const adminStaff = requireStaffRole("admin");
 const productionManager = requireStaffRole("production_manager");
 
 export const bomRulesRouter = router({
+  // ── Read models for the admin page (phase 2). No locks, no writes. ──
+  list: adminStaff.query(async () => {
+    try {
+      return { lineages: await db.transaction((tx) => listBomLineages(tx)) };
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+
+  get: adminStaff
+    .input(z.object({ ruleSetId: z.number().int().positive() }).strict())
+    .query(async ({ input }) => {
+      try {
+        return await db.transaction((tx) => readBomRuleSet(tx, input.ruleSetId));
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
+  /** Raw materials the rules can point to. */
+  materials: adminStaff.query(async () => {
+    const items = await db
+      .select({
+        id: schema.inventoryItems.id,
+        code: schema.inventoryItems.code,
+        name: schema.inventoryItems.name,
+        unit: schema.inventoryItems.unit,
+        category: schema.inventoryItems.category,
+      })
+      .from(schema.inventoryItems)
+      .orderBy(asc(schema.inventoryItems.code));
+    return { items };
+  }),
+
+  /** Recent commercial orders to preview against (number, customer, product). */
+  previewOrders: adminStaff.query(async () => {
+    const orders = await db
+      .select({
+        id: schema.doorOrders.id,
+        canonicalNumber: schema.doorOrders.canonicalNumber,
+        customerName: schema.doorOrders.customerName,
+        productName: schema.doorOrders.productName,
+        totalDoors: schema.doorOrders.totalDoors,
+      })
+      .from(schema.doorOrders)
+      .where(isNotNull(schema.doorOrders.canonicalNumber))
+      .orderBy(desc(schema.doorOrders.createdAt))
+      .limit(100);
+    return { orders };
+  }),
+
+  /** What a rule set (draft or published) would require for an existing order. Read only. */
+  previewForOrder: adminStaff
+    .input(z.object({ ruleSetId: z.number().int().positive(), orderId: z.number().int().positive() }).strict())
+    .query(async ({ input }) => {
+      try {
+        return await db.transaction((tx) => previewRuleSetForOrder(tx, input.ruleSetId, input.orderId));
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
   createDraft: adminStaff
     .input(
       z
