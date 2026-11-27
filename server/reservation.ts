@@ -47,6 +47,15 @@ export class ReservationError extends Error {
 
 export type ReservationTx = Pick<MySql2Database<typeof schema>, "insert" | "select" | "update">;
 
+/**
+ * approvalAdvanceGate from factory settings. block (the default for every caller that does not pass
+ * it) keeps reservation tied to the advance payment. warn decouples it: an approved order reserves
+ * material whether or not its advance is confirmed, and older approved orders keep their priority
+ * without an advance condition.
+ */
+export type ReservationAdvanceGate = "block" | "warn";
+export type ReservationOptions = { advanceGate?: ReservationAdvanceGate };
+
 const RESERVABLE_MATERIAL_STATE_LIST = [
   "pending_materials",
   "partially_reserved",
@@ -318,14 +327,16 @@ async function loadLinesForItems(tx: ReservationTx, itemIds: number[]): Promise<
 export async function reserveOrder(
   actorStaffUserId: number,
   orderId: number,
-  now = Date.now()
+  now = Date.now(),
+  options: ReservationOptions = {}
 ): Promise<ReserveOrderResult> {
   requireActor(actorStaffUserId);
   if (!Number.isInteger(orderId) || orderId <= 0) {
     throw new ReservationError("BAD_REQUEST", "رقم الطلب غير صالح");
   }
+  const advanceGate = options.advanceGate ?? "block";
   return withReservationAllocator((connDb) =>
-    connDb.transaction((tx) => reserveOrderInTx(tx, actorStaffUserId, orderId, now))
+    connDb.transaction((tx) => reserveOrderInTx(tx, actorStaffUserId, orderId, now, advanceGate))
   );
 }
 
@@ -333,7 +344,8 @@ async function reserveOrderInTx(
   tx: ReservationTx,
   actorStaffUserId: number,
   orderId: number,
-  now: number
+  now: number,
+  advanceGate: ReservationAdvanceGate
 ): Promise<ReserveOrderResult> {
   const [order] = await tx
     .select({
@@ -428,9 +440,16 @@ async function reserveOrderInTx(
   }
 
   const current = await currentPolicy(tx);
-  const decision = await orderAdvanceMet(tx, order, current);
-  if (!decision.met || decision.policyId == null) {
-    throw new ReservationError("CONFLICT", "الدفعة المقدمة غير مكتملة");
+  let decision: { met: boolean; policyId: number | null };
+  if (advanceGate === "warn") {
+    // Decoupled from the advance: the policy is still frozen when one exists, because
+    // material_releases.advance_policy_id is mandatory, but the paid amount is not checked.
+    decision = { met: true, policyId: order.reservationAdvancePolicyId ?? current?.id ?? null };
+  } else {
+    decision = await orderAdvanceMet(tx, order, current);
+    if (!decision.met || decision.policyId == null) {
+      throw new ReservationError("CONFLICT", "الدفعة المقدمة غير مكتملة");
+    }
   }
 
   const existingLines = await loadLinesForItems(tx, itemIds);
@@ -448,7 +467,8 @@ async function reserveOrderInTx(
     { id: order.id, priorityAt },
     itemIds,
     items,
-    current
+    current,
+    advanceGate
   );
   const reservedByLine = new Map<number, ActiveLine>();
   for (const line of existingLines) {
@@ -520,7 +540,7 @@ async function reserveOrderInTx(
   }));
   const materialState = deriveMaterialState(summary);
   let policyId = order.reservationAdvancePolicyId;
-  if (allocated > 0 && policyId == null) {
+  if (allocated > 0 && policyId == null && decision.policyId != null) {
     policyId = decision.policyId;
     await tx
       .update(schema.doorOrders)
@@ -615,7 +635,8 @@ async function olderUnmetByItem(
   target: { id: number; priorityAt: number },
   itemIds: number[],
   items: Map<number, { unit: string }>,
-  current: { id: number; bps: number } | null
+  current: { id: number; bps: number } | null,
+  advanceGate: ReservationAdvanceGate = "block"
 ): Promise<Map<number, number>> {
   const unmet = new Map<number, number>();
   const itemIdSet = new Set(itemIds);
@@ -703,7 +724,8 @@ async function olderUnmetByItem(
       snapshotsByOrder.get(candidate.id) ?? [],
       linesBySnapshot,
       historyByOrder.get(candidate.id) ?? [],
-      policyCache
+      policyCache,
+      advanceGate
     );
     if (!gaps) continue;
     for (const [itemId, qty] of gaps) {
@@ -722,7 +744,8 @@ async function olderProtectedGaps(
   snapshotIds: number[],
   linesBySnapshot: Map<number, OlderRequirement[]>,
   history: OlderHistory[],
-  policyCache: Map<number, number | null>
+  policyCache: Map<number, number | null>,
+  advanceGate: ReservationAdvanceGate = "block"
 ): Promise<Map<number, number> | null> {
   if (candidate.priorityAt == null || !isReservableMaterialState(candidate.materialState)) {
     corruptOlder();
@@ -783,6 +806,28 @@ async function olderProtectedGaps(
   }
   if (relevant.length === 0) return null;
 
+  const protectedGaps = () => {
+    const gaps = new Map<number, number>();
+    for (const line of relevant) {
+      const reserved = activeByLine.get(line.id) ?? 0;
+      const gap = line.requiredQty - reserved;
+      if (gap > 0) gaps.set(line.inventoryItemId, (gaps.get(line.inventoryItemId) ?? 0) + gap);
+    }
+    return gaps;
+  };
+
+  // warn: every older approved order keeps its place, advance or not.
+  if (advanceGate === "warn") return protectedGaps();
+
+  // An older order reserved while the gate was warn may hold material without an accepted total
+  // or a frozen policy. It already holds its place; it is not corrupt.
+  if (
+    history.length > 0 &&
+    (candidate.acceptedTotalMinor == null || candidate.reservationAdvancePolicyId == null)
+  ) {
+    return protectedGaps();
+  }
+
   if (candidate.acceptedTotalMinor == null) {
     if (
       history.length > 0 ||
@@ -817,14 +862,7 @@ async function olderProtectedGaps(
     throw error;
   }
   if (!met) return null;
-
-  const gaps = new Map<number, number>();
-  for (const line of relevant) {
-    const reserved = activeByLine.get(line.id) ?? 0;
-    const gap = line.requiredQty - reserved;
-    if (gap > 0) gaps.set(line.inventoryItemId, (gaps.get(line.inventoryItemId) ?? 0) + gap);
-  }
-  return gaps;
+  return protectedGaps();
 }
 
 export async function reservationStatus(orderId: number): Promise<ReserveOrderResult> {

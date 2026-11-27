@@ -114,6 +114,16 @@ export default function StaffMaterialReleaseDesk() {
     },
   });
 
+  const prepareMutation = trpc.materialRelease.prepare.useMutation({
+    onSuccess: (data) => {
+      if (data.issues.length > 0) toast.warning(data.issues.join("، "));
+      else toast.success("تم تجهيز المواد: اللقطة والحجز محدثان");
+      utils.materialRelease.queue.invalidate();
+      utils.materialRelease.deskDetails.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "تعذر تجهيز المواد"),
+  });
+
   const releaseMutation = trpc.materialRelease.release.useMutation({
     onSuccess: (data) => {
       toast.success(
@@ -301,6 +311,16 @@ export default function StaffMaterialReleaseDesk() {
                       <div className="text-xs font-semibold text-slate-800 truncate mb-1">
                         {ord.customerName}
                       </div>
+
+                      {ord.alerts.length > 0 && (
+                        <div className="mb-1 flex flex-wrap gap-1">
+                          {ord.alerts.map((alert) => (
+                            <span key={alert} className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              {alert}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       {ord.productionStartedBeforeRelease && (
                         <div className="mb-1">
@@ -592,6 +612,22 @@ export default function StaffMaterialReleaseDesk() {
                         </Button>
                       )}
 
+                      {details.order.commercialStatus === "approved" &&
+                        details.order.materialState !== "released" &&
+                        (isProductionManager || canPerformRelease || meQuery.data?.roles.includes("admin")) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            data-testid="prepare-materials-btn"
+                            onClick={() => prepareMutation.mutate({ orderId: details.order.id })}
+                            disabled={prepareMutation.isPending}
+                            className="gap-1.5 text-xs"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${prepareMutation.isPending ? "animate-spin" : ""}`} />
+                            <span>إعادة محاولة تجهيز المواد</span>
+                          </Button>
+                        )}
+
                       {/* Release Button (if canRelease) */}
                       {details.canRelease && (
                         <Button
@@ -601,7 +637,7 @@ export default function StaffMaterialReleaseDesk() {
                           className="gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 shadow-sm"
                         >
                           <PackageCheck className="w-4 h-4" />
-                          <span>تأكيد صرف المواد إلى الورشة</span>
+                          <span>تم تسليم المواد للفرق</span>
                         </Button>
                       )}
                     </div>
@@ -623,7 +659,7 @@ export default function StaffMaterialReleaseDesk() {
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  تأكيد صرف المواد للإنتاج
+                  تم تسليم المواد للفرق
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   أمر التشغيل للطلب الموحد: <span className="font-mono font-bold text-slate-800">{details.order.canonicalNumber}</span>

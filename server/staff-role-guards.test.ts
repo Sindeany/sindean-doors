@@ -10,6 +10,7 @@ const { validateStaffSession } = vi.hoisted(() => ({
   validateStaffSession: vi.fn(),
 }));
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", () => ({
   db: {},
   schema: {},

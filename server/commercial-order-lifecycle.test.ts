@@ -3,7 +3,8 @@
  * Procedures run against an in-memory locked order and audit log.
  * InnoDB concurrency is rehearsed separately and is not part of pnpm test.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetTestFactorySettings, setTestFactorySettings } from "./test-support/strict-factory-settings.js";
 import * as schema from "../drizzle/schema.js";
 import type { StaffIdentity, StaffRole } from "./staff-sessions.js";
 
@@ -340,6 +341,7 @@ vi.mock("./staff-sessions.js", async () => {
   return { ...actual, validateStaffSession };
 });
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const realSchema = await import("../drizzle/schema.js");
   return {
@@ -560,8 +562,12 @@ describe("commercial lifecycle authorization", () => {
     expect(JSON.stringify(auditWithoutClock)).not.toContain("999");
     expect(JSON.stringify(auditWithoutClock)).not.toContain("sales_person");
     expect(JSON.stringify(auditWithoutClock)).not.toContain("عميل");
+    // The approval transaction reads door_orders once. The material preparation that runs after
+    // the commit starts with a fresh door_orders read; only the approval's footprint is checked here.
+    const secondOrderRead = state.touched.indexOf("select:door_orders", state.touched.indexOf("select:door_orders") + 1);
+    const approvalTouched = secondOrderRead === -1 ? state.touched : state.touched.slice(0, secondOrderRead);
     expect(
-      state.touched.every((entry) =>
+      approvalTouched.every((entry) =>
         [
           "select:door_orders",
           "select:bom_lineages",
@@ -571,7 +577,7 @@ describe("commercial lifecycle authorization", () => {
         ].includes(entry)
       )
     ).toBe(true);
-    expect(state.touched).toContain("select:bom_rule_sets");
+    expect(approvalTouched).toContain("select:bom_rule_sets");
   });
 });
 
@@ -1037,5 +1043,85 @@ describe("commercial approval BOM readiness", () => {
     expect(state.orders.get(7)?.commercialStatus).toBe("draft");
     expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
     expect(state.audits).toHaveLength(auditsBefore);
+  });
+});
+
+describe("approval when BOM rules cannot be bound (productionMaterialGate)", () => {
+  const admin = () => caller(staff(["admin"], 55));
+  afterEach(() => resetTestFactorySettings());
+
+  async function publishUnreadableRule() {
+    const next = await admin().bomRules.createNextVersion({ ruleSetId: 1 });
+    await admin().bomRules.setRules({
+      ruleSetId: next.ruleSetId,
+      rules: [{ kind: "linear_dimension", inventoryItemId: 1, quantity: 2, dimensionKey: "wall_thickness" }],
+    });
+    await admin().bomRules.publish({ ruleSetId: next.ruleSetId });
+  }
+
+  it("block keeps refusing approval", async () => {
+    await publishUnreadableRule();
+    seed({ commercialStatus: "admin_review" });
+    await expect(admin().orders.approve({ orderId: 7 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+  });
+
+  it("warn approves without a binding, records why, and reports the alert", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    await publishUnreadableRule();
+    seed({ commercialStatus: "admin_review" });
+    const result = await admin().orders.approve({ orderId: 7 });
+    expect(result).toMatchObject({ applied: true, commercialStatus: "approved", materialState: "pending_materials" });
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
+    const approval = state.audits.find((row) => row.eventType === "order.commercial.approved");
+    expect((approval?.afterJson as Record<string, unknown>).bomBindingIssue).toEqual(expect.stringContaining("wall_thickness"));
+    expect(result && "materials" in result ? result.materials?.alerts : null).toEqual(["قواعد المواد غير مربوطة"]);
+  });
+
+  it("off behaves like warn for approval", async () => {
+    setTestFactorySettings({ productionMaterialGate: "off" });
+    await publishUnreadableRule();
+    seed({ commercialStatus: "admin_review" });
+    await expect(admin().orders.approve({ orderId: 7 })).resolves.toMatchObject({ commercialStatus: "approved" });
+  });
+
+  it("binds later through the retry once the order can be evaluated, and never rebinds", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    await publishUnreadableRule();
+    seed({ commercialStatus: "admin_review" });
+    await admin().orders.approve({ orderId: 7 });
+    // The order gains the missing dimension is not possible after approval; publish readable rules instead.
+    const next = await admin().bomRules.createNextVersion({ ruleSetId: 2 });
+    await admin().bomRules.setRules({
+      ruleSetId: next.ruleSetId,
+      rules: [{ kind: "fixed_per_door", inventoryItemId: 1, quantity: 1 }],
+    });
+    await admin().bomRules.publish({ ruleSetId: next.ruleSetId });
+    const first = await caller(staff(["production_manager"], 56)).materialRelease.prepare({ orderId: 7 });
+    expect(first.binding).toBe("bound");
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBe(next.ruleSetId);
+    expect(state.audits.filter((row) => row.eventType === "order.bom_rule_set.bound")).toHaveLength(1);
+    const second = await caller(staff(["production_manager"], 56)).materialRelease.prepare({ orderId: 7 });
+    expect(second.binding).toBe("already_bound");
+    expect(state.audits.filter((row) => row.eventType === "order.bom_rule_set.bound")).toHaveLength(1);
+  });
+
+  it("never late-binds an order approved before bindings existed", async () => {
+    setTestFactorySettings({ productionMaterialGate: "warn" });
+    seed({ commercialStatus: "approved", materialState: "pending_materials" });
+    state.audits.push({
+      id: 999,
+      eventType: "order.commercial.approved",
+      entityType: "door_order",
+      entityId: 7,
+      canonicalNumber: "SD-2026-000007",
+      actorStaffUserId: 55,
+      occurredAt: 1,
+      beforeJson: null,
+      afterJson: { commercialStatus: "approved", materialState: "pending_materials" },
+    } as never);
+    const result = await caller(staff(["production_manager"], 56)).materialRelease.prepare({ orderId: 7 });
+    expect(result.binding).toBe("not_bound");
+    expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
   });
 });

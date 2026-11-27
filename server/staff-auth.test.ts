@@ -199,6 +199,7 @@ function createMemoryDb(target: typeof staffState) {
 
 memoryDb.current = createMemoryDb(staffState);
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const schema = await import("../drizzle/schema.js");
   return {

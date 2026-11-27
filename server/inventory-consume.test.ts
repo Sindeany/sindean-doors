@@ -18,6 +18,7 @@ vi.mock("./admin-sessions.js", () => ({
   validateAdminSession: async () => true,
 }));
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const schema = await import("../drizzle/schema.js");
   const { getTableName } = await import("drizzle-orm");

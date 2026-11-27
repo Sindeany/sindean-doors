@@ -91,6 +91,13 @@ export default function StaffCommercialApprovalDesk() {
   const isSalesPerson = Boolean(staff?.roles.includes("sales_person"));
   const canAccess = isCoordinator || isAdmin || isSalesPerson;
 
+  // Informational copy of the factory settings (the server re-checks every action).
+  const settingsQuery = trpc.factorySettings.current.useQuery(undefined, {
+    enabled: canAccess,
+    refetchOnWindowFocus: false,
+  });
+  const bomRequiredForApproval = (settingsQuery.data?.productionMaterialGate ?? "block") === "block";
+
   // 2. Commercial Orders Queue Query
   const queueQuery = trpc.orders.commercialQueue.useQuery(
     { status: filter, search: search.trim() || undefined },
@@ -133,6 +140,12 @@ export default function StaffCommercialApprovalDesk() {
   const approveOrder = trpc.orders.approve.useMutation({
     onSuccess: (data) => {
       toast.success(`تم اعتماد الطلب ${data?.canonicalNumber ?? ""} تجارياً بنجاح!`);
+      const materials = data && "materials" in data ? data.materials : null;
+      if (materials && (materials.alerts.length > 0 || materials.issues.length > 0)) {
+        toast.warning(`تجهيز المواد: ${[...materials.alerts, ...materials.issues].join("، ")}`);
+      } else if (materials && materials.reservation === "fully_reserved") {
+        toast.success("تم تثبيت لقطة المواد وحجزها بالكامل تلقائياً");
+      }
       utils.orders.commercialQueue.invalidate();
       utils.orders.commercialDetails.invalidate();
     },
@@ -325,6 +338,9 @@ export default function StaffCommercialApprovalDesk() {
                             {ord.totalPrice.toLocaleString()} ر.س
                           </span>
                         </div>
+                        {(ord.materialAlerts?.length ?? 0) > 0 && (
+                          <div className="text-[10px] font-bold text-rose-700">{ord.materialAlerts.join("، ")}</div>
+                        )}
                       </div>
                     );
                   })
@@ -504,6 +520,19 @@ export default function StaffCommercialApprovalDesk() {
                           </div>
                         </div>
 
+                        {(activeOrder.materialAlerts?.length ?? 0) > 0 && (
+                          <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-rose-50 border border-rose-200" data-testid="material-alerts">
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <div className="font-bold text-rose-900">{activeOrder.materialAlerts.join("، ")}</div>
+                          </div>
+                        )}
+
+                        {!activeOrder.bomReadiness?.ready && !bomRequiredForApproval && activeOrder.commercialStatus !== "approved" && (
+                          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                            يمكن الاعتماد الآن؛ سيظهر تنبيه "قواعد المواد غير مربوطة" للإدارة ومدير الإنتاج حتى تُنشر القواعد.
+                          </div>
+                        )}
+
                         {/* Accepted Total Status */}
                         <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-100">
                           <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
@@ -593,7 +622,7 @@ export default function StaffCommercialApprovalDesk() {
                                 disabled={
                                   isBusy ||
                                   !isAdmin ||
-                                  !activeOrder.bomReadiness?.ready ||
+                                  (bomRequiredForApproval && !activeOrder.bomReadiness?.ready) ||
                                   (activeOrder.manufacturingProblems?.length ?? 0) > 0
                                 }
                                 title={

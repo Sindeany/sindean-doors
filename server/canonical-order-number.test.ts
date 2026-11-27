@@ -156,6 +156,7 @@ vi.mock("./staff-sessions.js", async () => {
   return { ...actual, validateStaffSession };
 });
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const realSchema = await import("../drizzle/schema.js");
   const session = {

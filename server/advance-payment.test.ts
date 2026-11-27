@@ -419,6 +419,7 @@ vi.mock("drizzle-orm/mysql2", async () => {
   };
 });
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const realSchema = await import("../drizzle/schema.js");
   return {

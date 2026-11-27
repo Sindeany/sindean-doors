@@ -1460,3 +1460,81 @@ export function rejectBomSnapshotMutation(): never {
 export function rejectBomSnapshotLineMutation(): never {
   throw new BomDomainError("CONFLICT", "بنود لقطة المواد ثابتة ولا تُعدَّل");
 }
+
+export const BOM_RULE_SET_BOUND_EVENT = "order.bom_rule_set.bound";
+export const APPROVAL_WITHOUT_BINDING_KEY = "bomBindingIssue";
+
+/**
+ * Late binding for an order that was approved WITHOUT a BOM rule set because the material gate
+ * was warn/off (its approval audit row carries bomBindingIssue). Binds the currently applicable
+ * published rule set, once. Orders approved before bindings existed are never touched: they keep
+ * the UNBOUND_APPROVED_BOM rule. Idempotent: an already-bound order returns bound=true unchanged.
+ * Lock order: door_orders, then the lineage/rule set (same as approval).
+ */
+export async function bindApprovedOrderBomRuleSet(
+  tx: BomTx,
+  orderId: number,
+  actorStaffUserId: number,
+  now = Date.now()
+): Promise<{ bound: boolean; applied: boolean; ruleSetId: number | null }> {
+  requireActor(actorStaffUserId);
+  const [order] = await tx
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      materialState: schema.doorOrders.materialState,
+      productId: schema.doorOrders.productId,
+      totalDoors: schema.doorOrders.totalDoors,
+      selections: schema.doorOrders.selections,
+      dimensions: schema.doorOrders.dimensions,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, orderId))
+    .for("update")
+    .limit(1);
+  if (!order) throw new BomDomainError("NOT_FOUND", "الطلب غير موجود");
+  if (order.approvedBomRuleSetId != null) {
+    return { bound: true, applied: false, ruleSetId: order.approvedBomRuleSetId };
+  }
+  if (order.commercialStatus !== "approved" || order.materialState !== "pending_materials") {
+    throw new BomDomainError("CONFLICT", "لا يمكن ربط قواعد المواد إلا لطلب معتمد لم يبدأ حجز مواده");
+  }
+  const [approval] = await tx
+    .select({ afterJson: schema.auditEvents.afterJson })
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.entityType, "door_order"),
+        eq(schema.auditEvents.entityId, order.id),
+        eq(schema.auditEvents.eventType, "order.commercial.approved")
+      )
+    )
+    .orderBy(desc(schema.auditEvents.id))
+    .limit(1);
+  const after = approval?.afterJson as Record<string, unknown> | null | undefined;
+  if (!after || typeof after[APPROVAL_WITHOUT_BINDING_KEY] !== "string") {
+    throw new BomDomainError("CONFLICT", UNBOUND_APPROVED_BOM);
+  }
+  const readiness = await evaluateOrderBomReadiness(tx, order);
+  await tx
+    .update(schema.doorOrders)
+    .set({ approvedBomRuleSetId: readiness.ruleSetId, updatedAt: now })
+    .where(eq(schema.doorOrders.id, order.id));
+  await tx.insert(schema.auditEvents).values({
+    eventType: BOM_RULE_SET_BOUND_EVENT,
+    entityType: "door_order",
+    entityId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: { approvedBomRuleSetId: null },
+    afterJson: {
+      approvedBomRuleSetId: readiness.ruleSetId,
+      ruleSetVersion: readiness.version,
+      lineageCode: readiness.lineageCode,
+    },
+  });
+  return { bound: true, applied: true, ruleSetId: readiness.ruleSetId };
+}

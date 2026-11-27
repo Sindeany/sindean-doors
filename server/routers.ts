@@ -66,6 +66,9 @@ import { factorySettingsRouter } from "./factory-settings.router.js";
 import { CanonicalSequenceExhaustedError } from "./canonical-order-number.js";
 import { insertCanonicalFactoryOrder } from "./factory-order-create.js";
 import { factoryConfigIssues } from "../shared/factory-config.js";
+import { getFactorySettings } from "./factory-settings.js";
+import { materialAlertsForOrders, runMaterialAutoflow, type MaterialAutoflowResult } from "./material-autoflow.js";
+import type { CommercialPolicy } from "./commercial-order-lifecycle.js";
 
 // ── Owner Notification Helper ────────────────────────────────────────────────
 async function notifyOwner(title: string, content: string): Promise<void> {
@@ -156,6 +159,11 @@ function commercialCommandProcedure(
   return requireAnyStaffRole(roles)
     .input(commercialCommandInput)
     .mutation(async ({ input, ctx }) => {
+      const settings = await getFactorySettings();
+      const policy: CommercialPolicy = {
+        materialGate: settings.productionMaterialGate,
+        advanceGate: settings.approvalAdvanceGate,
+      };
       const mapError = (error: unknown): never => {
         if (error instanceof CommercialOrderError) {
           throw new TRPCError({ code: error.code, message: error.message });
@@ -167,25 +175,44 @@ function commercialCommandProcedure(
         throw error;
       };
       if (command === "approve") {
+        let approved;
         try {
-          return await runRepeatableTransaction(
-            (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId),
+          approved = await runRepeatableTransaction(
+            (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy),
             isDeadlockError
           );
         } catch (error) {
           mapError(error);
         }
+        // Right after the approval commit: snapshot + reservation, idempotent, never undoing the approval.
+        let materials: MaterialAutoflowResult | null = null;
+        if (approved) {
+          try {
+            materials = await runMaterialAutoflow(input.orderId, ctx.staff.userId);
+          } catch (error) {
+            materials = {
+              orderId: input.orderId,
+              binding: "skipped",
+              snapshot: "skipped",
+              reservation: "failed",
+              materialState: approved.materialState,
+              issues: [error instanceof Error ? error.message : "تعذر تجهيز المواد تلقائياً"],
+              alerts: [],
+            };
+          }
+        }
+        return approved ? { ...approved, materials } : approved;
       }
       try {
         try {
           return await db.transaction((tx) =>
-            applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId)
+            applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy)
           );
         } catch (error) {
           if (!isDeadlockError(error)) throw error;
         }
         return await db.transaction((tx) =>
-          applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId)
+          applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy)
         );
       } catch (error) {
         mapError(error);
@@ -337,6 +364,8 @@ const ordersRouter = router({
         .from(schema.doorOrders)
         .where(isNotNull(schema.doorOrders.commercialStatus))
         .orderBy(desc(schema.doorOrders.createdAt), desc(schema.doorOrders.id));
+      const settings = await getFactorySettings();
+      const alertsByOrder = await materialAlertsForOrders(rows, settings.approvalAdvanceGate);
 
       return rows
         .filter((row) => {
@@ -373,6 +402,7 @@ const ordersRouter = router({
             priority: row.priority,
             manufacturingProblems: manufacturingApprovalProblems(row, specContext),
             legacyNotes: legacyFrameColorNotes(row, specContext),
+            materialAlerts: alertsByOrder.get(row.id) ?? [],
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
           };
@@ -406,6 +436,8 @@ const ordersRouter = router({
       }
 
       const specContext = manufacturingSpecContext(order.commercialStatus);
+      const detailSettings = await getFactorySettings();
+      const detailAlerts = await materialAlertsForOrders([order], detailSettings.approvalAdvanceGate);
       return {
         id: order.id,
         canonicalNumber: order.canonicalNumber,
@@ -428,6 +460,7 @@ const ordersRouter = router({
         manufacturingProblems: manufacturingApprovalProblems(order, specContext),
         legacyNotes: legacyFrameColorNotes(order, specContext),
         bomReadiness,
+        materialAlerts: detailAlerts.get(order.id) ?? [],
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
       };

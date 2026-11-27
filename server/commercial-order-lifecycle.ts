@@ -49,6 +49,22 @@ export const COMMERCIAL_COMMANDS = [
 
 export type CommercialCommand = (typeof COMMERCIAL_COMMANDS)[number];
 
+/**
+ * Settings that shape a commercial command, read by the caller from factory_settings at decision
+ * time. The defaults are the pre-phase-2 rules, so a caller that passes nothing fails closed.
+ */
+export type CommercialPolicy = {
+  /** productionMaterialGate. block: approval needs applicable published BOM rules. */
+  materialGate: "block" | "warn" | "off";
+  /** approvalAdvanceGate. block: approval needs the confirmed advance. */
+  advanceGate: "block" | "warn";
+};
+
+export const STRICT_COMMERCIAL_POLICY: CommercialPolicy = { materialGate: "block", advanceGate: "block" };
+
+/** Audit key recorded on approval when the order was approved without a BOM rule-set binding. */
+export const BOM_BINDING_ISSUE_KEY = "bomBindingIssue";
+
 const BLOCKED_CANCEL_MATERIAL_STATES = [
   "partially_reserved",
   "fully_reserved",
@@ -192,7 +208,8 @@ export async function applyCommercialCommand(
   command: CommercialCommand,
   orderId: number,
   actorStaffUserId: number,
-  now = Date.now()
+  now = Date.now(),
+  policy: CommercialPolicy = STRICT_COMMERCIAL_POLICY
 ): Promise<CommercialCommandResult> {
   if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
     throw new CommercialOrderError("CONFLICT", "هوية الموظف غير صالحة");
@@ -299,6 +316,7 @@ export async function applyCommercialCommand(
   }
 
   let approvedBomRuleSetId: number | undefined;
+  let bomBindingIssue: string | undefined;
   if (command === "approve") {
     // Manufacturing-mandatory specification: the exact rule work-order creation applies later.
     // An order that could never produce a work order (no width, leaf height or door color, or
@@ -320,9 +338,15 @@ export async function applyCommercialCommand(
       approvedBomRuleSetId = readiness.ruleSetId;
     } catch (error) {
       if (error instanceof BomDomainError) {
-        throw new CommercialOrderError("CONFLICT", error.message);
+        // block: the pre-phase-2 refusal. warn/off: approve without a binding and surface
+        // "قواعد المواد غير مربوطة" to admin and production; binding can be retried later.
+        if (policy.materialGate === "block") {
+          throw new CommercialOrderError("CONFLICT", error.message);
+        }
+        bomBindingIssue = error.message;
+      } else {
+        throw error;
       }
-      throw error;
     }
   }
 
@@ -330,10 +354,11 @@ export async function applyCommercialCommand(
     commercialStatus: order.commercialStatus,
     materialState: order.materialState,
   };
-  const after: CommercialSnapshot & { approvedBomRuleSetId?: number } = {
+  const after: CommercialSnapshot & { approvedBomRuleSetId?: number; bomBindingIssue?: string } = {
     commercialStatus: transition.to,
     materialState: nextMaterialState(command, order.materialState),
     ...(approvedBomRuleSetId !== undefined ? { approvedBomRuleSetId } : {}),
+    ...(bomBindingIssue !== undefined ? { [BOM_BINDING_ISSUE_KEY]: bomBindingIssue } : {}),
   };
 
   await tx

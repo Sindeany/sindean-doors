@@ -19,6 +19,7 @@ vi.mock("./zatca.service.js", () => ({
   submitToZatcaPortal: vi.fn(),
 }));
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const schema = await import("../drizzle/schema.js");
   const session = {

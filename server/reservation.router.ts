@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod/v4";
 import { ReservationError, overrideReservationPriority, reservationStatus, reserveOrder } from "./reservation.js";
 import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
+import { getFactorySettings } from "./factory-settings.js";
 
 const orderId = z.number().int().positive();
 
@@ -17,7 +18,10 @@ export const reservationRouter = router({
     .input(z.object({ orderId }).strict())
     .mutation(async ({ input, ctx }) => {
       try {
-        return await reserveOrder(ctx.staff.userId, input.orderId);
+        const settings = await getFactorySettings();
+        return await reserveOrder(ctx.staff.userId, input.orderId, Date.now(), {
+          advanceGate: settings.approvalAdvanceGate,
+        });
       } catch (error) {
         rethrow(error);
       }

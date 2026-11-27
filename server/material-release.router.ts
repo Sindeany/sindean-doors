@@ -9,6 +9,8 @@ import {
   releaseMaterials,
 } from "./material-release.js";
 import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
+import { getFactorySettings } from "./factory-settings.js";
+import { materialAlertsForOrders, runMaterialAutoflow } from "./material-autoflow.js";
 
 const orderId = z.number().int().positive();
 const idempotencyKey = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/);
@@ -21,11 +23,22 @@ function rethrow(error: unknown): never {
 }
 
 export const materialReleaseRouter = router({
+  /**
+   * Manual fallback for the automatic preparation after approval: bind rules when approval ran
+   * without them, freeze the snapshot, reserve stock. Idempotent; never issues stock.
+   */
+  prepare: requireAnyStaffRole(["admin", "production_manager", "stock_manager"])
+    .input(z.object({ orderId }).strict())
+    .mutation(({ input, ctx }) => runMaterialAutoflow(input.orderId, ctx.staff.userId)),
+
   release: requireStaffRole("stock_manager")
     .input(z.object({ orderId, idempotencyKey }).strict())
     .mutation(async ({ input, ctx }) => {
       try {
-        return await releaseMaterials(ctx.staff, input.orderId, input.idempotencyKey);
+        const settings = await getFactorySettings();
+        return await releaseMaterials(ctx.staff, input.orderId, input.idempotencyKey, Date.now(), {
+          advanceGate: settings.approvalAdvanceGate,
+        });
       } catch (error) {
         rethrow(error);
       }
@@ -55,7 +68,9 @@ export const materialReleaseRouter = router({
     .query(async ({ input }) => {
       try {
         const orders = await readMaterialReleaseQueue(db, input);
-        return { orders };
+        const settings = await getFactorySettings();
+        const alerts = await materialAlertsForOrders(orders, settings.approvalAdvanceGate);
+        return { orders: orders.map((order) => ({ ...order, alerts: alerts.get(order.id) ?? [] })) };
       } catch (error) {
         rethrow(error);
       }
@@ -75,7 +90,8 @@ export const materialReleaseRouter = router({
     )
     .query(async ({ input }) => {
       try {
-        return await readMaterialReleaseDeskDetails(db, input);
+        const settings = await getFactorySettings();
+        return await readMaterialReleaseDeskDetails(db, input, settings.approvalAdvanceGate);
       } catch (error) {
         rethrow(error);
       }

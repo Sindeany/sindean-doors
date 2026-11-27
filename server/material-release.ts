@@ -250,7 +250,8 @@ async function releaseInTx(
   actor: MaterialReleaseActor,
   orderId: number,
   idempotencyKey: string,
-  now: number
+  now: number,
+  advanceGate: "block" | "warn" = "block"
 ): Promise<MaterialReleaseResult> {
   const [order] = await tx
     .select({
@@ -278,8 +279,24 @@ async function releaseInTx(
   if (order.materialState === "released" || byOrder || byKey) conflict("سجل صرف المواد غير مكتمل");
   if (order.commercialStatus !== "approved") conflict("لا يمكن صرف المواد إلا لطلب معتمد");
   if (order.materialState !== "fully_reserved") conflict("لا يمكن صرف المواد إلا بعد اكتمال الحجز");
-  if (order.reservationAdvancePolicyId == null) conflict("لا توجد سياسة دفعة مقدمة مثبتة للحجز");
-  if (order.acceptedTotalMinor == null || order.acceptedTotalMinor <= 0n) conflict("إجمالي القبول غير صالح");
+  // warn: the release is not tied to the advance. The record still names a policy (column is
+  // mandatory): the one frozen at reservation, else the current published one.
+  let releasePolicyId: number | null = order.reservationAdvancePolicyId;
+  if (advanceGate === "warn" && releasePolicyId == null) {
+    const [current] = await tx
+      .select({ id: schema.advancePolicies.id })
+      .from(schema.advancePolicies)
+      .where(eq(schema.advancePolicies.isCurrent, 1))
+      .limit(1);
+    releasePolicyId = current?.id ?? null;
+    if (releasePolicyId == null) {
+      conflict("لا توجد سياسة دفعة مقدمة منشورة؛ انشر سياسة من إعدادات المصنع ثم أعد المحاولة");
+    }
+  }
+  if (releasePolicyId == null) conflict("لا توجد سياسة دفعة مقدمة مثبتة للحجز");
+  if (advanceGate === "block" && (order.acceptedTotalMinor == null || order.acceptedTotalMinor <= 0n)) {
+    conflict("إجمالي القبول غير صالح");
+  }
 
   const [snapshot] = await tx
     .select({ id: schema.bomSnapshots.id })
@@ -384,7 +401,7 @@ async function releaseInTx(
   const [policy] = await tx
     .select({ requiredAdvanceBps: schema.advancePolicies.requiredAdvanceBps })
     .from(schema.advancePolicies)
-    .where(eq(schema.advancePolicies.id, order.reservationAdvancePolicyId))
+    .where(eq(schema.advancePolicies.id, releasePolicyId))
     .limit(1);
   if (
     !policy ||
@@ -394,19 +411,21 @@ async function releaseInTx(
   ) {
     conflict("سياسة الدفعة المقدمة المثبتة غير صالحة");
   }
-  let required = 0n;
-  try {
-    required = requiredAdvanceMinor(order.acceptedTotalMinor, policy.requiredAdvanceBps);
-  } catch (error) {
-    if (error instanceof AdvancePaymentError) conflict("الدفعة المقدمة غير مكتملة");
-    throw error;
+  if (advanceGate === "block") {
+    let required = 0n;
+    try {
+      required = requiredAdvanceMinor(order.acceptedTotalMinor as bigint, policy.requiredAdvanceBps);
+    } catch (error) {
+      if (error instanceof AdvancePaymentError) conflict("الدفعة المقدمة غير مكتملة");
+      throw error;
+    }
+    if ((await paidMinor(tx, order.id)) < required) conflict("الدفعة المقدمة غير مكتملة");
   }
-  if ((await paidMinor(tx, order.id)) < required) conflict("الدفعة المقدمة غير مكتملة");
 
   const releaseInsert = await tx.insert(schema.materialReleases).values({
     doorOrderId: order.id,
     bomSnapshotId: snapshot.id,
-    advancePolicyId: order.reservationAdvancePolicyId,
+    advancePolicyId: releasePolicyId,
     idempotencyKey,
     releasedByStaffUserId: actor.userId,
     releasedAt: now,
@@ -490,9 +509,15 @@ async function releaseInTx(
       .where(eq(schema.inventoryItems.id, itemId));
   }
 
+  // warn mode may release an order whose reservation froze no policy; record the one used so the
+  // idempotent replay (provenRelease) sees the same policy on the order and on the release.
   await tx
     .update(schema.doorOrders)
-    .set({ materialState: "released", updatedAt: now })
+    .set({
+      materialState: "released",
+      ...(order.reservationAdvancePolicyId == null ? { reservationAdvancePolicyId: releasePolicyId } : {}),
+      updatedAt: now,
+    })
     .where(eq(schema.doorOrders.id, order.id));
   await tx.insert(schema.auditEvents).values({
     eventType: MATERIAL_RELEASE_COMPLETED_EVENT,
@@ -506,7 +531,7 @@ async function releaseInTx(
       materialReleaseId,
       materialIssueId,
       bomSnapshotId: snapshot.id,
-      advancePolicyId: order.reservationAdvancePolicyId,
+      advancePolicyId: releasePolicyId,
       idempotencyKey,
       materialState: "released",
       lines,
@@ -520,27 +545,31 @@ async function releaseInTx(
     materialReleaseId,
     materialIssueId,
     bomSnapshotId: snapshot.id,
-    advancePolicyId: order.reservationAdvancePolicyId,
+    advancePolicyId: releasePolicyId as number,
     materialState: "released",
     commercialStatus: "approved",
     lines,
   };
 }
 
+export type MaterialReleaseOptions = { advanceGate?: "block" | "warn" };
+
 export async function releaseMaterials(
   actor: MaterialReleaseActor,
   orderId: number,
   idempotencyKeyInput: string,
-  now = Date.now()
+  now = Date.now(),
+  options: MaterialReleaseOptions = {}
 ): Promise<MaterialReleaseResult> {
   requireActor(actor);
   if (!Number.isInteger(orderId) || orderId <= 0) {
     throw new MaterialReleaseError("BAD_REQUEST", "رقم الطلب غير صالح");
   }
   const idempotencyKey = assertIdempotencyKey(idempotencyKeyInput);
+  const advanceGate = options.advanceGate ?? "block";
   try {
     return await withReservationAllocator((connDb) =>
-      connDb.transaction((tx) => releaseInTx(tx, actor, orderId, idempotencyKey, now))
+      connDb.transaction((tx) => releaseInTx(tx, actor, orderId, idempotencyKey, now, advanceGate))
     );
   } catch (error) {
     if (error instanceof MaterialReleaseError) throw error;
@@ -614,6 +643,7 @@ export type MaterialReleaseQueueItem = {
   canRelease: boolean;
   /** A team started work on this order while its materials were still unreleased. */
   productionStartedBeforeRelease: boolean;
+  approvedBomRuleSetId: number | null;
   createdAt: number;
 };
 
@@ -698,6 +728,7 @@ export async function readMaterialReleaseQueue(
       totalDoors: schema.doorOrders.totalDoors,
       commercialStatus: schema.doorOrders.commercialStatus,
       materialState: schema.doorOrders.materialState,
+      approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
       createdAt: schema.doorOrders.createdAt,
     })
     .from(schema.doorOrders)
@@ -724,6 +755,7 @@ export async function readMaterialReleaseQueue(
       materialState: row.materialState,
       canRelease: row.commercialStatus === "approved" && row.materialState === "fully_reserved",
       productionStartedBeforeRelease: false,
+      approvedBomRuleSetId: row.approvedBomRuleSetId ?? null,
       createdAt: Number(row.createdAt),
     }));
 
@@ -775,7 +807,8 @@ export async function readMaterialReleaseQueue(
 
 export async function readMaterialReleaseDeskDetails(
   reader: Pick<typeof db, "select">,
-  lookup: { orderId?: number; canonicalNumber?: string }
+  lookup: { orderId?: number; canonicalNumber?: string },
+  advanceGate: "block" | "warn" = "block"
 ): Promise<MaterialReleaseDeskDetails> {
   let orderRow:
     | {
@@ -1033,7 +1066,7 @@ export async function readMaterialReleaseDeskDetails(
     !isReleased &&
     order.commercialStatus === "approved" &&
     order.materialState === "fully_reserved" &&
-    advanceSatisfied;
+    (advanceSatisfied || advanceGate === "warn");
 
   const canReserve =
     !isReleased &&
@@ -1053,7 +1086,7 @@ export async function readMaterialReleaseDeskDetails(
     blockingReason = "بانتظار حجز المواد وتخصيصها في المخزون";
   } else if (order.materialState === "partially_reserved") {
     blockingReason = "يوجد نقص في بعض مواد المخزون، الحجز جزئي فقط";
-  } else if (!advanceSatisfied) {
+  } else if (!advanceSatisfied && advanceGate === "block") {
     blockingReason = "الدفعة المقدمة المطلوبة غير مسددة بالكامل بعد";
   }
 
