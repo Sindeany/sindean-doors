@@ -19,7 +19,7 @@ import { canAccessShopFloor } from "@/lib/shopFloor";
 import { canCreateFactoryOrder } from "@/lib/staffFactoryOrder";
 import { canUsePaymentDesk } from "@/lib/staffOrderPayment";
 
-export type StaffDeskGroupId = "sales" | "warehouse" | "production";
+export type StaffDeskGroupId = "sales" | "warehouse" | "production" | "management";
 
 export type StaffDeskDefinition = {
   id: string;
@@ -36,6 +36,7 @@ export const STAFF_DESK_GROUP_LABELS: Record<StaffDeskGroupId, string> = {
   sales: "المبيعات",
   warehouse: "المستودع",
   production: "الإنتاج",
+  management: "الإدارة",
 };
 
 export const ADMIN_SESSION_NAV_NOTE = "تتطلب دخول الإدارة";
@@ -74,6 +75,12 @@ export function canOpenQcDesk(roles: readonly string[] | null | undefined): bool
 export function canSeeWorkOrdersNav(roles: readonly string[] | null | undefined): boolean {
   if (!roles) return false;
   return roles.includes("production_manager") || roles.includes("admin");
+}
+
+/** Factory settings page: admin staff session only. */
+export function canOpenFactorySettings(roles: readonly string[] | null | undefined): boolean {
+  if (!roles) return false;
+  return roles.includes("admin");
 }
 
 export const STAFF_DESKS: readonly StaffDeskDefinition[] = [
@@ -150,6 +157,13 @@ export const STAFF_DESKS: readonly StaffDeskDefinition[] = [
     path: "/admin/work-orders",
     allow: canSeeWorkOrdersNav,
     requiresAdminSession: true,
+  },
+  {
+    id: "factory-settings",
+    group: "management",
+    labelAr: "إعدادات المصنع",
+    path: "/admin/settings/factory",
+    allow: canOpenFactorySettings,
   },
 ];
 

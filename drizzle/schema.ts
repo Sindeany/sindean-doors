@@ -1957,3 +1957,43 @@ export type ReworkTicket = typeof reworkTickets.$inferSelect;
 export type NewReworkTicket = typeof reworkTickets.$inferInsert;
 
 
+
+// ── Factory settings (phase 2) ───────────────────────────────────────────────
+// Exactly one row (id = 1). Typed columns, never free JSON. Every decision that
+// depends on a setting reads this row on the server at decision time.
+export const factorySettings = mysqlTable(
+  "factory_settings",
+  {
+    id: int("id").primaryKey(),
+    productionMaterialGate: mysqlEnum("production_material_gate", ["block", "warn", "off"])
+      .notNull()
+      .default("warn"),
+    teamSequence: mysqlEnum("team_sequence", ["strict", "flexible", "free"])
+      .notNull()
+      .default("flexible"),
+    approvalAdvanceGate: mysqlEnum("approval_advance_gate", ["block", "warn"])
+      .notNull()
+      .default("warn"),
+    releaseBeforeFullPayment: mysqlEnum("release_before_full_payment", [
+      "forbidden",
+      "admin_with_reason",
+    ])
+      .notNull()
+      .default("admin_with_reason"),
+    salesPersonVisibility: mysqlEnum("sales_person_visibility", ["own", "all"])
+      .notNull()
+      .default("own"),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    updatedByStaffUserId: int("updated_by_staff_user_id"),
+  },
+  (table) => ({
+    singleRowCk: check("factory_settings_single_row_ck", sql`\`id\` = 1`),
+    updatedByFk: foreignKey({
+      name: "fs_updated_by_fk",
+      columns: [table.updatedByStaffUserId],
+      foreignColumns: [staffUsers.id],
+    }).onDelete("restrict"),
+  })
+);
+
+export type FactorySettingsRow = typeof factorySettings.$inferSelect;

@@ -73,6 +73,7 @@ import StaffCommercialReleaseDesk from "./pages/admin/StaffCommercialReleaseDesk
 import StaffDeliveryDesk from "./pages/admin/StaffDeliveryDesk";
 import StaffCommercialApprovalDesk from "./pages/admin/StaffCommercialApprovalDesk";
 import StaffAdvancePolicyDesk from "./pages/admin/StaffAdvancePolicyDesk";
+import StaffFactorySettings from "./pages/admin/StaffFactorySettings";
 import CustomerPortal from "./pages/customer/CustomerPortal";
 import ComingSoon from "./pages/ComingSoon";
 
@@ -162,6 +163,7 @@ function Router() {
         <Route path={"/admin/products"} component={AdminProducts} />
         <Route path={"/admin/reports"} component={AdminReports} />
         <Route path={"/admin/staff"} component={AdminStaffManagement} />
+        <Route path={"/admin/settings/factory"} component={StaffFactorySettings} />
         <Route path={"/admin/settings"} component={AdminSettings} />
         <Route path={"/admin/products/new"} component={AdminProductForm} />
         <Route path={"/admin/products/edit/:id"} component={AdminProductForm} />

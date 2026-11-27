@@ -3,6 +3,7 @@
  * so the screen and the tests format an event the same way.
  */
 import { formatHalalasAsSar } from "./money-format.js";
+import { FACTORY_SETTING_DEFINITIONS, factorySettingValueLabelAr, type FactorySettingKey } from "./factory-settings.js";
 import {
   commercialStatusLabelAr,
   deliveryTypeLabelAr,
@@ -34,6 +35,7 @@ const AUDIT_EVENT_LABELS: Record<string, string> = {
   "work_order.cancelled": "إلغاء أمر تشغيل",
   "order.doors.registered": "تسجيل أبواب الطلب",
   "order.delivery.recorded": "تسجيل تسليم",
+  "factory.settings.updated": "تعديل إعدادات المصنع",
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -94,6 +96,11 @@ const FIELD_LABELS: Record<string, string> = {
   valueMinor: "قيمة الأمر",
   version: "الإصدار",
   woNumber: "رقم أمر التشغيل",
+  productionMaterialGate: "بدء الإنتاج قبل صرف المواد",
+  teamSequence: "تسلسل الفرق",
+  approvalAdvanceGate: "الدفعة المقدمة عند الاعتماد",
+  releaseBeforeFullPayment: "الإفراج قبل السداد الكامل",
+  salesPersonVisibility: "ما يراه المندوب",
   workOrderIds: "أوامر التشغيل",
 };
 
@@ -125,6 +132,8 @@ const MATERIAL_STATES = new Set([
 const WORK_ORDER_STATUSES = new Set(["draft", "issued", "in_progress", "completed", "on_hold", "cancelled"]);
 
 const DELIVERY_TYPES = new Set(["partial", "final"]);
+
+const SETTING_FIELDS = new Set<string>(FACTORY_SETTING_DEFINITIONS.map((definition) => definition.key));
 
 const PRIORITY_LABELS: Record<string, string> = {
   normal: "عادي",
@@ -195,6 +204,7 @@ function formatAuditValue(field: string, value: unknown): string {
     if (field === "status" && WORK_ORDER_STATUSES.has(value)) return workOrderStatusLabelAr(value);
     if (field === "deliveryType" && DELIVERY_TYPES.has(value)) return deliveryTypeLabelAr(value);
     if (field === "priority" && PRIORITY_LABELS[value]) return PRIORITY_LABELS[value];
+    if (SETTING_FIELDS.has(field)) return factorySettingValueLabelAr(field as FactorySettingKey, value);
     return value;
   }
   if (Array.isArray(value) && value.every((item) => typeof item === "string" || typeof item === "number")) {

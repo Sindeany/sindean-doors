@@ -13,6 +13,7 @@ import {
   Wrench,
   CreditCard,
   ClipboardCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import AppShell from "@/components/shell/AppShell";
 import { ShellNavGroup, ShellNavLink, ShellSidebar } from "@/components/shell/ShellSidebar";
@@ -28,7 +29,7 @@ import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { trpc } from "@/lib/trpc";
 import { useLanguage } from "@/contexts/LanguageContext";
 
-const GROUP_ORDER: StaffDeskGroupId[] = ["sales", "warehouse", "production"];
+const GROUP_ORDER: StaffDeskGroupId[] = ["sales", "warehouse", "production", "management"];
 
 const DESK_ICONS: Record<string, React.ReactNode> = {
   "factory-order": <FilePlus className="w-5 h-5" />,
@@ -41,6 +42,7 @@ const DESK_ICONS: Record<string, React.ReactNode> = {
   qc: <ShieldCheck className="w-5 h-5" />,
   delivery: <Truck className="w-5 h-5" />,
   "work-orders": <Wrench className="w-5 h-5" />,
+  "factory-settings": <SlidersHorizontal className="w-5 h-5" />,
 };
 
 function deskIsActive(desk: StaffDeskDefinition, location: string): boolean {

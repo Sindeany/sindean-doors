@@ -76,7 +76,7 @@
 (يُحدَّث مع كل commit)
 
 - [x] 0 الخطة
-- [ ] 1 إعدادات المصنع
+- [x] 1 إعدادات المصنع — `factory_settings` + migration `0016_factory_settings` (يزرع الصف)، `server/factory-settings.ts`، راوتر `factorySettings` (get/current/save)، صفحة `/admin/settings/factory`، تبويب "الإدارة" في قائمة الموظفين.
 - [ ] 2 التسلسل المرن
 - [ ] 3 المواد تنبيه
 - [ ] 4 المواد تلقائياً

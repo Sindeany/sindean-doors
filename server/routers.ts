@@ -62,6 +62,7 @@ import { commercialReleaseRouter } from "./commercial-release.router.js";
 import { orderDoorsRouter } from "./order-doors.router.js";
 import { deliveryRouter } from "./delivery.router.js";
 import { reworkRouter } from "./rework.router.js";
+import { factorySettingsRouter } from "./factory-settings.router.js";
 import { CanonicalSequenceExhaustedError } from "./canonical-order-number.js";
 import { insertCanonicalFactoryOrder } from "./factory-order-create.js";
 import { factoryConfigIssues } from "../shared/factory-config.js";
@@ -948,6 +949,7 @@ export const appRouter = router({
   orderDoors: orderDoorsRouter,
   delivery: deliveryRouter,
   rework: reworkRouter,
+  factorySettings: factorySettingsRouter,
   orders: ordersRouter,
   suppliers: suppliersRouter,
   rfq: rfqRouter,

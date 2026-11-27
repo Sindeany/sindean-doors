@@ -49,6 +49,7 @@ describe("staff desk navigation by role", () => {
       "qc",
       "delivery",
       "work-orders",
+      "factory-settings",
     ]);
     expect(visibleStaffDeskIds(["admin"])).not.toContain("factory-order");
     expect(visibleStaffDeskIds(["admin"])).not.toContain("payments");
