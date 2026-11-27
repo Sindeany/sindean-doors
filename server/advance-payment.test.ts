@@ -5,7 +5,8 @@
  */
 import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetTestFactorySettings, setTestFactorySettings } from "./test-support/strict-factory-settings.js";
 import * as schema from "../drizzle/schema.js";
 import type { StaffIdentity, StaffRole } from "./staff-sessions.js";
 import {
@@ -15,6 +16,8 @@ import {
   CONFIRMED_PAYMENT_EXCEEDS_BALANCE,
   CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL,
   CONFIRMED_PAYMENT_REQUIRES_APPROVAL,
+  PAYMENT_REQUIRES_OPEN_ORDER,
+  PAYMENT_REQUIRES_TOTAL,
   CONFIRMED_PAYMENT_SUM_UNVERIFIED,
   MAX_SIGNED_BIGINT,
   ACCEPTED_TOTAL_ALREADY_SET,
@@ -47,6 +50,7 @@ type OrderRow = {
   totalDoors?: number;
   selections?: Record<string, string>;
   dimensions?: Record<string, number>;
+  contractTotalMinor?: bigint | null;
 };
 
 type PolicyRow = {
@@ -91,6 +95,8 @@ const state = vi.hoisted(() => ({
   unrelatedDuplicateIndex: null as string | null,
   forceIdempotencyDuplicate: false,
   forceDeadlock: false,
+  unconfirmedPaymentIds: [] as number[],
+  confirmations: [] as Array<Record<string, unknown>>,
 }));
 
 const { validateStaffSession } = vi.hoisted(() => ({
@@ -110,6 +116,22 @@ function clauseValues(clause: unknown): unknown[] {
   };
   visit(clause);
   return values;
+}
+
+/** Column names referenced by a drizzle condition (e.g. ["id"] or ["door_order_id"]). */
+function clauseColumns(clause: unknown): string[] {
+  const names: string[] = [];
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const record = node as { name?: unknown; columnType?: unknown; queryChunks?: unknown[] };
+    if (typeof record.name === "string" && typeof record.columnType === "string") {
+      names.push(record.name);
+      return;
+    }
+    if (Array.isArray(record.queryChunks)) record.queryChunks.forEach(visit);
+  };
+  visit(clause);
+  return names;
 }
 
 function numericValues(values: unknown[]): number[] {
@@ -200,6 +222,19 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
   if (table === schema.advancePolicies) {
     return state.policies.filter((row) => row.isCurrent === 1);
   }
+  if (table === schema.orderPaymentConfirmations) {
+    // Payments in this store count as admin-confirmed (as the phase 2 migration backfills),
+    // except the ids a test lists in state.unconfirmedPaymentIds.
+    const [orderId, paymentId] = numericValues(values);
+    return state.payments
+      .filter(
+        (row) =>
+          (orderId == null || row.doorOrderId === orderId) &&
+          (paymentId == null || row.id === paymentId) &&
+          !state.unconfirmedPaymentIds.includes(row.id)
+      )
+      .map((row) => ({ id: row.id, paymentId: row.id }));
+  }
   if (table === schema.orderPayments) {
     const key = values.find((value) => typeof value === "string" && CANONICAL_UUID_PATTERN.test(value));
     if (key && state.idempotencyLookupMisses > 0) {
@@ -208,6 +243,10 @@ function readRows(table: unknown, clause: unknown): Array<Record<string, unknown
     }
     if (key != null) {
       return state.payments.filter((row) => row.idempotencyKey === key);
+    }
+    if (clauseColumns(clause)[0] === "id") {
+      const paymentId = numericValues(values)[0];
+      return state.payments.filter((row) => row.id === paymentId);
     }
     const orderId = numericValues(values)[0];
     return state.payments.filter((row) => row.doorOrderId === orderId);
@@ -244,7 +283,26 @@ function queryFrom(table: unknown) {
     state.touched.push("inventory");
   }
   state.touched.push(`select:${table === schema.doorOrders ? "door_orders" : "other"}`);
+  // Unfiltered reads (admin pending-confirmation list) return every row of the table.
+  const all = () => {
+    if (table === schema.orderPayments) return state.payments.map((row) => ({ ...row }));
+    if (table === schema.orderPaymentConfirmations) {
+      return state.payments
+        .filter((row) => !state.unconfirmedPaymentIds.includes(row.id))
+        .map((row) => ({ paymentId: row.id }));
+    }
+    throw new Error("unexpected unfiltered select");
+  };
+  const unfiltered = {
+    orderBy() {
+      return unfiltered;
+    },
+    then(onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+      return Promise.resolve().then(all).then(onFulfilled, onRejected);
+    },
+  };
   return {
+    ...unfiltered,
     where(clause: unknown) {
       const run = async () => readRows(table, clause);
       const chain = {
@@ -306,6 +364,7 @@ function applyUpdate(table: unknown, values: Record<string, unknown>, clause: un
     if (!row) throw new Error("missing locked order");
     if ("canonicalNumber" in values) throw new Error("canonical number was updated");
     if ("acceptedTotalMinor" in values) row.acceptedTotalMinor = values.acceptedTotalMinor as bigint | null;
+    if ("contractTotalMinor" in values) row.contractTotalMinor = values.contractTotalMinor as bigint | null;
     if ("commercialStatus" in values) row.commercialStatus = String(values.commercialStatus);
     if ("materialState" in values) row.materialState = String(values.materialState);
     if ("paymentStatus" in values) row.paymentStatus = String(values.paymentStatus);
@@ -399,6 +458,11 @@ function applyInsert(table: unknown, row: Record<string, unknown>) {
       createdAt: Number(row.createdAt),
     });
     return { insertId: id };
+  }
+  if (table === schema.orderPaymentConfirmations) {
+    state.confirmations.push({ ...row });
+    state.unconfirmedPaymentIds = state.unconfirmedPaymentIds.filter((id) => id !== Number(row.paymentId));
+    return { insertId: state.confirmations.length };
   }
   if (table === schema.inventoryItems || table === schema.inventoryTransactions) {
     throw new Error("advance flow touched inventory");
@@ -506,6 +570,7 @@ function seed(partial: Partial<OrderRow> = {}) {
     materialState: partial.materialState ?? "not_started",
     acceptedTotalMinor: partial.acceptedTotalMinor ?? null,
     approvedBomRuleSetId: partial.approvedBomRuleSetId ?? null,
+    contractTotalMinor: partial.contractTotalMinor ?? null,
     paymentStatus: partial.paymentStatus ?? "unpaid",
     status: partial.status ?? "new",
     updatedAt: partial.updatedAt ?? 1,
@@ -531,6 +596,8 @@ beforeEach(() => {
   state.orders = new Map();
   state.policies = [];
   state.payments = [];
+  state.unconfirmedPaymentIds = [];
+  state.confirmations = [];
   state.audits = [];
   state.orderSets = [];
   state.policySets = [];
@@ -1006,7 +1073,7 @@ describe("confirmed payments", () => {
 });
 
 describe("confirmed payment approval gate", () => {
-  const blockedMessage = CONFIRMED_PAYMENT_REQUIRES_APPROVAL;
+  const blockedMessage = PAYMENT_REQUIRES_OPEN_ORDER;
 
   async function expectBlocked(
     partial: Partial<OrderRow>,
@@ -1054,53 +1121,47 @@ describe("confirmed payment approval gate", () => {
     });
   }
 
-  it("rejects a draft order with no binding", async () => {
-    await expectBlocked({ commercialStatus: "draft", approvedBomRuleSetId: null });
-  });
-
-  it("rejects coordinator review with no binding", async () => {
-    await expectBlocked({ commercialStatus: "coordinator_review", approvedBomRuleSetId: null });
-  });
-
-  it("rejects admin review with no binding", async () => {
-    await expectBlocked({ commercialStatus: "admin_review", approvedBomRuleSetId: null });
-  });
-
-  it("rejects an approved historical order with no binding", async () => {
-    await expectBlocked({
-      commercialStatus: "approved",
-      materialState: "pending_materials",
-      approvedBomRuleSetId: null,
-    });
-  });
-
-  it("rejects an approved order whose binding does not exist", async () => {
-    await expectBlocked({
-      commercialStatus: "approved",
-      materialState: "pending_materials",
-      approvedBomRuleSetId: 999,
-    });
+  it("phase 2: records an unconfirmed payment from draft through approval, bound or not", async () => {
+    for (const partial of [
+      { commercialStatus: "draft", approvedBomRuleSetId: null },
+      { commercialStatus: "coordinator_review", approvedBomRuleSetId: null },
+      { commercialStatus: "admin_review", approvedBomRuleSetId: null },
+      { commercialStatus: "approved", materialState: "pending_materials", approvedBomRuleSetId: null },
+      { commercialStatus: "approved", materialState: "pending_materials", approvedBomRuleSetId: 999 },
+    ] as Array<Partial<OrderRow>>) {
+      state.orders.clear();
+      state.payments = [];
+      state.audits = [];
+      state.nextPaymentId = 1;
+      seed({ acceptedTotalMinor: 5000n, paymentStatus: "unpaid", updatedAt: 1, ...partial });
+      await expect(
+        caller(staff(["sales_coordinator"], 42)).advance.recordPayment({ orderId: 7, amountMinor: 100, reference: "NEW" })
+      ).resolves.toMatchObject({ orderId: 7, replayed: false });
+      expect(state.payments).toHaveLength(1);
+      const audit = state.audits.find((row) => row.eventType === PAYMENT_RECORDED_EVENT);
+      expect((audit?.afterJson as Record<string, unknown>).confirmed).toBe(false);
+    }
   });
 
   it("rejects rejected and cancelled orders even when a binding is present", async () => {
     await expectBlocked(
       { commercialStatus: "rejected", approvedBomRuleSetId: 1, materialState: "not_started" },
-      "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى"
+      PAYMENT_REQUIRES_OPEN_ORDER
     );
     await expectBlocked(
       { commercialStatus: "cancelled", approvedBomRuleSetId: 1, materialState: "pending_materials" },
-      "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى"
+      PAYMENT_REQUIRES_OPEN_ORDER
     );
   });
 
   it("does not let a legacy null commercial status bypass the gate", async () => {
     await expectBlocked(
       { commercialStatus: null, canonicalNumber: "SD-2026-000007", approvedBomRuleSetId: 1 },
-      "هذا الطلب ليس على دورة الاعتماد التجارية"
+      PAYMENT_REQUIRES_OPEN_ORDER
     );
     await expectBlocked(
       { commercialStatus: null, canonicalNumber: null, approvedBomRuleSetId: null },
-      "هذا الطلب ليس على دورة الاعتماد التجارية"
+      PAYMENT_REQUIRES_OPEN_ORDER
     );
   });
 
@@ -1177,7 +1238,7 @@ describe("confirmed payment approval gate", () => {
       })
     ).rejects.toMatchObject({
       code: "CONFLICT",
-      message: "لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى",
+      message: PAYMENT_REQUIRES_OPEN_ORDER,
     });
     expect(state.payments).toEqual([prior]);
     expect(state.audits).toHaveLength(0);
@@ -1190,7 +1251,7 @@ describe("confirmed payment approval gate", () => {
     expect(state.touched).not.toContain("inventory");
   });
 
-  it("fails closed when the locked order has left approval without being closed", async () => {
+  it("phase 2: still records while the locked order is back in review, without touching the order", async () => {
     readyForPayment({ acceptedTotalMinor: 8000n });
     state.orders.get(7)!.commercialStatus = "admin_review";
     state.orders.get(7)!.approvedBomRuleSetId = null;
@@ -1199,9 +1260,8 @@ describe("confirmed payment approval gate", () => {
         orderId: 7,
         amountMinor: 100,
       })
-    ).rejects.toMatchObject({ code: "CONFLICT", message: blockedMessage });
-    expect(state.payments).toHaveLength(0);
-    expect(state.audits).toHaveLength(0);
+    ).resolves.toMatchObject({ replayed: false });
+    expect(state.payments).toHaveLength(1);
     expect(state.orders.get(7)?.acceptedTotalMinor).toBe(8000n);
     expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
   });
@@ -1213,9 +1273,9 @@ describe("confirmed payment approval gate", () => {
       source.indexOf("function requirePositiveAcceptedTotal")
     );
     const lockAt = payment.indexOf("await lockPaymentOrder");
-    const gateAt = payment.indexOf("await assertConfirmedPaymentAllowed");
-    const totalAt = payment.indexOf("requirePositiveAcceptedTotal");
-    const paidAt = payment.indexOf("await readConfirmedPaidMinor");
+    const gateAt = payment.indexOf("assertPaymentRecordingAllowed(order)");
+    const totalAt = payment.indexOf("paymentCapTotal(order)");
+    const paidAt = payment.indexOf("await readRecordedPaidMinor");
     const insertAt = payment.indexOf("insert(schema.orderPayments)");
     expect(lockAt).toBeGreaterThan(-1);
     expect(gateAt).toBeGreaterThan(lockAt);
@@ -1307,7 +1367,7 @@ describe("contractual payment balance", () => {
         })
       ).rejects.toMatchObject({
         code: "CONFLICT",
-        message: CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL,
+        message: PAYMENT_REQUIRES_TOTAL,
       });
     }
     expect(state.payments).toHaveLength(0);
@@ -1533,8 +1593,10 @@ describe("contractual payment balance", () => {
     expect(reservation).not.toContain("CONFIRMED_PAYMENT_EXCEEDS_BALANCE");
     expect(release).not.toContain("recordConfirmedPayment");
     const commercial = readFileSync("server/commercial-order-lifecycle.ts", "utf8");
-    expect(commercial).not.toContain("acceptedTotalMinor");
+    // Phase 2: approval copies the contract total into the accepted total (audited) and reads
+    // payments through the shared helpers only; it never writes or sums order_payments itself.
     expect(commercial).not.toContain("orderPayments");
+    expect(commercial).toContain("ACCEPTED_TOTAL_SET_EVENT");
   });
 });
 
@@ -1788,13 +1850,13 @@ describe("advance payment regression", () => {
     expect(state.policies).toHaveLength(0);
   });
 
-  it("does not let factory order creation or the commercial machine set the accepted total", () => {
+  it("does not let factory order creation set the accepted total; approval sets it only from the contract total", () => {
     const factory = readFileSync("server/factory-order-create.ts", "utf8");
     const commercial = readFileSync("server/commercial-order-lifecycle.ts", "utf8");
     expect(factory).not.toContain("acceptedTotalMinor");
-    expect(commercial).not.toContain("acceptedTotalMinor");
     expect(commercial).not.toContain("orderPayments");
     expect(commercial).not.toContain("advancePolicies");
+    expect(commercial).toContain("acceptedTotalMinor: acceptedFromContract");
   });
 
   it("rejects anonymous and legacy-admin callers on the financial mutations", async () => {
@@ -1913,8 +1975,8 @@ describe("staff payment desk read", () => {
     expect(view.setAcceptedTotalBlockReason).toBe(ACCEPTED_TOTAL_ALREADY_SET);
     expect(view.paymentsTruncated).toBe(false);
     expect([...view.payments].sort((a, b) => a.id - b.id)).toEqual([
-      { id: first, amountMinor: "25000", reference: "TRX-1", receivedAt: 1_700_000_100_000 },
-      { id: second, amountMinor: "15000", reference: null, receivedAt: 1_700_000_200_000 },
+      { id: first, amountMinor: "25000", reference: "TRX-1", receivedAt: 1_700_000_100_000, confirmed: true },
+      { id: second, amountMinor: "15000", reference: null, receivedAt: 1_700_000_200_000, confirmed: true },
     ]);
   });
 
@@ -1940,17 +2002,22 @@ describe("staff payment desk read", () => {
     expect(view.remainingMinor).toBe(String(1_000_000 - 100 * (PAYMENT_DESK_HISTORY_LIMIT + 5)));
   });
 
-  it("is read only for draft and review orders but offers the accepted total", async () => {
+  it("phase 2: before approval offers the contract total, then payments against it", async () => {
     for (const status of ["draft", "coordinator_review", "admin_review"] as const) {
       seed({ commercialStatus: status });
       const view = await desk();
       expect(view.commercialStatus).toBe(status);
       expect(view.canRecordPayment).toBe(false);
-      expect(view.recordPaymentBlockReason).toBe(CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
-      expect(view.canSetAcceptedTotal).toBe(true);
-      expect(view.setAcceptedTotalBlockReason).toBeNull();
+      expect(view.recordPaymentBlockReason).toBe(PAYMENT_REQUIRES_TOTAL);
+      expect(view.canSetContractTotal).toBe(true);
+      expect(view.canSetAcceptedTotal).toBe(false);
       expect(view.acceptedTotalMinor).toBeNull();
       expect(view.remainingMinor).toBeNull();
+      seed({ commercialStatus: status, contractTotalMinor: 9000n } as Partial<OrderRow>);
+      const withContract = await desk();
+      expect(withContract.contractTotalMinor).toBe("9000");
+      expect(withContract.canRecordPayment).toBe(true);
+      expect(withContract.remainingMinor).toBe("9000");
     }
   });
 
@@ -1961,7 +2028,7 @@ describe("staff payment desk read", () => {
       addPayment(2000n);
       const view = await desk();
       expect(view.canRecordPayment).toBe(false);
-      expect(view.recordPaymentBlockReason).toBe("لا يمكن تنفيذ هذا الإجراء على طلب مرفوض أو ملغى");
+      expect(view.recordPaymentBlockReason).toBe(PAYMENT_REQUIRES_OPEN_ORDER);
       expect(view.canSetAcceptedTotal).toBe(false);
       expect(view.payments).toHaveLength(1);
       expect(view.totalPaidMinor).toBe("2000");
@@ -1972,27 +2039,23 @@ describe("staff payment desk read", () => {
     seed({ commercialStatus: null });
     const view = await desk();
     expect(view.canRecordPayment).toBe(false);
-    expect(view.recordPaymentBlockReason).toBe("هذا الطلب ليس على دورة الاعتماد التجارية");
+    expect(view.recordPaymentBlockReason).toBe(PAYMENT_REQUIRES_OPEN_ORDER);
     expect(view.canSetAcceptedTotal).toBe(false);
     expect(view.commercialStatus).toBeNull();
   });
 
-  it("refuses payment for an approved order without a valid BOM rule-set binding", async () => {
+  it("phase 2: accepts payment for an approved order regardless of the BOM binding", async () => {
     readyForPayment({ acceptedTotalMinor: 100000n, approvedBomRuleSetId: null });
-    const unbound = await desk();
-    expect(unbound.canRecordPayment).toBe(false);
-    expect(unbound.recordPaymentBlockReason).toBe(CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
+    expect((await desk()).canRecordPayment).toBe(true);
     readyForPayment({ acceptedTotalMinor: 100000n, approvedBomRuleSetId: 99 });
-    const dangling = await desk();
-    expect(dangling.canRecordPayment).toBe(false);
-    expect(dangling.recordPaymentBlockReason).toBe(CONFIRMED_PAYMENT_REQUIRES_APPROVAL);
+    expect((await desk()).canRecordPayment).toBe(true);
   });
 
   it("requires a positive accepted total before payment and offers initialization", async () => {
     readyForPayment();
     const view = await desk();
     expect(view.canRecordPayment).toBe(false);
-    expect(view.recordPaymentBlockReason).toBe(CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL);
+    expect(view.recordPaymentBlockReason).toBe(PAYMENT_REQUIRES_TOTAL);
     expect(view.canSetAcceptedTotal).toBe(true);
     expect(view.minimumAcceptedTotalMinor).toBeNull();
   });
@@ -2060,7 +2123,7 @@ describe("staff payment desk read", () => {
       const view = await desk();
       expect(view.acceptedTotalMinor).toBeNull();
       expect(view.canRecordPayment).toBe(false);
-      expect(view.recordPaymentBlockReason).toBe(CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL);
+      expect(view.recordPaymentBlockReason).toBe(PAYMENT_REQUIRES_TOTAL);
       expect(view.canSetAcceptedTotal).toBe(false);
     }
   });
@@ -2094,16 +2157,18 @@ describe("staff payment desk read", () => {
     const source = readFileSync("server/advance-payment.ts", "utf8");
     const readOnly = source.slice(source.indexOf("export async function readPaymentDesk"));
     expect(readOnly).toContain("desc(schema.orderPayments.receivedAt)");
-    expect(readOnly).toContain("await sumConfirmedPayments(reader, order.id)");
-    expect(readOnly).toContain("await assertConfirmedPaymentAllowed(reader, paymentOrder)");
+    expect(readOnly).toContain("await readPaymentTotals(reader, order.id)");
+    expect(readOnly).toContain("assertPaymentRecordingAllowed(paymentOrder)");
   });
 
   it("adds no second confirmed-payment writer", () => {
     const router = readFileSync("server/advance-payment.router.ts", "utf8");
-    expect(router.match(/\.mutation\(/g)).toHaveLength(3);
-    for (const name of ["publishPolicy", "setAcceptedTotal", "recordPayment"]) {
+    // Phase 2 adds setContractTotal (orders only) and confirmPayment (confirmations only).
+    expect(router.match(/\.mutation\(/g)).toHaveLength(5);
+    for (const name of ["publishPolicy", "setAcceptedTotal", "recordPayment", "confirmPayment"]) {
       expect(router).toContain(`${name}: requireStaffRole(`);
     }
+    expect(router).toContain("setContractTotal: requireAnyStaffRole(");
     expect(router).not.toContain("orderPayments");
     const inserters = readdirSync("server")
       .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
@@ -2115,7 +2180,9 @@ describe("staff payment desk read", () => {
     seed({ commercialStatus: "draft" });
     const coordinator = caller(staff(["sales_coordinator"], 42));
     const before = await desk();
-    expect(before.canSetAcceptedTotal).toBe(true);
+    // Phase 2: the desk steers drafts to the contract total; the server path stays for old orders.
+    expect(before.canSetAcceptedTotal).toBe(false);
+    expect(before.canSetContractTotal).toBe(true);
     expect(before.canRecordPayment).toBe(false);
 
     const saved = await coordinator.advance.setAcceptedTotal({
@@ -2128,7 +2195,8 @@ describe("staff payment desk read", () => {
     expect(after.acceptedTotalMinor).toBe("150000");
     expect(after.canSetAcceptedTotal).toBe(false);
     expect(after.setAcceptedTotalBlockReason).toBe(ACCEPTED_TOTAL_ALREADY_SET);
-    expect(after.canRecordPayment).toBe(false);
+    // Phase 2: once a total exists, a draft order can take (unconfirmed) payments.
+    expect(after.canRecordPayment).toBe(true);
 
     await expect(
       coordinator.advance.setAcceptedTotal({ orderId: 7, acceptedTotalMinor: "150001" })
@@ -2505,5 +2573,169 @@ describe("payment idempotency", () => {
     ).rejects.toMatchObject({ code: "CONFLICT", message: IDEMPOTENCY_PAYLOAD_MISMATCH });
     expect(state.payments).toHaveLength(1);
     expect(state.audits).toHaveLength(1);
+  });
+});
+
+describe("phase 2: admin payment confirmation", () => {
+  function recorded(amountMinor: bigint, orderId = 7) {
+    const id = state.nextPaymentId++;
+    state.payments.push({
+      id,
+      doorOrderId: orderId,
+      amountMinor,
+      reference: "TRX",
+      recordedByStaffUserId: 42,
+      receivedAt: 1_700_000_000_000 + id,
+      createdAt: 1_700_000_000_000 + id,
+    });
+    state.unconfirmedPaymentIds.push(id);
+    return id;
+  }
+
+  it("counts only confirmed payments as paid and shows the rest apart", async () => {
+    readyForPayment({ acceptedTotalMinor: 10000n });
+    recorded(3000n);
+    const view = await caller(staff(["sales_coordinator"], 42)).advance.paymentDesk({ canonicalNumber: "SD-2026-000007" });
+    expect(view.totalPaidMinor).toBe("0");
+    expect(view.unconfirmedMinor).toBe("3000");
+    expect(view.remainingMinor).toBe("7000");
+    expect(view.payments[0]?.confirmed).toBe(false);
+  });
+
+  it("lists pending payments for the admin and confirms once, with an audit row", async () => {
+    readyForPayment({ acceptedTotalMinor: 10000n });
+    const paymentId = recorded(3000n);
+    const admin = caller(staff(["admin"], 77));
+    const pending = await admin.advance.pendingConfirmations();
+    expect(pending.rows.map((row) => row.paymentId)).toEqual([paymentId]);
+    const first = await admin.advance.confirmPayment({ paymentId, note: "تحويل بنكي" });
+    expect(first).toMatchObject({ paymentId, orderId: 7, amountMinor: "3000", replayed: false });
+    expect(state.confirmations).toHaveLength(1);
+    expect(state.confirmations[0]).toMatchObject({ paymentId, doorOrderId: 7, confirmedByStaffUserId: 77, note: "تحويل بنكي" });
+    const audit = state.audits.find((row) => row.eventType === "order.payment.confirmed");
+    expect(audit).toMatchObject({ entityId: 7, actorStaffUserId: 77 });
+    const again = await admin.advance.confirmPayment({ paymentId });
+    expect(again.replayed).toBe(true);
+    expect(state.confirmations).toHaveLength(1);
+    expect(state.audits.filter((row) => row.eventType === "order.payment.confirmed")).toHaveLength(1);
+    expect((await admin.advance.pendingConfirmations()).rows).toEqual([]);
+    // order_payments itself was never updated.
+    expect(state.payments[0]).toMatchObject({ id: paymentId, amountMinor: 3000n });
+  });
+
+  it.each<StaffRole>(["sales_coordinator", "sales_person", "stock_manager", "production_manager"])(
+    "refuses confirmation and the pending list to %s",
+    async (role) => {
+      readyForPayment({ acceptedTotalMinor: 10000n });
+      const paymentId = recorded(1000n);
+      await expect(caller(staff([role], 50)).advance.confirmPayment({ paymentId })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(caller(staff([role], 50)).advance.pendingConfirmations()).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(state.confirmations).toHaveLength(0);
+    }
+  );
+
+  it("counts unconfirmed money against the ceiling", async () => {
+    readyForPayment({ acceptedTotalMinor: 5000n });
+    recorded(4000n);
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).advance.recordPayment({ orderId: 7, amountMinor: 1001 })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: CONFIRMED_PAYMENT_EXCEEDS_BALANCE });
+  });
+});
+
+describe("phase 2: contract total until approval", () => {
+  it("sets and changes the contract total before approval with before/after audit", async () => {
+    seed({ commercialStatus: "coordinator_review" });
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    await expect(coordinator.advance.setContractTotal({ orderId: 7, contractTotalMinor: "50000" })).resolves.toMatchObject({
+      applied: true,
+      contractTotalMinor: "50000",
+    });
+    await coordinator.advance.setContractTotal({ orderId: 7, contractTotalMinor: "60000" });
+    const audits = state.audits.filter((row) => row.eventType === "order.contract_total.set");
+    expect(audits.map((row) => [row.beforeJson, row.afterJson])).toEqual([
+      [{ contractTotalMinor: null }, { contractTotalMinor: "50000" }],
+      [{ contractTotalMinor: "50000" }, { contractTotalMinor: "60000" }],
+    ]);
+    expect(state.orders.get(7)?.contractTotalMinor).toBe(60000n);
+  });
+
+  it("never goes below recorded payments and locks after approval", async () => {
+    seed({ commercialStatus: "draft", contractTotalMinor: 9000n });
+    state.payments.push({
+      id: 1,
+      doorOrderId: 7,
+      amountMinor: 4000n,
+      reference: null,
+      recordedByStaffUserId: 42,
+      receivedAt: 1,
+      createdAt: 1,
+    });
+    state.nextPaymentId = 2;
+    const coordinator = caller(staff(["sales_coordinator"], 42));
+    await expect(coordinator.advance.setContractTotal({ orderId: 7, contractTotalMinor: "3999" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "الإجمالي التعاقدي أقل من مجموع الدفعات المسجلة على الطلب.",
+    });
+    state.orders.get(7)!.commercialStatus = "approved";
+    await expect(coordinator.advance.setContractTotal({ orderId: 7, contractTotalMinor: "9500" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "الإجمالي التعاقدي يُعدَّل حتى الاعتماد فقط، وبعده يُقفل.",
+    });
+  });
+
+  it("refuses the contract total to roles outside sales coordination and admin", async () => {
+    seed({ commercialStatus: "draft" });
+    for (const role of ["sales_person", "stock_manager", "production_manager"] as const) {
+      await expect(
+        caller(staff([role], 51)).advance.setContractTotal({ orderId: 7, contractTotalMinor: "1000" })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+  });
+});
+
+describe("phase 2: approvalAdvanceGate at approval", () => {
+  afterEach(() => resetTestFactorySettings());
+
+  async function withPolicy(bps: number) {
+    await caller(staff(["admin"], 77)).advance.publishPolicy({ requiredAdvanceBps: bps });
+  }
+
+  it("block refuses approval until the confirmed advance reaches the policy", async () => {
+    await withPolicy(3000);
+    seed({ commercialStatus: "admin_review", contractTotalMinor: 10000n });
+    state.payments.push({ id: 1, doorOrderId: 7, amountMinor: 3000n, reference: null, recordedByStaffUserId: 42, receivedAt: 1, createdAt: 1 });
+    state.nextPaymentId = 2;
+    state.unconfirmedPaymentIds = [1];
+    await expect(caller(staff(["admin"], 55)).orders.approve({ orderId: 7 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("لا يمكن الاعتماد قبل تأكيد الدفعة المقدمة المطلوبة"),
+    });
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+    state.unconfirmedPaymentIds = [];
+    await expect(caller(staff(["admin"], 55)).orders.approve({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "approved",
+    });
+  });
+
+  it("warn approves, records the shortfall, and copies the contract total into the accepted total", async () => {
+    setTestFactorySettings({ approvalAdvanceGate: "warn" });
+    await withPolicy(3000);
+    seed({ commercialStatus: "admin_review", contractTotalMinor: 10000n });
+    await expect(caller(staff(["admin"], 55)).orders.approve({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "approved",
+    });
+    expect(state.orders.get(7)?.acceptedTotalMinor).toBe(10000n);
+    const approval = state.audits.find((row) => row.eventType === "order.commercial.approved");
+    expect(approval?.afterJson).toMatchObject({ advanceSatisfied: false, requiredAdvanceMinor: "3000", confirmedPaidMinor: "0" });
+    const accepted = state.audits.find((row) => row.eventType === "order.accepted_total.set");
+    expect(accepted?.afterJson).toEqual({ acceptedTotalMinor: "10000", source: "contract_total_at_approval" });
+  });
+
+  it("no published policy means no advance requirement in either mode", async () => {
+    seed({ commercialStatus: "admin_review", contractTotalMinor: 10000n });
+    await expect(caller(staff(["admin"], 55)).orders.approve({ orderId: 7 })).resolves.toMatchObject({
+      commercialStatus: "approved",
+    });
   });
 });

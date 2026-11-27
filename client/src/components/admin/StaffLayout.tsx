@@ -14,6 +14,7 @@ import {
   CreditCard,
   ClipboardCheck,
   SlidersHorizontal,
+  BadgeCheck,
 } from "lucide-react";
 import AppShell from "@/components/shell/AppShell";
 import { ShellNavGroup, ShellNavLink, ShellSidebar } from "@/components/shell/ShellSidebar";
@@ -43,6 +44,7 @@ const DESK_ICONS: Record<string, React.ReactNode> = {
   delivery: <Truck className="w-5 h-5" />,
   "work-orders": <Wrench className="w-5 h-5" />,
   "factory-settings": <SlidersHorizontal className="w-5 h-5" />,
+  "payment-confirmations": <BadgeCheck className="w-5 h-5" />,
 };
 
 function deskIsActive(desk: StaffDeskDefinition, location: string): boolean {

@@ -1,3 +1,4 @@
+import { parseSarToMinor } from "@/lib/staffOrderPayment";
 /**
  * Staff factory-order entry.
  * The client may collect order fields. The server owns identity, canonical
@@ -54,7 +55,8 @@ export type FactoryOrderErrorCode =
   | "base_price"
   | "total_price"
   | "dimension"
-  | "config_key";
+  | "config_key"
+  | "contract_total";
 
 export type FactoryOrderFieldError = {
   field: string;
@@ -75,6 +77,8 @@ export type FactoryOrderFormInput = {
   totalPrice: string;
   notes: string;
   urgent: boolean;
+  /** Contract total in SAR as typed (optional). Sent as exact halalas; editable until approval. */
+  contractTotalSar?: string;
 };
 
 export type OrdersCreatePayload = {
@@ -91,6 +95,8 @@ export type OrdersCreatePayload = {
   totalPrice: number;
   notes?: string;
   priority: "normal" | "urgent";
+  /** Exact halalas as text. */
+  contractTotalMinor?: string;
 };
 
 export type FactoryOrderSuccessView = {
@@ -188,6 +194,7 @@ export function emptyFactoryOrderForm(): FactoryOrderFormInput {
     totalPrice: "",
     notes: "",
     urgent: false,
+    contractTotalSar: "",
   };
 }
 
@@ -546,6 +553,13 @@ export function validateFactoryOrderForm(
       }
     }
   }
+  let contractTotalMinor: string | undefined;
+  const contractText = (input.contractTotalSar ?? "").trim();
+  if (contractText) {
+    const parsedTotal = parseSarToMinor(contractText);
+    if (parsedTotal.ok) contractTotalMinor = parsedTotal.minor;
+    else errors.push({ field: "contractTotalSar", code: "contract_total" });
+  }
   if (errors.length > 0 || totalDoors === null || basePrice === null || totalPrice === null) {
     return { ok: false, errors };
   }
@@ -566,6 +580,7 @@ export function validateFactoryOrderForm(
   };
   if (notes) payload.notes = notes;
   if (Object.keys(dimensions).length > 0) payload.dimensions = dimensions;
+  if (contractTotalMinor) payload.contractTotalMinor = contractTotalMinor;
   return { ok: true, payload };
 }
 

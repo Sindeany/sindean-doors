@@ -411,6 +411,12 @@ export default function StaffCommercialReleaseDesk() {
                           <div className="text-[10px] text-slate-500">
                             من إجمالي: {formatHalalasToSar(elig.financials.acceptedTotalMinor)}
                           </div>
+                          <div className="text-[10px] text-slate-500">مؤكد من الإدارة فقط</div>
+                          {elig.financials.unconfirmedMinor && elig.financials.unconfirmedMinor !== "0" && (
+                            <div className="text-[10px] text-amber-700 font-bold">
+                              غير مؤكد: {formatHalalasToSar(elig.financials.unconfirmedMinor)}
+                            </div>
+                          )}
                           <div className="text-[10px]">
                             {elig.financials.fullyPaid ? (
                               <span className="text-emerald-700 font-bold">مسدد بالكامل (100%)</span>

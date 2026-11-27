@@ -109,6 +109,12 @@ export const doorOrders = mysqlTable("door_orders", {
   approvedBomRuleSetId: int("approved_bom_rule_set_id").references(() => bomRuleSets.id, {
     onDelete: "restrict",
   }),
+  /**
+   * Contract total in halalas typed with the order and editable until approval (phase 2).
+   * Copied into accepted_total_minor at approval, where the existing trigger freezes it.
+   * NULL on every order created before phase 2.
+   */
+  contractTotalMinor: bigint("contract_total_minor", { mode: "bigint" }),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 }, (table) => ({
@@ -754,6 +760,44 @@ export const orderPayments = mysqlTable(
 
 export type OrderPayment = typeof orderPayments.$inferSelect;
 export type NewOrderPayment = typeof orderPayments.$inferInsert;
+
+/**
+ * Admin confirmation of a recorded payment (phase 2). One row per payment, insert-only.
+ * order_payments stays append-only and is never modified; "confirmed" means a row here.
+ */
+export const orderPaymentConfirmations = mysqlTable(
+  "order_payment_confirmations",
+  {
+    id: int("id").primaryKey().autoincrement(),
+    paymentId: int("payment_id").notNull(),
+    doorOrderId: int("door_order_id").notNull(),
+    confirmedByStaffUserId: int("confirmed_by_staff_user_id").notNull(),
+    confirmedAt: bigint("confirmed_at", { mode: "number" }).notNull(),
+    note: varchar("note", { length: 500 }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (table) => ({
+    paymentUq: unique("order_payment_confirmations_payment_uq").on(table.paymentId),
+    doorOrderIdx: index("order_payment_confirmations_door_order_idx").on(table.doorOrderId),
+    paymentFk: foreignKey({
+      name: "opc_payment_fk",
+      columns: [table.paymentId],
+      foreignColumns: [orderPayments.id],
+    }).onDelete("restrict"),
+    doorOrderFk: foreignKey({
+      name: "opc_door_order_fk",
+      columns: [table.doorOrderId],
+      foreignColumns: [doorOrders.id],
+    }).onDelete("restrict"),
+    confirmedByFk: foreignKey({
+      name: "opc_confirmed_by_fk",
+      columns: [table.confirmedByStaffUserId],
+      foreignColumns: [staffUsers.id],
+    }).onDelete("restrict"),
+  })
+);
+
+export type OrderPaymentConfirmation = typeof orderPaymentConfirmations.$inferSelect;
 
 // ── Inventory Items ──────────────────────────────────────────────────────────
 // مواد المخزون الخام

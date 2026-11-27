@@ -3,6 +3,7 @@
  * Customer text is typed by hand: the create contract has no customer id.
  */
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { generatePaymentIdempotencyKey, parseSarToMinor } from "@/lib/staffOrderPayment";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import StaffLayout from "@/components/admin/StaffLayout";
@@ -216,6 +217,8 @@ function messageFor(copy: Copy, code: FactoryOrderErrorCode): string {
       return copy.dimension;
     case "config_key":
       return copy.config_key;
+    case "contract_total":
+      return "الإجمالي التعاقدي غير صالح: اكتب مبلغاً موجباً بالريال حتى هللتين";
   }
 }
 
@@ -271,6 +274,11 @@ export default function AdminFactoryOrderEntry() {
   const [errors, setErrors] = useState<FactoryOrderFieldError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [success, setSuccess] = useState<FactoryOrderSuccessView | null>(null);
+  // Optional advance received with the order (sales coordinator only; recorded unconfirmed).
+  const [advanceSar, setAdvanceSar] = useState("");
+  const [advanceReference, setAdvanceReference] = useState("");
+  const [advanceError, setAdvanceError] = useState<string | null>(null);
+  const isCoordinator = Boolean(meQuery.data?.roles.includes("sales_coordinator"));
   const readinessQuery = trpc.bomRules.previewOrderReadiness.useQuery(
     { orderId: success?.orderId ?? 0 },
     { enabled: access === "allowed" && success != null, retry: false }
@@ -296,6 +304,11 @@ export default function AdminFactoryOrderEntry() {
       setSuccess(view);
       setSubmitError(null);
       toast.success(`${copy.created} ${view.canonicalNumber}`);
+      if (result.initialPayment) {
+        toast.success("سُجّلت الدفعة المقدمة وهي بانتظار تأكيد الإدارة");
+      } else if (result.initialPaymentError) {
+        toast.warning(`الطلب أُنشئ، والدفعة لم تُسجّل: ${result.initialPaymentError}`);
+      }
     },
     onError: (error) => {
       setSubmitError(error.message);
@@ -320,7 +333,29 @@ export default function AdminFactoryOrderEntry() {
     }
     setErrors([]);
     setSubmitError(null);
-    createOrder.mutate(validated.payload);
+    setAdvanceError(null);
+    let initialPayment: { amountMinor: string; reference: string | null; idempotencyKey: string } | undefined;
+    if (isCoordinator && advanceSar.trim()) {
+      const parsedAdvance = parseSarToMinor(advanceSar);
+      if (!parsedAdvance.ok) {
+        setAdvanceError("مبلغ الدفعة المقدمة غير صالح");
+        return;
+      }
+      if (!validated.payload.contractTotalMinor) {
+        setAdvanceError("حدد الإجمالي التعاقدي قبل تسجيل الدفعة المقدمة");
+        return;
+      }
+      initialPayment = {
+        amountMinor: parsedAdvance.minor,
+        reference: advanceReference.trim() || null,
+        idempotencyKey: generatePaymentIdempotencyKey(),
+      };
+    }
+    if (!initialPayment) {
+      createOrder.mutate(validated.payload);
+      return;
+    }
+    createOrder.mutate({ ...validated.payload, initialPayment });
   };
 
   const resetForAnother = () => {
@@ -329,6 +364,9 @@ export default function AdminFactoryOrderEntry() {
     setForm(emptyFactoryOrderForm());
     setErrors([]);
     setSubmitError(null);
+    setAdvanceSar("");
+    setAdvanceReference("");
+    setAdvanceError(null);
     createOrder.reset();
   };
 
@@ -620,6 +658,42 @@ export default function AdminFactoryOrderEntry() {
                   rows={3}
                 />
               </Field>
+            </section>
+
+            <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-3" data-testid="factory-order-money">
+              <h2 className="text-sm font-semibold text-gray-900">الإجمالي التعاقدي والدفعة المقدمة</h2>
+              <Field label="الإجمالي التعاقدي (ر.س) — يُعدَّل حتى الاعتماد" error={fieldError("contractTotalSar")}>
+                <Input
+                  value={form.contractTotalSar ?? ""}
+                  onChange={(event) => setForm((prev) => ({ ...prev, contractTotalSar: event.target.value }))}
+                  inputMode="decimal"
+                  dir="ltr"
+                  placeholder="مثال: 12500.00"
+                />
+              </Field>
+              {isCoordinator && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="دفعة مقدمة مستلمة (ر.س) — اختياري">
+                    <Input
+                      value={advanceSar}
+                      onChange={(event) => setAdvanceSar(event.target.value)}
+                      inputMode="decimal"
+                      dir="ltr"
+                    />
+                  </Field>
+                  <Field label="مرجع الدفعة (رقم الحوالة أو الإيصال)">
+                    <Input value={advanceReference} maxLength={128} onChange={(event) => setAdvanceReference(event.target.value)} />
+                  </Field>
+                  <p className="text-xs text-gray-500 sm:col-span-2">
+                    تُسجَّل الدفعة غير مؤكدة، ولا تُحتسب مدفوعة حتى تؤكدها الإدارة من مكتب تأكيد الدفعات.
+                  </p>
+                </div>
+              )}
+              {advanceError && (
+                <p className="text-sm text-red-700" role="alert">
+                  {advanceError}
+                </p>
+              )}
             </section>
 
             {submitError && (

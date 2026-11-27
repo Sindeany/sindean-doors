@@ -8,6 +8,7 @@ import {
   parseExactMinor,
   sumConfirmedPayments,
   minorToString,
+  readPaymentTotals,
 } from "./advance-payment.js";
 import type { StaffIdentity } from "./staff-sessions.js";
 import type { MaterialGateMode } from "./production-gate.js";
@@ -139,7 +140,10 @@ export type CommercialReleaseEligibility = {
   warnings: string[];
   financials: {
     acceptedTotalMinor: string | null;
+    /** Admin-confirmed payments only. */
     totalPaidMinor: string;
+    /** Recorded, waiting for admin confirmation; never counts as paid. */
+    unconfirmedMinor: string;
     remainingMinor: string;
     fullyPaid: boolean;
   };
@@ -225,7 +229,8 @@ export async function readCommercialReleaseEligibility(
     ineligibilityReasons.push("لم يتم تحديد إجمالي تعاقدي مقبول موجب للطلب");
   }
 
-  const totalPaid = (await sumConfirmedPayments(reader, orderId)) ?? 0n;
+  const paymentTotals = await readPaymentTotals(reader, orderId);
+  const totalPaid = paymentTotals?.confirmedMinor ?? 0n;
   const acceptedStr = accepted != null ? minorToString(accepted) : null;
   const paidStr = minorToString(totalPaid);
   const fullyPaid = accepted != null && totalPaid >= accepted;
@@ -354,6 +359,7 @@ export async function readCommercialReleaseEligibility(
     financials: {
       acceptedTotalMinor: acceptedStr,
       totalPaidMinor: paidStr,
+      unconfirmedMinor: minorToString(paymentTotals?.unconfirmedMinor ?? 0n),
       remainingMinor: remainingStr,
       fullyPaid,
     },

@@ -4,6 +4,13 @@ import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
 import { BomDomainError, evaluateOrderBomReadiness } from "./bom-rules.js";
 import { orderHasReservationHistory } from "./reservation.js";
+import {
+  ACCEPTED_TOTAL_SET_EVENT,
+  minorToString,
+  paymentCapTotal,
+  readApprovalMoney,
+  type ApprovalMoneyView,
+} from "./advance-payment.js";
 
 /**
  * Commercial transitions lock the existing order first.
@@ -229,6 +236,8 @@ export async function applyCommercialCommand(
       selections: schema.doorOrders.selections,
       dimensions: schema.doorOrders.dimensions,
       approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      contractTotalMinor: schema.doorOrders.contractTotalMinor,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.id, orderId))
@@ -317,7 +326,26 @@ export async function applyCommercialCommand(
 
   let approvedBomRuleSetId: number | undefined;
   let bomBindingIssue: string | undefined;
+  let money: ApprovalMoneyView | undefined;
+  /** Contract total copied into the accepted total at approval (then frozen by the trigger). */
+  let acceptedFromContract: bigint | undefined;
   if (command === "approve") {
+    // Advance payment: block refuses approval until the confirmed advance reaches the policy;
+    // warn only reports it. No current policy means no requirement.
+    money = await readApprovalMoney(tx, order);
+    if (policy.advanceGate === "block" && !money.advanceSatisfied) {
+      throw new CommercialOrderError(
+        "CONFLICT",
+        `لا يمكن الاعتماد قبل تأكيد الدفعة المقدمة المطلوبة: ${money.advanceShortfallReason ?? ""}`.trim()
+      );
+    }
+    if (order.acceptedTotalMinor == null && order.contractTotalMinor != null) {
+      const contract = paymentCapTotal({ acceptedTotalMinor: null, contractTotalMinor: order.contractTotalMinor });
+      if (contract == null) {
+        throw new CommercialOrderError("CONFLICT", "الإجمالي التعاقدي المسجل للطلب غير صالح");
+      }
+      acceptedFromContract = contract;
+    }
     // Manufacturing-mandatory specification: the exact rule work-order creation applies later.
     // An order that could never produce a work order (no width, leaf height or door color, or
     // conflicting/fractional values) is refused here instead of being approved and blocked later.
@@ -354,11 +382,24 @@ export async function applyCommercialCommand(
     commercialStatus: order.commercialStatus,
     materialState: order.materialState,
   };
-  const after: CommercialSnapshot & { approvedBomRuleSetId?: number; bomBindingIssue?: string } = {
+  const after: CommercialSnapshot & {
+    approvedBomRuleSetId?: number;
+    bomBindingIssue?: string;
+    advanceSatisfied?: boolean;
+    confirmedPaidMinor?: string | null;
+    requiredAdvanceMinor?: string | null;
+  } = {
     commercialStatus: transition.to,
     materialState: nextMaterialState(command, order.materialState),
     ...(approvedBomRuleSetId !== undefined ? { approvedBomRuleSetId } : {}),
     ...(bomBindingIssue !== undefined ? { [BOM_BINDING_ISSUE_KEY]: bomBindingIssue } : {}),
+    ...(money && !money.advanceSatisfied
+      ? {
+          advanceSatisfied: false,
+          confirmedPaidMinor: money.confirmedMinor,
+          requiredAdvanceMinor: money.requiredAdvanceMinor,
+        }
+      : {}),
   };
 
   await tx
@@ -368,6 +409,7 @@ export async function applyCommercialCommand(
       materialState: after.materialState,
       ...(approvedBomRuleSetId !== undefined ? { approvedBomRuleSetId } : {}),
       ...(command === "approve" ? { priorityAt: order.priorityAt ?? now } : {}),
+      ...(acceptedFromContract !== undefined ? { acceptedTotalMinor: acceptedFromContract } : {}),
       updatedAt: now,
     })
     .where(eq(schema.doorOrders.id, order.id));
@@ -382,6 +424,23 @@ export async function applyCommercialCommand(
     beforeJson: before,
     afterJson: after,
   });
+
+  if (acceptedFromContract !== undefined) {
+    // Same event the coordinator's setAcceptedTotal writes, so every existing proof check holds.
+    await tx.insert(schema.auditEvents).values({
+      eventType: ACCEPTED_TOTAL_SET_EVENT,
+      entityType: "door_order",
+      entityId: order.id,
+      canonicalNumber: order.canonicalNumber,
+      actorStaffUserId,
+      occurredAt: now,
+      beforeJson: { acceptedTotalMinor: null },
+      afterJson: {
+        acceptedTotalMinor: minorToString(acceptedFromContract),
+        source: "contract_total_at_approval",
+      },
+    });
+  }
 
   return {
     applied: true,

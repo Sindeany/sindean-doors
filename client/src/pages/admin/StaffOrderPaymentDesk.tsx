@@ -34,6 +34,7 @@ import {
   dispatchRecovery,
   formatMinorAsSar,
   minorToSarInput,
+  parseSarToMinor,
   formatReceivedAt,
   generatePaymentIdempotencyKey,
   loadPaymentIntent,
@@ -615,17 +616,24 @@ function OrderPaymentDesk({
         <p className="text-sm text-gray-700">
           العميل: <span data-testid="payment-desk-customer">{desk.customerName}</span>
         </p>
-        <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-          <Amount label="الإجمالي التعاقدي" minor={desk.acceptedTotalMinor} testId="payment-desk-total" unverified={isUnverified} />
+        <dl className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-sm">
+          <Amount
+            label={desk.acceptedTotalMinor ? "الإجمالي التعاقدي" : "الإجمالي التعاقدي (قبل الاعتماد)"}
+            minor={desk.acceptedTotalMinor ?? desk.contractTotalMinor}
+            testId="payment-desk-total"
+            unverified={isUnverified}
+          />
           <Amount label="المدفوع المؤكد" minor={desk.totalPaidMinor} testId="payment-desk-paid" unverified={isUnverified} />
-          <Amount label="المتبقي" minor={desk.remainingMinor} testId="payment-desk-remaining" unverified={isUnverified} />
+          <Amount label="غير مؤكد (بانتظار الإدارة)" minor={desk.unconfirmedMinor} testId="payment-desk-unconfirmed" unverified={isUnverified} />
+          <Amount label="المتبقي للتحصيل" minor={desk.remainingMinor} testId="payment-desk-remaining" unverified={isUnverified} />
         </dl>
         {isUnverified && (
           <p className="text-xs text-amber-800" data-testid="payment-desk-stale-warning">
             {STALE_FINANCIALS_WARNING}
           </p>
         )}
-        {desk.acceptedTotalMinor == null && !desk.canSetAcceptedTotal && (
+        {desk.canSetContractTotal && <ContractTotalEditor desk={desk} onSaved={() => void refreshDesk()} />}
+        {desk.acceptedTotalMinor == null && desk.contractTotalMinor == null && !desk.canSetAcceptedTotal && !desk.canSetContractTotal && (
           <p className="text-xs text-amber-800" data-testid="payment-desk-total-unavailable">
             لا يوجد إجمالي تعاقدي صالح لهذا الطلب.
           </p>
@@ -634,7 +642,7 @@ function OrderPaymentDesk({
 
       <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-2" data-testid="payment-desk-history">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-gray-900">سجل الدفعات المؤكدة</h2>
+          <h2 className="text-sm font-semibold text-gray-900">سجل الدفعات</h2>
           <Button
             type="button"
             variant="outline"
@@ -646,7 +654,7 @@ function OrderPaymentDesk({
           </Button>
         </div>
         {desk.payments.length === 0 ? (
-          <p className="text-sm text-gray-500">لا توجد دفعات مؤكدة بعد.</p>
+          <p className="text-sm text-gray-500">لا توجد دفعات مسجلة بعد.</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
@@ -655,6 +663,7 @@ function OrderPaymentDesk({
                 <th className="text-right font-medium py-1">المبلغ (ر.س)</th>
                 <th className="text-right font-medium py-1">المرجع</th>
                 <th className="text-right font-medium py-1">وقت الاستلام</th>
+                <th className="text-right font-medium py-1">التأكيد</th>
               </tr>
             </thead>
             <tbody>
@@ -672,6 +681,13 @@ function OrderPaymentDesk({
                   <td className="py-1" dir="ltr">
                     {formatReceivedAt(payment.receivedAt)}
                   </td>
+                  <td className="py-1">
+                    {payment.confirmed ? (
+                      <span className="text-emerald-700 text-xs font-bold">مؤكدة</span>
+                    ) : (
+                      <span className="text-amber-700 text-xs font-bold">بانتظار تأكيد الإدارة</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -679,7 +695,7 @@ function OrderPaymentDesk({
         )}
         {desk.paymentsTruncated && (
           <p className="text-xs text-gray-500">
-            عُرضت أحدث الدفعات فقط. الإجماليات أعلاه تشمل كل الدفعات المؤكدة.
+            عُرضت أحدث الدفعات فقط. الإجماليات أعلاه تشمل كل الدفعات المسجلة.
           </p>
         )}
       </section>
@@ -1192,5 +1208,71 @@ function PaymentWorklist({
         <p className="text-xs text-amber-700">تُعرض أحدث الطلبات فقط؛ استخدم البحث لتضييق القائمة.</p>
       )}
     </section>
+  );
+}
+
+/** Contract total before approval: editable, audited on the server, never below recorded payments. */
+function ContractTotalEditor({
+  desk,
+  onSaved,
+}: {
+  desk: { orderId: number; contractTotalMinor: string | null };
+  onSaved: () => void;
+}) {
+  const [value, setValue] = useState(minorToSarInput(desk.contractTotalMinor));
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const save = trpc.advance.setContractTotal.useMutation({
+    onSuccess: (result) => {
+      setSaved(result.applied ? "تم حفظ الإجمالي التعاقدي" : "الإجمالي التعاقدي لم يتغير");
+      setError(null);
+      onSaved();
+    },
+    onError: (err) => {
+      setSaved(null);
+      setError(err.message);
+    },
+  });
+  return (
+    <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3 space-y-2" data-testid="contract-total-editor">
+      <label className="block text-xs font-semibold text-gray-900" htmlFor="contract-total-input">
+        الإجمالي التعاقدي (يُعدَّل حتى الاعتماد ثم يُثبَّت تلقائياً)
+      </label>
+      <div className="flex items-center gap-2">
+        <input
+          id="contract-total-input"
+          className="h-9 w-48 rounded-md border border-gray-300 px-2 text-sm"
+          dir="ltr"
+          inputMode="decimal"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <Button
+          type="button"
+          size="sm"
+          disabled={save.isPending}
+          onClick={() => {
+            const parsed = parseSarToMinor(value);
+            if (!parsed.ok) {
+              setError("اكتب مبلغاً موجباً بالريال حتى هللتين");
+              return;
+            }
+            save.mutate({ orderId: desk.orderId, contractTotalMinor: parsed.minor });
+          }}
+        >
+          حفظ
+        </Button>
+      </div>
+      {error && (
+        <p className="text-xs text-red-700" role="alert">
+          {error}
+        </p>
+      )}
+      {saved && (
+        <p className="text-xs text-emerald-800" role="status" data-testid="contract-total-saved">
+          {saved}
+        </p>
+      )}
+    </div>
   );
 }

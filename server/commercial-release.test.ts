@@ -107,6 +107,7 @@ const store = {
   orderDoors: [] as MockOrderDoor[],
   qcInspections: [] as MockQCInspection[],
   orderPayments: [] as MockPayment[],
+  unconfirmedPaymentIds: [] as number[],
   commercialReleases: [] as MockCommercialRelease[],
   auditEvents: [] as MockAuditEvent[],
 };
@@ -314,6 +315,14 @@ vi.mock("./db.js", async () => {
       if (id != null) rows = rows.filter((p) => p.doorOrderId === id);
       return rows.slice(0, limit);
     }
+    if (tableName === "order_payment_confirmations") {
+      // Payments in this store are confirmed (as the phase 2 migration backfills), unless listed.
+      const id = values.find((v) => typeof v === "number");
+      return store.orderPayments
+        .filter((p) => (id == null || p.doorOrderId === id) && !store.unconfirmedPaymentIds.includes(p.id))
+        .map((p) => ({ paymentId: p.id }))
+        .slice(0, limit);
+    }
     return [];
   }
 
@@ -372,6 +381,7 @@ describe("Commercial Release Engine (0012)", () => {
     store.orderDoors = [];
     store.qcInspections = [];
     store.orderPayments = [];
+    store.unconfirmedPaymentIds = [];
     store.commercialReleases = [];
     store.auditEvents = [];
     sessions.clear();

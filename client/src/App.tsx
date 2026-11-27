@@ -74,6 +74,7 @@ import StaffDeliveryDesk from "./pages/admin/StaffDeliveryDesk";
 import StaffCommercialApprovalDesk from "./pages/admin/StaffCommercialApprovalDesk";
 import StaffAdvancePolicyDesk from "./pages/admin/StaffAdvancePolicyDesk";
 import StaffFactorySettings from "./pages/admin/StaffFactorySettings";
+import StaffPaymentConfirmationDesk from "./pages/admin/StaffPaymentConfirmationDesk";
 import CustomerPortal from "./pages/customer/CustomerPortal";
 import ComingSoon from "./pages/ComingSoon";
 
@@ -152,6 +153,7 @@ function Router() {
         <Route path={"/admin/orders/approval"} component={StaffCommercialApprovalDesk} />
         <Route path={"/admin/orders/commercial-approval"} component={StaffCommercialApprovalDesk} />
         <Route path={"/admin/orders/payments"} component={StaffOrderPaymentDesk} />
+        <Route path={"/admin/orders/payment-confirmations"} component={StaffPaymentConfirmationDesk} />
         <Route path={"/admin/orders/advance-policy"} component={StaffAdvancePolicyDesk} />
         <Route path={"/admin/advance-policy"} component={StaffAdvancePolicyDesk} />
         <Route path={"/admin/orders/commercial-release"} component={StaffCommercialReleaseDesk} />

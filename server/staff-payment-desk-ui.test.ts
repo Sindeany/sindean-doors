@@ -441,6 +441,8 @@ describe("payment desk page wiring", () => {
       "advance.paymentWorklist",
       "advance.recordPayment",
       "advance.setAcceptedTotal",
+      // Phase 2: contract total before approval.
+      "advance.setContractTotal",
       "staffAuth.me",
     ]);
     expect(page).toContain("trpc.useUtils()");

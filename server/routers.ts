@@ -67,6 +67,13 @@ import { CanonicalSequenceExhaustedError } from "./canonical-order-number.js";
 import { insertCanonicalFactoryOrder } from "./factory-order-create.js";
 import { factoryConfigIssues } from "../shared/factory-config.js";
 import { getFactorySettings } from "./factory-settings.js";
+import {
+  AdvancePaymentError,
+  CANONICAL_UUID_PATTERN,
+  coercePositiveMinor,
+  readApprovalMoney,
+  recordConfirmedPayment,
+} from "./advance-payment.js";
 import { materialAlertsForOrders, runMaterialAutoflow, type MaterialAutoflowResult } from "./material-autoflow.js";
 import type { CommercialPolicy } from "./commercial-order-lifecycle.js";
 
@@ -239,6 +246,17 @@ const ordersRouter = router({
         totalPrice: z.number().default(0),
         notes: z.string().optional(),
         priority: z.enum(["normal", "urgent"]).optional(),
+        /** Contract total in halalas (same rules as setAcceptedTotal). Editable until approval. */
+        contractTotalMinor: z.union([z.string(), z.number()]).optional(),
+        /** Optional advance received with the order (coordinator only). Recorded unconfirmed. */
+        initialPayment: z
+          .object({
+            amountMinor: z.union([z.string(), z.number()]),
+            reference: z.string().max(128).nullable().optional(),
+            idempotencyKey: z.string().regex(CANONICAL_UUID_PATTERN),
+          })
+          .strict()
+          .optional(),
       })
       .superRefine((value, ctx) => {
         for (const issue of factoryConfigIssues({
@@ -261,6 +279,23 @@ const ordersRouter = router({
         });
       }
       const now = Date.now();
+      let contractTotalMinor: bigint | null = null;
+      if (input.contractTotalMinor !== undefined && input.contractTotalMinor !== "") {
+        try {
+          contractTotalMinor = coercePositiveMinor(input.contractTotalMinor);
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: error instanceof Error ? error.message : "الإجمالي التعاقدي غير صالح",
+          });
+        }
+      }
+      if (input.initialPayment && !ctx.staff.roles.includes("sales_coordinator")) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "تسجيل الدفعة المقدمة من صلاحية منسق المبيعات" });
+      }
+      if (input.initialPayment && contractTotalMinor == null) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "حدد الإجمالي التعاقدي قبل تسجيل الدفعة المقدمة" });
+      }
       let created: { id: number; canonicalNumber: string };
       try {
         created = await db.transaction((tx) =>
@@ -280,6 +315,7 @@ const ordersRouter = router({
               totalPrice: input.totalPrice,
               notes: input.notes || null,
               priority,
+              contractTotalMinor,
             },
             ctx.staff.userId,
             now
@@ -323,10 +359,32 @@ const ordersRouter = router({
         });
       }
 
+      // Advance received with the order: recorded right after the order commit (own transaction,
+      // idempotent by key). The order stands even if this step is refused; the reason is returned.
+      let initialPayment: { paymentId: number; amountMinor: string } | null = null;
+      let initialPaymentError: string | null = null;
+      if (input.initialPayment) {
+        try {
+          const receipt = await recordConfirmedPayment(
+            ctx.staff.userId,
+            orderId,
+            input.initialPayment.amountMinor,
+            input.initialPayment.reference ?? null,
+            input.initialPayment.idempotencyKey
+          );
+          initialPayment = { paymentId: receipt.paymentId, amountMinor: receipt.amountMinor };
+        } catch (error) {
+          initialPaymentError =
+            error instanceof AdvancePaymentError ? error.message : "تعذر تسجيل الدفعة المقدمة؛ سجّلها من مكتب الدفعات";
+        }
+      }
+
       return {
         id: orderId,
         canonicalNumber: created.canonicalNumber,
         success: true,
+        initialPayment,
+        initialPaymentError,
       };
     }),
 
@@ -395,6 +453,7 @@ const ordersRouter = router({
             commercialStatus: row.commercialStatus,
             materialState: row.materialState,
             acceptedTotalMinor: row.acceptedTotalMinor ? row.acceptedTotalMinor.toString() : null,
+            contractTotalMinor: row.contractTotalMinor != null ? row.contractTotalMinor.toString() : null,
             approvedBomRuleSetId: row.approvedBomRuleSetId,
             dimensions: typeof row.dimensions === "string" ? JSON.parse(row.dimensions || "{}") : row.dimensions,
             selections: typeof row.selections === "string" ? JSON.parse(row.selections || "{}") : row.selections,
@@ -438,6 +497,12 @@ const ordersRouter = router({
       const specContext = manufacturingSpecContext(order.commercialStatus);
       const detailSettings = await getFactorySettings();
       const detailAlerts = await materialAlertsForOrders([order], detailSettings.approvalAdvanceGate);
+      let money: Awaited<ReturnType<typeof readApprovalMoney>> | null = null;
+      try {
+        money = await db.transaction((tx) => readApprovalMoney(tx, order));
+      } catch {
+        money = null;
+      }
       return {
         id: order.id,
         canonicalNumber: order.canonicalNumber,
@@ -461,6 +526,9 @@ const ordersRouter = router({
         legacyNotes: legacyFrameColorNotes(order, specContext),
         bomReadiness,
         materialAlerts: detailAlerts.get(order.id) ?? [],
+        contractTotalMinor: order.contractTotalMinor != null ? order.contractTotalMinor.toString() : null,
+        money,
+        approvalAdvanceGate: detailSettings.approvalAdvanceGate,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
       };

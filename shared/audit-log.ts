@@ -36,10 +36,24 @@ const AUDIT_EVENT_LABELS: Record<string, string> = {
   "order.doors.registered": "تسجيل أبواب الطلب",
   "order.delivery.recorded": "تسجيل تسليم",
   "factory.settings.updated": "تعديل إعدادات المصنع",
+  "order.payment.confirmed": "تأكيد دفعة من الإدارة",
+  "order.contract_total.set": "تعديل الإجمالي التعاقدي قبل الاعتماد",
+  "order.bom_rule_set.bound": "ربط قواعد المواد بعد الاعتماد",
+  "work_order.task.started_before_material_release": "بدء مهمة قبل صرف المواد",
+  "work_order.task.completed_before_material_release": "إتمام مهمة قبل صرف المواد",
 };
 
 const FIELD_LABELS: Record<string, string> = {
   acceptedTotalMinor: "الإجمالي التعاقدي",
+  contractTotalMinor: "الإجمالي التعاقدي قبل الاعتماد",
+  confirmed: "مؤكدة",
+  confirmedPaidMinor: "المدفوع المؤكد",
+  requiredAdvanceMinor: "الدفعة المقدمة المطلوبة",
+  advanceSatisfied: "اكتملت الدفعة المقدمة",
+  bomBindingIssue: "سبب عدم ربط قواعد المواد",
+  startedBeforeMaterialRelease: "بدأ قبل صرف المواد",
+  deptId: "الفريق",
+  source: "المصدر",
   advancePolicyId: "سياسة الدفعة",
   amountMinor: "مبلغ الدفعة",
   approvedBomRuleSetId: "نسخة قواعد المواد",
@@ -106,6 +120,9 @@ const FIELD_LABELS: Record<string, string> = {
 
 const MONEY_FIELDS = new Set([
   "acceptedTotalMinor",
+  "contractTotalMinor",
+  "confirmedPaidMinor",
+  "requiredAdvanceMinor",
   "amountMinor",
   "draftTotalMinor",
   "paidTotalMinor",

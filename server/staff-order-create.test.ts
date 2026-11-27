@@ -455,6 +455,30 @@ describe("orders.create staff authorization", () => {
     expect(state.doorInserts).toHaveLength(before);
   });
 
+  it("phase 2: stores the contract total in exact halalas and audits it with the creation", async () => {
+    const created = await caller(identity(["sales_person"], 41)).orders.create({
+      ...orderInput,
+      contractTotalMinor: "1250050",
+    });
+    expect(created.success).toBe(true);
+    expect(state.doorInserts[0]?.contractTotalMinor).toBe(1250050n);
+    expect(state.audits[0]).toMatchObject({ afterJson: { contractTotalMinor: "1250050" } });
+    await expect(
+      caller(identity(["sales_person"], 41)).orders.create({ ...orderInput, contractTotalMinor: "12.5" })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("phase 2: only a coordinator may record an advance with the order, and only with a contract total", async () => {
+    const payment = { amountMinor: "1000", idempotencyKey: "3fa85f64-5717-4562-b3fc-2c963f66afa6" };
+    await expect(
+      caller(identity(["sales_person"], 41)).orders.create({ ...orderInput, contractTotalMinor: "5000", initialPayment: payment })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      caller(identity(["sales_coordinator"], 42)).orders.create({ ...orderInput, initialPayment: payment })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.doorInserts).toHaveLength(0);
+  });
+
   it("emits notification and email only after the creation transaction commits", async () => {
     await caller(identity(["sales_coordinator"], 42)).orders.create(orderInput);
     expect(state.sideEffects).toEqual([

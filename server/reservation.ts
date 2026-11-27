@@ -3,6 +3,7 @@ import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../drizzle/schema.js";
 import {
   AdvancePaymentError,
+  readPaymentTotals,
   requiredAdvanceMinor,
   type AdvanceTx,
 } from "./advance-payment.js";
@@ -229,20 +230,13 @@ export async function withReservationAllocator<T>(
   }
 }
 
+/** Admin-confirmed payments only (phase 2). Unconfirmed money never satisfies the advance. */
 async function paidMinor(reader: AdvanceTx, orderId: number): Promise<bigint> {
-  const rows = await reader
-    .select({ amountMinor: schema.orderPayments.amountMinor })
-    .from(schema.orderPayments)
-    .where(eq(schema.orderPayments.doorOrderId, orderId));
-  let total = 0n;
-  for (const row of rows) {
-    const amount = typeof row.amountMinor === "bigint" ? row.amountMinor : null;
-    if (amount == null || amount <= 0n) {
-      throw new ReservationError("CONFLICT", "دفعة غير صالحة");
-    }
-    total += amount;
+  const totals = await readPaymentTotals(reader, orderId);
+  if (totals == null) {
+    throw new ReservationError("CONFLICT", "دفعة غير صالحة");
   }
-  return total;
+  return totals.confirmedMinor;
 }
 
 async function policyBps(reader: AdvanceTx, policyId: number): Promise<number | null> {

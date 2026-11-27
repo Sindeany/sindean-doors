@@ -20,6 +20,8 @@ export type CanonicalFactoryOrderInput = {
   notes: string | null;
   /** Sales may set normal or urgent. vip is not accepted on this path. */
   priority: "normal" | "urgent";
+  /** Phase 2: contract total in halalas, editable until approval. Null when not given. */
+  contractTotalMinor?: bigint | null;
 };
 
 type CreateTx = Pick<MySql2Database<typeof schema>, "insert" | "select" | "update">;
@@ -64,6 +66,7 @@ export async function insertCanonicalFactoryOrder(
     canonicalNumber,
     commercialStatus: "draft",
     materialState: "not_started",
+    contractTotalMinor: input.contractTotalMinor ?? null,
     createdAt: now,
     updatedAt: now,
   });
@@ -81,6 +84,7 @@ export async function insertCanonicalFactoryOrder(
       commercialStatus: "draft",
       materialState: "not_started",
       priority: input.priority,
+      ...(input.contractTotalMinor != null ? { contractTotalMinor: input.contractTotalMinor.toString() } : {}),
     },
   });
   return { id: orderId, canonicalNumber };

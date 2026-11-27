@@ -5,7 +5,10 @@ import {
   CANONICAL_UUID_PATTERN,
   IDEMPOTENCY_KEY_INVALID,
   coercePositiveMinor,
+  confirmOrderPayment,
   publishAdvancePolicy,
+  readPendingConfirmations,
+  setOrderContractTotal,
   readAdvanceEligibility,
   readPaymentDesk,
   readPaymentWorklist,
@@ -137,6 +140,43 @@ export const advanceRouter = router({
     .query(async ({ input }) => {
       try {
         return await readAdvanceEligibility(db, input.orderId);
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+  /** Contract total before approval (editable, audited, never below recorded payments). */
+  setContractTotal: requireAnyStaffRole(["sales_coordinator", "admin"])
+    .input(z.object({ orderId, contractTotalMinor: positiveMinor }).strict())
+    .mutation(async ({ input, ctx }) => {
+      try {
+        return await setOrderContractTotal(ctx.staff.userId, input.orderId, input.contractTotalMinor);
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
+  /** Admin payment desk: recorded payments waiting for confirmation. */
+  pendingConfirmations: requireStaffRole("admin").query(async () => {
+    try {
+      return { rows: await readPendingConfirmations(db) };
+    } catch (error) {
+      rethrow(error);
+    }
+  }),
+
+  /** Admin confirms one recorded payment. Idempotent per payment. */
+  confirmPayment: requireStaffRole("admin")
+    .input(
+      z
+        .object({
+          paymentId: z.number().int().positive(),
+          note: z.string().trim().max(500).optional(),
+        })
+        .strict()
+    )
+    .mutation(async ({ input, ctx }) => {
+      try {
+        return await confirmOrderPayment(ctx.staff.userId, input.paymentId, input.note);
       } catch (error) {
         rethrow(error);
       }

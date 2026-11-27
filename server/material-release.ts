@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "../drizzle/schema.js";
-import { AdvancePaymentError, requiredAdvanceMinor } from "./advance-payment.js";
+import { AdvancePaymentError, readPaymentTotals, requiredAdvanceMinor } from "./advance-payment.js";
 import { BOM_SNAPSHOT_CREATED_EVENT } from "./bom-rules.js";
 import {
   ReservationError,
@@ -97,17 +97,11 @@ function isoDate(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
+/** Admin-confirmed payments only (phase 2). */
 async function paidMinor(tx: ReservationTx, orderId: number): Promise<bigint> {
-  const rows = await tx
-    .select({ amountMinor: schema.orderPayments.amountMinor })
-    .from(schema.orderPayments)
-    .where(eq(schema.orderPayments.doorOrderId, orderId));
-  let total = 0n;
-  for (const row of rows) {
-    if (typeof row.amountMinor !== "bigint" || row.amountMinor <= 0n) conflict("دفعة غير صالحة");
-    total += row.amountMinor;
-  }
-  return total;
+  const totals = await readPaymentTotals(tx, orderId);
+  if (totals == null) conflict("دفعة غير صالحة");
+  return totals.confirmedMinor;
 }
 
 async function releaseByOrder(tx: ReservationTx, orderId: number): Promise<ReleaseRow | null> {

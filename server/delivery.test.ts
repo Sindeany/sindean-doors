@@ -153,6 +153,7 @@ describe("recordDelivery domain engine", () => {
                 })),
                 then: (resolve: any) => {
                   if (tableName === "order_payments") return resolve(payments);
+                  if (tableName === "order_payment_confirmations") return resolve(payments.map((p: any) => ({ paymentId: p.id })));
                   if (tableName === "work_orders") return resolve(workOrders);
                   if (tableName === "deliveries") return resolve(existingDeliveries);
                   if (tableName === "order_doors") return resolve(doors);
@@ -758,7 +759,8 @@ describe("readOrderDeliveryStatus query", () => {
                 })
               ),
               then: (resolve: any) => {
-                if (tableName === "order_payments") return resolve([{ amountMinor: "200000" }]);
+                if (tableName === "order_payments") return resolve([{ id: 1, amountMinor: "200000" }]);
+                if (tableName === "order_payment_confirmations") return resolve([{ paymentId: 1 }]);
                 if (tableName === "work_orders") return resolve([{ id: 1, woNumber: "WO-1", status: "completed" }]);
                 if (tableName === "order_doors") return resolve(doors);
                 if (tableName === "delivery_doors") return resolve(deliveryDoors);
@@ -865,7 +867,8 @@ describe("readOrderDeliveryStatus query", () => {
                 })
               ),
               then: (resolve: any) => {
-                if (tableName === "order_payments") return resolve([{ amountMinor: "200000" }]);
+                if (tableName === "order_payments") return resolve([{ id: 1, amountMinor: "200000" }]);
+                if (tableName === "order_payment_confirmations") return resolve([{ paymentId: 1 }]);
                 if (tableName === "work_orders") return resolve([{ id: 1, woNumber: "WO-1", status: "completed" }]);
                 if (tableName === "order_doors") {
                   return resolve([

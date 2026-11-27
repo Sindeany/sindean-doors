@@ -159,6 +159,13 @@ export const STAFF_DESKS: readonly StaffDeskDefinition[] = [
     requiresAdminSession: true,
   },
   {
+    id: "payment-confirmations",
+    group: "management",
+    labelAr: "تأكيد الدفعات",
+    path: "/admin/orders/payment-confirmations",
+    allow: canOpenFactorySettings,
+  },
+  {
     id: "factory-settings",
     group: "management",
     labelAr: "إعدادات المصنع",

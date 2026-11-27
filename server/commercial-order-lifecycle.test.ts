@@ -162,7 +162,13 @@ function orderTx() {
                         ? "bom_rules"
                         : table === schema.inventoryItems
                           ? "inventory_items"
-                          : "other";
+                          : table === schema.orderPayments
+                            ? "order_payments"
+                            : table === schema.orderPaymentConfirmations
+                              ? "order_payment_confirmations"
+                              : table === schema.advancePolicies
+                                ? "advance_policies"
+                                : "other";
           state.touched.push(`select:${tableName}`);
           return {
             where(clause: unknown) {
@@ -574,6 +580,10 @@ describe("commercial lifecycle authorization", () => {
           "select:bom_rule_sets",
           "select:bom_rules",
           "select:inventory_items",
+          // Phase 2: approval reads the money it shows and enforces (payments, confirmations, policy).
+          "select:order_payments",
+          "select:order_payment_confirmations",
+          "select:advance_policies",
         ].includes(entry)
       )
     ).toBe(true);

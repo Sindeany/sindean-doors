@@ -210,11 +210,17 @@ describe("B: payment worklist classification", () => {
     expect(paymentWorklistAction({ ...base, acceptedTotalMinor: null, materialState: "fully_reserved" })).toBeNull();
   });
 
-  it("asks to record a payment only for an approved order with an open balance", () => {
+  it("asks to record a payment for an open order with an open balance (phase 2: also during review)", () => {
     expect(paymentWorklistAction(base)).toBe("record_payment");
     expect(paymentWorklistAction({ ...base, paid: 60_000n })).toBe("record_payment");
     expect(paymentWorklistAction({ ...base, paid: 100_000n })).toBeNull();
-    expect(paymentWorklistAction({ ...base, commercialStatus: "admin_review" })).toBeNull();
+    expect(paymentWorklistAction({ ...base, commercialStatus: "admin_review" })).toBe("record_payment");
+    expect(paymentWorklistAction({ ...base, commercialStatus: "rejected" })).toBeNull();
+    expect(paymentWorklistAction({ ...base, commercialStatus: "cancelled" })).toBeNull();
+    // Before approval the contract total is the ceiling.
+    expect(
+      paymentWorklistAction({ ...base, commercialStatus: "draft", acceptedTotalMinor: null, contractTotalMinor: 100_000n })
+    ).toBe("record_payment");
   });
 
   it("surfaces unverifiable or contradictory money instead of hiding the order", () => {

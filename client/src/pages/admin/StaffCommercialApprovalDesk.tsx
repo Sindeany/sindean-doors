@@ -533,6 +533,47 @@ export default function StaffCommercialApprovalDesk() {
                           </div>
                         )}
 
+                        {activeOrder.money && (
+                          <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2" data-testid="approval-money">
+                            <div className="font-bold text-slate-900">المبالغ قبل الاعتماد</div>
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                              <div>
+                                <div className="text-[11px] text-slate-500">الإجمالي</div>
+                                <div className="font-mono font-bold">{formatMinorAsSar(activeOrder.money.totalMinor)} ر.س</div>
+                              </div>
+                              <div>
+                                <div className="text-[11px] text-slate-500">المدفوع المؤكد</div>
+                                <div className="font-mono font-bold text-emerald-700">{formatMinorAsSar(activeOrder.money.confirmedMinor)} ر.س</div>
+                              </div>
+                              <div>
+                                <div className="text-[11px] text-slate-500">غير مؤكد</div>
+                                <div className="font-mono font-bold text-amber-700">{formatMinorAsSar(activeOrder.money.unconfirmedMinor)} ر.س</div>
+                              </div>
+                              <div>
+                                <div className="text-[11px] text-slate-500">المطلوب حسب سياسة الدفعة المقدمة</div>
+                                <div className="font-mono font-bold">
+                                  {activeOrder.money.requiredAdvanceMinor == null
+                                    ? "لا توجد سياسة"
+                                    : `${formatMinorAsSar(activeOrder.money.requiredAdvanceMinor)} ر.س`}
+                                </div>
+                              </div>
+                            </div>
+                            {!activeOrder.money.advanceSatisfied && (
+                              <div
+                                className={`text-[11px] font-bold rounded p-1.5 ${
+                                  activeOrder.approvalAdvanceGate === "block"
+                                    ? "bg-rose-50 text-rose-800 border border-rose-200"
+                                    : "bg-amber-50 text-amber-800 border border-amber-200"
+                                }`}
+                              >
+                                {activeOrder.approvalAdvanceGate === "block"
+                                  ? `لا يمكن الاعتماد: ${activeOrder.money.advanceShortfallReason ?? ""}`
+                                  : `تنبيه: ${activeOrder.money.advanceShortfallReason ?? ""}`}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {/* Accepted Total Status */}
                         <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-100">
                           <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
@@ -623,6 +664,7 @@ export default function StaffCommercialApprovalDesk() {
                                   isBusy ||
                                   !isAdmin ||
                                   (bomRequiredForApproval && !activeOrder.bomReadiness?.ready) ||
+                                  (activeOrder.approvalAdvanceGate === "block" && activeOrder.money?.advanceSatisfied === false) ||
                                   (activeOrder.manufacturingProblems?.length ?? 0) > 0
                                 }
                                 title={

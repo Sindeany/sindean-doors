@@ -42,6 +42,18 @@ import { db, pool } from "./db.js";
  *
  * Eligibility is derived. It does not approve, reserve, or release material.
  * Missing accepted total or missing current policy fails closed.
+ *
+ * Phase 2 (supersedes the approval-only rule above for recording):
+ *  - A coordinator records a payment from draft through approval and after it. Rejected,
+ *    cancelled and legacy orders are refused. The cap is the contract total before approval
+ *    (contract_total_minor) and the accepted total after it; every recorded payment, confirmed
+ *    or not, counts against the cap.
+ *  - A recorded payment is UNCONFIRMED until an admin confirms it in order_payment_confirmations
+ *    (one row per payment, insert-only). order_payments is never modified.
+ *  - "Paid" for advance eligibility, reservation, material release, commercial release and delivery
+ *    is the CONFIRMED sum only (sumConfirmedPayments). Unconfirmed money is shown apart.
+ *  - The contract total is typed with the order and editable until approval, never below the
+ *    payments already recorded. Approval copies it into accepted_total_minor.
  */
 
 export const ADVANCE_POLICY_LOCK = "sindian_advance_policy_publish";
@@ -50,6 +62,16 @@ const ADVANCE_POLICY_LOCK_TIMEOUT_SECONDS = 15;
 export const ADVANCE_POLICY_PUBLISHED_EVENT = "advance.policy.published";
 export const ACCEPTED_TOTAL_SET_EVENT = "order.accepted_total.set";
 export const PAYMENT_RECORDED_EVENT = "order.payment.recorded";
+export const PAYMENT_CONFIRMED_EVENT = "order.payment.confirmed";
+export const CONTRACT_TOTAL_SET_EVENT = "order.contract_total.set";
+export const PAYMENT_REQUIRES_OPEN_ORDER =
+  "لا يمكن تسجيل دفعة على طلب مرفوض أو ملغى أو خارج دورة الاعتماد.";
+export const PAYMENT_REQUIRES_TOTAL =
+  "حدد الإجمالي التعاقدي للطلب قبل تسجيل الدفعة.";
+export const CONTRACT_TOTAL_LOCKED =
+  "الإجمالي التعاقدي يُعدَّل حتى الاعتماد فقط، وبعده يُقفل.";
+export const CONTRACT_TOTAL_BELOW_PAYMENTS =
+  "الإجمالي التعاقدي أقل من مجموع الدفعات المسجلة على الطلب.";
 export const CONFIRMED_PAYMENT_REQUIRES_APPROVAL =
   "لا يمكن تسجيل دفعة مؤكدة قبل الاعتماد التجاري النهائي للطلب وربط نسخة قواعد المواد.";
 export const CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL =
@@ -85,6 +107,8 @@ const BPS_DIVISOR = 10000n;
 
 const ACCEPTED_TOTAL_MATERIAL_STATES = new Set(["not_started", "pending_materials"]);
 const CLOSED_COMMERCIAL_STATUSES = new Set(["rejected", "cancelled"]);
+const PAYMENT_OPEN_STATUSES = new Set(["draft", "coordinator_review", "admin_review", "approved"]);
+const PRE_APPROVAL_STATUSES = new Set(["draft", "coordinator_review", "admin_review"]);
 
 export class AdvancePaymentError extends Error {
   readonly code: "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST";
@@ -134,6 +158,7 @@ type OrderMoneyRow = {
 
 type PaymentOrderRow = OrderMoneyRow & {
   approvedBomRuleSetId: number | null;
+  contractTotalMinor?: bigint | null;
 };
 
 function insertIdOf(result: unknown): number {
@@ -311,12 +336,30 @@ async function lockPaymentOrder(tx: AdvanceTx, orderId: number): Promise<Payment
       materialState: schema.doorOrders.materialState,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
       approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+      contractTotalMinor: schema.doorOrders.contractTotalMinor,
     })
     .from(schema.doorOrders)
     .where(eq(schema.doorOrders.id, orderId))
     .for("update")
     .limit(1);
   return order ?? null;
+}
+
+/** Phase 2 recording gate: an open lifecycle order (draft, review or approved). */
+function assertPaymentRecordingAllowed(order: PaymentOrderRow): void {
+  if (!order.canonicalNumber || order.commercialStatus == null || !PAYMENT_OPEN_STATUSES.has(order.commercialStatus)) {
+    throw new AdvancePaymentError("CONFLICT", PAYMENT_REQUIRES_OPEN_ORDER);
+  }
+}
+
+/** The ceiling for recorded money: accepted total once fixed, the contract total before that. */
+export function paymentCapTotal(order: { acceptedTotalMinor: unknown; contractTotalMinor?: unknown }): bigint | null {
+  for (const raw of [order.acceptedTotalMinor, order.contractTotalMinor]) {
+    if (raw == null) continue;
+    const parsed = parseExactMinor(raw);
+    return parsed != null && parsed > 0n && parsed <= MAX_SIGNED_BIGINT ? parsed : null;
+  }
+  return null;
 }
 
 function assertLifecycleOrder(order: OrderMoneyRow, blockedCommercial: boolean): void {
@@ -608,10 +651,14 @@ export async function recordConfirmedPayment(
         throw new AdvancePaymentError("CONFLICT", IDEMPOTENCY_PAYLOAD_MISMATCH);
       }
 
-      await assertConfirmedPaymentAllowed(tx, order);
-      const acceptedTotalMinor = requirePositiveAcceptedTotal(order.acceptedTotalMinor);
-      const alreadyPaid = await readConfirmedPaidMinor(tx, order.id);
-      if (alreadyPaid > acceptedTotalMinor || amountMinor > acceptedTotalMinor - alreadyPaid) {
+      assertPaymentRecordingAllowed(order);
+      const capTotal = paymentCapTotal(order);
+      if (capTotal == null) {
+        throw new AdvancePaymentError("CONFLICT", PAYMENT_REQUIRES_TOTAL);
+      }
+      // Every recorded payment, confirmed or not, counts against the ceiling.
+      const alreadyRecorded = await readRecordedPaidMinor(tx, order.id);
+      if (alreadyRecorded > capTotal || amountMinor > capTotal - alreadyRecorded) {
         throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_EXCEEDS_BALANCE);
       }
 
@@ -639,6 +686,8 @@ export async function recordConfirmedPayment(
           paymentId,
           amountMinor: minorToString(amountMinor),
           idempotencyKey,
+          confirmed: false,
+          commercialStatus: order.commercialStatus,
         },
       });
 
@@ -729,19 +778,63 @@ async function readConfirmedPaidMinor(reader: AdvanceTx, orderId: number): Promi
   return paid;
 }
 
-async function sumConfirmedPayments(reader: AdvanceTx, orderId: number): Promise<bigint | null> {
+async function readRecordedPaidMinor(reader: AdvanceTx, orderId: number): Promise<bigint> {
+  const totals = await readPaymentTotals(reader, orderId);
+  if (totals == null) {
+    throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_SUM_UNVERIFIED);
+  }
+  return totals.recordedMinor;
+}
+
+export type PaymentTotals = {
+  /** Confirmed by an admin. The only amount that counts as "paid". */
+  confirmedMinor: bigint;
+  /** Recorded by a coordinator and not yet confirmed. */
+  unconfirmedMinor: bigint;
+  /** confirmed + unconfirmed: the amount that counts against the order's ceiling. */
+  recordedMinor: bigint;
+  confirmedPaymentIds: Set<number>;
+};
+
+/**
+ * Splits an order's recorded payments into confirmed and unconfirmed. Null when any stored amount
+ * is not a valid positive integer (fail closed, same rule as before phase 2).
+ */
+export async function readPaymentTotals(reader: AdvanceTx, orderId: number): Promise<PaymentTotals | null> {
   const rows = await reader
-    .select({ amountMinor: schema.orderPayments.amountMinor })
+    .select({ id: schema.orderPayments.id, amountMinor: schema.orderPayments.amountMinor })
     .from(schema.orderPayments)
     .where(eq(schema.orderPayments.doorOrderId, orderId));
-  let total = 0n;
+  const confirmations = rows.length
+    ? await reader
+        .select({ paymentId: schema.orderPaymentConfirmations.paymentId })
+        .from(schema.orderPaymentConfirmations)
+        .where(eq(schema.orderPaymentConfirmations.doorOrderId, orderId))
+    : [];
+  const confirmedIds = new Set(
+    (Array.isArray(confirmations) ? confirmations : []).map((row) => Number(row.paymentId))
+  );
+  let confirmed = 0n;
+  let unconfirmed = 0n;
   for (const row of rows) {
     const amount = parseExactMinor(row.amountMinor);
     if (amount == null || amount <= 0n) return null;
-    total += amount;
-    if (total > MAX_SIGNED_BIGINT) return null;
+    if (confirmedIds.has(Number(row.id))) confirmed += amount;
+    else unconfirmed += amount;
+    if (confirmed + unconfirmed > MAX_SIGNED_BIGINT) return null;
   }
-  return total;
+  return {
+    confirmedMinor: confirmed,
+    unconfirmedMinor: unconfirmed,
+    recordedMinor: confirmed + unconfirmed,
+    confirmedPaymentIds: confirmedIds,
+  };
+}
+
+/** Admin-confirmed payments only. This is "paid" everywhere a decision depends on money. */
+async function sumConfirmedPayments(reader: AdvanceTx, orderId: number): Promise<bigint | null> {
+  const totals = await readPaymentTotals(reader, orderId);
+  return totals == null ? null : totals.confirmedMinor;
 }
 
 export async function readAdvanceEligibility(
@@ -843,6 +936,319 @@ export async function readAdvanceEligibility(
   };
 }
 
+// ── Phase 2: admin confirmation, contract total, approval money view ─────────
+
+export type PaymentConfirmationReceipt = {
+  paymentId: number;
+  orderId: number;
+  canonicalNumber: string | null;
+  amountMinor: string;
+  replayed: boolean;
+};
+
+/**
+ * Admin confirms one recorded payment. Lock order: door_orders, then the payment, then the
+ * confirmation key. A second confirmation of the same payment is a replay (no new row, no audit).
+ */
+export async function confirmOrderPayment(
+  actorStaffUserId: number,
+  paymentId: number,
+  noteInput: string | null | undefined,
+  now = Date.now()
+): Promise<PaymentConfirmationReceipt> {
+  requireActor(actorStaffUserId);
+  if (!Number.isInteger(paymentId) || paymentId <= 0) {
+    throw new AdvancePaymentError("BAD_REQUEST", "رقم الدفعة غير صالح");
+  }
+  const note = typeof noteInput === "string" && noteInput.trim() ? noteInput.trim().slice(0, 500) : null;
+  try {
+    return await db.transaction(async (tx) => {
+      const [peek] = await tx
+        .select({ doorOrderId: schema.orderPayments.doorOrderId })
+        .from(schema.orderPayments)
+        .where(eq(schema.orderPayments.id, paymentId))
+        .limit(1);
+      if (!peek) throw new AdvancePaymentError("NOT_FOUND", "الدفعة غير موجودة");
+      const order = await lockOrder(tx, peek.doorOrderId);
+      if (!order) throw new AdvancePaymentError("NOT_FOUND", "الطلب غير موجود");
+      const [payment] = await tx
+        .select({
+          id: schema.orderPayments.id,
+          doorOrderId: schema.orderPayments.doorOrderId,
+          amountMinor: schema.orderPayments.amountMinor,
+          reference: schema.orderPayments.reference,
+        })
+        .from(schema.orderPayments)
+        .where(eq(schema.orderPayments.id, paymentId))
+        .for("update")
+        .limit(1);
+      if (!payment || payment.doorOrderId !== order.id) {
+        throw new AdvancePaymentError("CONFLICT", "تغير ارتباط الدفعة بالطلب أثناء المعالجة");
+      }
+      const amount = parseExactMinor(payment.amountMinor);
+      if (amount == null || amount <= 0n) {
+        throw new AdvancePaymentError("CONFLICT", CONFIRMED_PAYMENT_SUM_UNVERIFIED);
+      }
+      const [existing] = await tx
+        .select({ id: schema.orderPaymentConfirmations.id })
+        .from(schema.orderPaymentConfirmations)
+        .where(
+          and(
+            eq(schema.orderPaymentConfirmations.doorOrderId, order.id),
+            eq(schema.orderPaymentConfirmations.paymentId, payment.id)
+          )
+        )
+        .for("update")
+        .limit(1);
+      if (existing) {
+        return {
+          paymentId: payment.id,
+          orderId: order.id,
+          canonicalNumber: order.canonicalNumber,
+          amountMinor: minorToString(amount),
+          replayed: true,
+        };
+      }
+      await tx.insert(schema.orderPaymentConfirmations).values({
+        paymentId: payment.id,
+        doorOrderId: order.id,
+        confirmedByStaffUserId: actorStaffUserId,
+        confirmedAt: now,
+        note,
+        createdAt: now,
+      });
+      await tx.insert(schema.auditEvents).values({
+        eventType: PAYMENT_CONFIRMED_EVENT,
+        entityType: "door_order",
+        entityId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        actorStaffUserId,
+        occurredAt: now,
+        beforeJson: { paymentId: payment.id, confirmed: false },
+        afterJson: {
+          paymentId: payment.id,
+          amountMinor: minorToString(amount),
+          confirmed: true,
+          ...(note ? { notes: note } : {}),
+        },
+      });
+      return {
+        paymentId: payment.id,
+        orderId: order.id,
+        canonicalNumber: order.canonicalNumber,
+        amountMinor: minorToString(amount),
+        replayed: false,
+      };
+    });
+  } catch (error) {
+    rethrowAdvance(error);
+  }
+}
+
+/**
+ * Sets or changes the contract total of an order that is not yet approved. Never below what is
+ * already recorded. Each change is audited with before/after. After approval the total is locked
+ * (it lives on in accepted_total_minor, which a trigger keeps immutable).
+ */
+export async function setOrderContractTotalInTx(
+  tx: AdvanceTx,
+  actorStaffUserId: number,
+  orderId: number,
+  contractTotalMinorInput: unknown,
+  now = Date.now()
+): Promise<{ applied: boolean; orderId: number; contractTotalMinor: string }> {
+  requireActor(actorStaffUserId);
+  const contractTotalMinor = coercePositiveMinor(contractTotalMinorInput);
+  const [order] = await tx
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      commercialStatus: schema.doorOrders.commercialStatus,
+      acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      contractTotalMinor: schema.doorOrders.contractTotalMinor,
+    })
+    .from(schema.doorOrders)
+    .where(eq(schema.doorOrders.id, orderId))
+    .for("update")
+    .limit(1);
+  if (!order) throw new AdvancePaymentError("NOT_FOUND", "الطلب غير موجود");
+  if (!order.canonicalNumber || order.commercialStatus == null) {
+    throw new AdvancePaymentError("CONFLICT", "هذا الطلب ليس على دورة الاعتماد التجارية");
+  }
+  if (!PRE_APPROVAL_STATUSES.has(order.commercialStatus) || order.acceptedTotalMinor != null) {
+    throw new AdvancePaymentError("CONFLICT", CONTRACT_TOTAL_LOCKED);
+  }
+  const current = order.contractTotalMinor == null ? null : parseExactMinor(order.contractTotalMinor);
+  if (current === contractTotalMinor) {
+    return { applied: false, orderId: order.id, contractTotalMinor: minorToString(contractTotalMinor) };
+  }
+  const recorded = await readRecordedPaidMinor(tx, order.id);
+  if (contractTotalMinor < recorded) {
+    throw new AdvancePaymentError("CONFLICT", CONTRACT_TOTAL_BELOW_PAYMENTS);
+  }
+  await tx
+    .update(schema.doorOrders)
+    .set({ contractTotalMinor, updatedAt: now })
+    .where(eq(schema.doorOrders.id, order.id));
+  await tx.insert(schema.auditEvents).values({
+    eventType: CONTRACT_TOTAL_SET_EVENT,
+    entityType: "door_order",
+    entityId: order.id,
+    canonicalNumber: order.canonicalNumber,
+    actorStaffUserId,
+    occurredAt: now,
+    beforeJson: { contractTotalMinor: current == null ? null : minorToString(current) },
+    afterJson: { contractTotalMinor: minorToString(contractTotalMinor) },
+  });
+  return { applied: true, orderId: order.id, contractTotalMinor: minorToString(contractTotalMinor) };
+}
+
+export async function setOrderContractTotal(
+  actorStaffUserId: number,
+  orderId: number,
+  contractTotalMinorInput: unknown,
+  now = Date.now()
+): Promise<{ applied: boolean; orderId: number; contractTotalMinor: string }> {
+  try {
+    return await db.transaction((tx) =>
+      setOrderContractTotalInTx(tx, actorStaffUserId, orderId, contractTotalMinorInput, now)
+    );
+  } catch (error) {
+    rethrowAdvance(error);
+  }
+}
+
+export type ApprovalMoneyView = {
+  /** accepted total once fixed, otherwise the contract total. Null when neither is set. */
+  totalMinor: string | null;
+  totalSource: "accepted" | "contract" | null;
+  confirmedMinor: string | null;
+  unconfirmedMinor: string | null;
+  requiredAdvanceBps: number | null;
+  requiredAdvanceMinor: string | null;
+  /** True when no advance is required (no policy) or the confirmed amount reaches it. */
+  advanceSatisfied: boolean;
+  /** Arabic line explaining why the advance is not satisfied; null when it is. */
+  advanceShortfallReason: string | null;
+};
+
+/**
+ * Money facts the admin sees before approving, and the same facts approval enforces when
+ * approvalAdvanceGate = block. No current policy means no advance requirement.
+ */
+export async function readApprovalMoney(
+  reader: AdvanceTx,
+  order: { id: number; acceptedTotalMinor: unknown; contractTotalMinor?: unknown }
+): Promise<ApprovalMoneyView> {
+  const accepted = order.acceptedTotalMinor == null ? null : parseExactMinor(order.acceptedTotalMinor);
+  const total = paymentCapTotal(order);
+  const totalSource: ApprovalMoneyView["totalSource"] =
+    total == null ? null : accepted != null ? "accepted" : "contract";
+  const totals = await readPaymentTotals(reader, order.id);
+  const [policy] = await reader
+    .select({ id: schema.advancePolicies.id, requiredAdvanceBps: schema.advancePolicies.requiredAdvanceBps })
+    .from(schema.advancePolicies)
+    .where(eq(schema.advancePolicies.isCurrent, 1))
+    .limit(1);
+  const base = {
+    totalMinor: total == null ? null : minorToString(total),
+    totalSource,
+    confirmedMinor: totals ? minorToString(totals.confirmedMinor) : null,
+    unconfirmedMinor: totals ? minorToString(totals.unconfirmedMinor) : null,
+    requiredAdvanceBps: policy?.requiredAdvanceBps ?? null,
+  };
+  if (totals == null) {
+    return { ...base, requiredAdvanceMinor: null, advanceSatisfied: false, advanceShortfallReason: CONFIRMED_PAYMENT_SUM_UNVERIFIED };
+  }
+  if (!policy || policy.requiredAdvanceBps === 0) {
+    return { ...base, requiredAdvanceMinor: policy ? "0" : null, advanceSatisfied: true, advanceShortfallReason: null };
+  }
+  if (total == null) {
+    return {
+      ...base,
+      requiredAdvanceMinor: null,
+      advanceSatisfied: false,
+      advanceShortfallReason: "لم يُحدد الإجمالي التعاقدي، فلا يمكن حساب الدفعة المقدمة المطلوبة",
+    };
+  }
+  const required = requiredAdvanceMinor(total, policy.requiredAdvanceBps);
+  const satisfied = totals.confirmedMinor >= required;
+  return {
+    ...base,
+    requiredAdvanceMinor: minorToString(required),
+    advanceSatisfied: satisfied,
+    advanceShortfallReason: satisfied
+      ? null
+      : `الدفعة المقدمة المؤكدة (${formatMinorPlain(totals.confirmedMinor)}) أقل من المطلوب (${formatMinorPlain(required)})`,
+  };
+}
+
+function formatMinorPlain(value: bigint): string {
+  const whole = value / 100n;
+  const fraction = (value % 100n).toString().padStart(2, "0");
+  return `${whole.toString()}.${fraction} ر.س`;
+}
+
+export type PendingConfirmationRow = {
+  paymentId: number;
+  orderId: number;
+  canonicalNumber: string | null;
+  customerName: string;
+  commercialStatus: string | null;
+  amountMinor: string | null;
+  reference: string | null;
+  recordedByStaffUserId: number;
+  receivedAt: number;
+};
+
+/** Admin payment desk: every recorded payment that has no confirmation yet, oldest first. */
+export async function readPendingConfirmations(reader: AdvanceTx): Promise<PendingConfirmationRow[]> {
+  const payments = await reader
+    .select({
+      id: schema.orderPayments.id,
+      doorOrderId: schema.orderPayments.doorOrderId,
+      amountMinor: schema.orderPayments.amountMinor,
+      reference: schema.orderPayments.reference,
+      recordedByStaffUserId: schema.orderPayments.recordedByStaffUserId,
+      receivedAt: schema.orderPayments.receivedAt,
+    })
+    .from(schema.orderPayments)
+    .orderBy(schema.orderPayments.receivedAt, schema.orderPayments.id);
+  if (payments.length === 0) return [];
+  const confirmed = await reader
+    .select({ paymentId: schema.orderPaymentConfirmations.paymentId })
+    .from(schema.orderPaymentConfirmations);
+  const confirmedIds = new Set(confirmed.map((row) => Number(row.paymentId)));
+  const pending = payments.filter((payment) => !confirmedIds.has(payment.id));
+  if (pending.length === 0) return [];
+  const orderIds = [...new Set(pending.map((payment) => payment.doorOrderId))];
+  const orders = await reader
+    .select({
+      id: schema.doorOrders.id,
+      canonicalNumber: schema.doorOrders.canonicalNumber,
+      customerName: schema.doorOrders.customerName,
+      commercialStatus: schema.doorOrders.commercialStatus,
+    })
+    .from(schema.doorOrders)
+    .where(inArray(schema.doorOrders.id, orderIds));
+  const orderById = new Map(orders.map((order) => [order.id, order]));
+  return pending.map((payment) => {
+    const order = orderById.get(payment.doorOrderId);
+    const amount = parseExactMinor(payment.amountMinor);
+    return {
+      paymentId: payment.id,
+      orderId: payment.doorOrderId,
+      canonicalNumber: order?.canonicalNumber ?? null,
+      customerName: order?.customerName ?? "",
+      commercialStatus: order?.commercialStatus ?? null,
+      amountMinor: amount != null && amount > 0n ? minorToString(amount) : null,
+      reference: payment.reference ?? null,
+      recordedByStaffUserId: payment.recordedByStaffUserId,
+      receivedAt: Number(payment.receivedAt),
+    };
+  });
+}
+
 // ── Staff payment desk (read only) ───────────────────────────────────────────
 
 export const PAYMENT_DESK_HISTORY_LIMIT = 100;
@@ -860,6 +1266,8 @@ export type PaymentDeskPayment = {
   amountMinor: string | null;
   reference: string | null;
   receivedAt: number;
+  /** True once an admin confirmed this payment. */
+  confirmed: boolean;
 };
 
 export type PaymentDeskView = {
@@ -870,8 +1278,14 @@ export type PaymentDeskView = {
   materialState: string;
   /** Null when no accepted total exists or the stored value is not a valid positive integer. */
   acceptedTotalMinor: string | null;
-  /** Null when the confirmed-payment sum cannot be verified. */
+  /** Admin-confirmed sum. Null when the payment sum cannot be verified. */
   totalPaidMinor: string | null;
+  /** Recorded but not yet confirmed by an admin. */
+  unconfirmedMinor: string | null;
+  /** Contract total typed with the order (editable until approval). */
+  contractTotalMinor: string | null;
+  canSetContractTotal: boolean;
+  setContractTotalBlockReason: string | null;
   /** Null unless the accepted total and the payment sum are both verified and consistent. */
   remainingMinor: string | null;
   /** True only when accepted total, payment sum, and their relation are all verified. */
@@ -928,6 +1342,7 @@ export async function readPaymentDesk(
       materialState: schema.doorOrders.materialState,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
       approvedBomRuleSetId: schema.doorOrders.approvedBomRuleSetId,
+      contractTotalMinor: schema.doorOrders.contractTotalMinor,
       totalPrice: schema.doorOrders.totalPrice,
       productName: schema.doorOrders.productName,
       totalDoors: schema.doorOrders.totalDoors,
@@ -942,8 +1357,10 @@ export async function readPaymentDesk(
     throw new AdvancePaymentError("NOT_FOUND", "الطلب غير موجود");
   }
 
-  // Full sum first: it is the authority for balances and never depends on the capped history.
-  const totalPaid = await sumConfirmedPayments(reader, order.id);
+  // Full sums first: they are the authority for balances and never depend on the capped history.
+  const totals = await readPaymentTotals(reader, order.id);
+  const totalPaid = totals == null ? null : totals.confirmedMinor;
+  const recorded = totals == null ? null : totals.recordedMinor;
   const historyRows = await reader
     .select({
       id: schema.orderPayments.id,
@@ -965,6 +1382,7 @@ export async function readPaymentDesk(
           amount != null && amount > 0n && amount <= MAX_SIGNED_BIGINT ? minorToString(amount) : null,
         reference: row.reference ?? null,
         receivedAt: Number(row.receivedAt),
+        confirmed: totals?.confirmedPaymentIds.has(row.id) ?? false,
       };
     });
 
@@ -982,25 +1400,35 @@ export async function readPaymentDesk(
     materialState: order.materialState,
     acceptedTotalMinor: order.acceptedTotalMinor,
     approvedBomRuleSetId: order.approvedBomRuleSetId,
+    contractTotalMinor: order.contractTotalMinor,
   };
+  const capTotal = paymentCapTotal(paymentOrder);
 
-  // Payment gate: the same approval/binding assertions recordConfirmedPayment runs under lock.
+  // Payment gate: the same assertions recordConfirmedPayment runs under lock.
   let recordPaymentBlockReason: string | null = null;
   try {
-    await assertConfirmedPaymentAllowed(reader, paymentOrder);
+    assertPaymentRecordingAllowed(paymentOrder);
   } catch (error) {
     if (!(error instanceof AdvancePaymentError)) throw error;
     recordPaymentBlockReason = error.message;
   }
-  if (recordPaymentBlockReason == null && accepted == null) {
-    recordPaymentBlockReason = CONFIRMED_PAYMENT_REQUIRES_ACCEPTED_TOTAL;
+  if (recordPaymentBlockReason == null && capTotal == null) {
+    recordPaymentBlockReason = PAYMENT_REQUIRES_TOTAL;
   }
-  if (recordPaymentBlockReason == null && totalPaid == null) {
+  if (recordPaymentBlockReason == null && recorded == null) {
     recordPaymentBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
   }
-  if (recordPaymentBlockReason == null && accepted != null && totalPaid != null) {
-    if (totalPaid > accepted) recordPaymentBlockReason = PAYMENT_DESK_PAID_EXCEEDS_TOTAL;
-    else if (totalPaid === accepted) recordPaymentBlockReason = PAYMENT_DESK_FULLY_PAID;
+  if (recordPaymentBlockReason == null && capTotal != null && recorded != null) {
+    if (recorded > capTotal) recordPaymentBlockReason = PAYMENT_DESK_PAID_EXCEEDS_TOTAL;
+    else if (recorded === capTotal) recordPaymentBlockReason = PAYMENT_DESK_FULLY_PAID;
+  }
+
+  // Contract-total gate: mirrors setOrderContractTotalInTx.
+  let setContractTotalBlockReason: string | null = null;
+  if (!order.commercialStatus || !PRE_APPROVAL_STATUSES.has(order.commercialStatus) || acceptedRaw != null) {
+    setContractTotalBlockReason = CONTRACT_TOTAL_LOCKED;
+  } else if (recorded == null) {
+    setContractTotalBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
   }
 
   // Accepted-total gate: mirrors setOrderAcceptedTotal for a first registration.
@@ -1014,6 +1442,10 @@ export async function readPaymentDesk(
   if (setAcceptedTotalBlockReason == null && acceptedRaw != null) {
     setAcceptedTotalBlockReason = ACCEPTED_TOTAL_ALREADY_SET;
   }
+  // Phase 2: before approval the coordinator edits the contract total instead; approval fixes it.
+  if (setAcceptedTotalBlockReason == null && order.commercialStatus && PRE_APPROVAL_STATUSES.has(order.commercialStatus)) {
+    setAcceptedTotalBlockReason = "قبل الاعتماد يُعدَّل الإجمالي التعاقدي، ويُثبَّت تلقائياً عند الاعتماد";
+  }
   if (
     setAcceptedTotalBlockReason == null &&
     !ACCEPTED_TOTAL_MATERIAL_STATES.has(order.materialState ?? "")
@@ -1024,7 +1456,7 @@ export async function readPaymentDesk(
     setAcceptedTotalBlockReason = CONFIRMED_PAYMENT_SUM_UNVERIFIED;
   }
 
-  const financialDataVerified = accepted != null && totalPaid != null && totalPaid <= accepted;
+  const financialDataVerified = capTotal != null && recorded != null && recorded <= capTotal;
 
   return {
     orderId: order.id,
@@ -1034,7 +1466,15 @@ export async function readPaymentDesk(
     materialState: order.materialState,
     acceptedTotalMinor: accepted != null ? minorToString(accepted) : null,
     totalPaidMinor: totalPaid != null ? minorToString(totalPaid) : null,
-    remainingMinor: financialDataVerified ? minorToString(accepted - totalPaid) : null,
+    unconfirmedMinor: totals != null ? minorToString(totals.unconfirmedMinor) : null,
+    contractTotalMinor:
+      order.contractTotalMinor != null && parseExactMinor(order.contractTotalMinor) != null
+        ? minorToString(parseExactMinor(order.contractTotalMinor) as bigint)
+        : null,
+    canSetContractTotal: setContractTotalBlockReason == null,
+    setContractTotalBlockReason,
+    remainingMinor:
+      financialDataVerified && capTotal != null && recorded != null ? minorToString(capTotal - recorded) : null,
     financialDataVerified,
     payments,
     paymentsTruncated: historyRows.length > PAYMENT_DESK_HISTORY_LIMIT,
@@ -1088,22 +1528,21 @@ export function paymentWorklistAction(input: {
   commercialStatus: string | null;
   materialState: string | null;
   acceptedTotalMinor: unknown;
+  /** Phase 2: the contract total typed before approval. */
+  contractTotalMinor?: unknown;
+  /** Every recorded payment (confirmed or not): what counts against the ceiling. */
   paid: bigint | null;
 }): PaymentWorklistAction | null {
-  const acceptedParsed = input.acceptedTotalMinor == null ? null : parseExactMinor(input.acceptedTotalMinor);
-  const accepted =
-    acceptedParsed != null && acceptedParsed > 0n && acceptedParsed <= MAX_SIGNED_BIGINT ? acceptedParsed : null;
-  if (
-    input.paid === null ||
-    (input.acceptedTotalMinor != null && accepted === null) ||
-    (accepted != null && input.paid > accepted)
-  ) {
+  const rawTotal = input.acceptedTotalMinor ?? input.contractTotalMinor ?? null;
+  const parsed = rawTotal == null ? null : parseExactMinor(rawTotal);
+  const total = parsed != null && parsed > 0n && parsed <= MAX_SIGNED_BIGINT ? parsed : null;
+  if (input.paid === null || (rawTotal != null && total === null) || (total != null && input.paid > total)) {
     return "verify_financials";
   }
-  if (accepted === null) {
+  if (total === null) {
     return ACCEPTED_TOTAL_MATERIAL_STATES.has(input.materialState ?? "") ? "set_accepted_total" : null;
   }
-  if (input.commercialStatus === "approved" && input.paid < accepted) return "record_payment";
+  if (PAYMENT_OPEN_STATUSES.has(input.commercialStatus ?? "") && input.paid < total) return "record_payment";
   return null;
 }
 
@@ -1127,6 +1566,7 @@ export async function readPaymentWorklist(
       commercialStatus: schema.doorOrders.commercialStatus,
       materialState: schema.doorOrders.materialState,
       acceptedTotalMinor: schema.doorOrders.acceptedTotalMinor,
+      contractTotalMinor: schema.doorOrders.contractTotalMinor,
       totalPrice: schema.doorOrders.totalPrice,
       updatedAt: schema.doorOrders.updatedAt,
     })
@@ -1172,10 +1612,12 @@ export async function readPaymentWorklist(
       commercialStatus: order.commercialStatus,
       materialState: order.materialState,
       acceptedTotalMinor: order.acceptedTotalMinor,
+      contractTotalMinor: order.contractTotalMinor,
       paid,
     });
     if (action === null) continue;
-    const acceptedParsed = order.acceptedTotalMinor == null ? null : parseExactMinor(order.acceptedTotalMinor);
+    const acceptedRaw = order.acceptedTotalMinor ?? order.contractTotalMinor ?? null;
+    const acceptedParsed = acceptedRaw == null ? null : parseExactMinor(acceptedRaw);
     const accepted =
       acceptedParsed != null && acceptedParsed > 0n && acceptedParsed <= MAX_SIGNED_BIGINT ? acceptedParsed : null;
     rows.push({
