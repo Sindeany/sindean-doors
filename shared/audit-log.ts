@@ -2,7 +2,13 @@
  * Read model for the audit log. Labels and the changed-field view are shared
  * so the screen and the tests format an event the same way.
  */
-import { commercialStatusLabelAr, materialStateLabelAr } from "./status-labels.js";
+import { formatHalalasAsSar } from "./money-format.js";
+import {
+  commercialStatusLabelAr,
+  deliveryTypeLabelAr,
+  materialStateLabelAr,
+  workOrderStatusLabelAr,
+} from "./status-labels.js";
 
 export const AUDIT_PAGE_SIZE = 50;
 
@@ -31,16 +37,94 @@ const AUDIT_EVENT_LABELS: Record<string, string> = {
 };
 
 const FIELD_LABELS: Record<string, string> = {
-  commercialStatus: "الحالة التجارية",
-  materialState: "حالة المواد",
-  priority: "الأولوية",
-  status: "الحالة",
-  canonicalNumber: "رقم الطلب",
-  notes: "الملاحظات",
-  totalDoors: "عدد الأبواب",
+  acceptedTotalMinor: "الإجمالي التعاقدي",
+  advancePolicyId: "سياسة الدفعة",
+  amountMinor: "مبلغ الدفعة",
+  approvedBomRuleSetId: "نسخة قواعد المواد",
+  bomSnapshotId: "لقطة المواد",
   cancelReason: "سبب الإلغاء",
+  cancelledBy: "ألغاه",
+  canonicalNumber: "رقم الطلب",
+  commercialReleaseId: "رقم الإذن التجاري",
+  commercialStatus: "الحالة التجارية",
+  currentQty: "الكمية الحالية",
+  deliveredDoorsCount: "عدد الأبواب المسلّمة",
+  deliveryId: "رقم عملية التسليم",
+  deliveryNumber: "رقم التسليم",
+  deliveryType: "نوع التسليم",
+  differsFromDraft: "يختلف عن المسودة",
+  doorCodes: "أكواد الأبواب",
+  doors: "الأبواب",
+  draftTotalMinor: "إجمالي المسودة",
+  idempotencyKey: "مفتاح عدم التكرار",
+  inventoryItemId: "المادة",
+  isCompleted: "اكتمل التسليم",
+  lineCount: "عدد البنود",
+  lineageCode: "رمز السلالة",
+  lines: "البنود",
+  manufactureConfirmations: "تأكيدات التصنيع",
+  materialIssueId: "رقم إذن الصرف",
+  materialReleaseId: "رقم صرف المواد",
+  materialState: "حالة المواد",
+  notes: "الملاحظات",
+  orderDoors: "أبواب الطلب",
+  orderId: "رقم الطلب الداخلي",
+  paidTotalMinor: "إجمالي المدفوع",
+  paymentId: "رقم الدفعة",
+  policyId: "رقم السياسة",
+  previousPolicyId: "السياسة السابقة",
+  priority: "الأولوية",
+  priorityAt: "وقت الأولوية",
   progressPercent: "نسبة الإنجاز",
+  qcInspectionIds: "فحوصات الجودة",
+  quantity: "الكمية",
+  reason: "السبب",
+  recipientName: "اسم المستلم",
+  remainingDoorsCount: "عدد الأبواب المتبقية",
+  requiredAdvanceBps: "نسبة الدفعة المقدمة",
+  reservationAdvancePolicyId: "سياسة حجز الدفعة",
+  reservedQty: "الكمية المحجوزة",
+  ruleCount: "عدد القواعد",
+  ruleSetId: "مجموعة القواعد",
+  ruleSetVersion: "إصدار القواعد",
+  scopeKey: "نطاق القواعد",
+  snapshotId: "رقم اللقطة",
+  status: "الحالة",
+  totalDoors: "عدد الأبواب",
+  valueMinor: "قيمة الأمر",
+  version: "الإصدار",
+  woNumber: "رقم أمر التشغيل",
+  workOrderIds: "أوامر التشغيل",
 };
+
+const MONEY_FIELDS = new Set([
+  "acceptedTotalMinor",
+  "amountMinor",
+  "draftTotalMinor",
+  "paidTotalMinor",
+  "valueMinor",
+]);
+
+const COMMERCIAL_STATUSES = new Set([
+  "draft",
+  "coordinator_review",
+  "admin_review",
+  "approved",
+  "rejected",
+  "cancelled",
+]);
+
+const MATERIAL_STATES = new Set([
+  "not_started",
+  "pending_materials",
+  "partially_reserved",
+  "fully_reserved",
+  "released",
+]);
+
+const WORK_ORDER_STATUSES = new Set(["draft", "issued", "in_progress", "completed", "on_hold", "cancelled"]);
+
+const DELIVERY_TYPES = new Set(["partial", "final"]);
 
 const PRIORITY_LABELS: Record<string, string> = {
   normal: "عادي",
@@ -98,10 +182,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function formatAuditValue(field: string, value: unknown): string {
   if (value == null || value === "") return "—";
-  if (field === "commercialStatus" && typeof value === "string") return commercialStatusLabelAr(value);
-  if (field === "materialState" && typeof value === "string") return materialStateLabelAr(value);
-  if (field === "priority" && typeof value === "string") return PRIORITY_LABELS[value] ?? value;
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "boolean") return value ? "نعم" : "لا";
+  if (
+    MONEY_FIELDS.has(field) &&
+    (typeof value === "string" || typeof value === "number" || typeof value === "bigint")
+  ) {
+    return formatHalalasAsSar(value);
+  }
+  if (typeof value === "string") {
+    if (field === "commercialStatus" && COMMERCIAL_STATUSES.has(value)) return commercialStatusLabelAr(value);
+    if (field === "materialState" && MATERIAL_STATES.has(value)) return materialStateLabelAr(value);
+    if (field === "status" && WORK_ORDER_STATUSES.has(value)) return workOrderStatusLabelAr(value);
+    if (field === "deliveryType" && DELIVERY_TYPES.has(value)) return deliveryTypeLabelAr(value);
+    if (field === "priority" && PRIORITY_LABELS[value]) return PRIORITY_LABELS[value];
+    return value;
+  }
+  if (Array.isArray(value) && value.every((item) => typeof item === "string" || typeof item === "number")) {
+    return value.map(String).join("، ");
+  }
+  if (typeof value === "number") return String(value);
   return JSON.stringify(value);
 }
 

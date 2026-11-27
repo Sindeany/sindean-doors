@@ -34,6 +34,11 @@ const QC_RESULT_LABELS: Record<string, string> = {
   pending: "بانتظار الفحص",
 };
 
+const DELIVERY_TYPE_LABELS: Record<string, string> = {
+  partial: "جزئي",
+  final: "نهائي",
+};
+
 const WORK_ORDER_STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
   issued: "صادر",
@@ -66,4 +71,8 @@ export function qcResultLabelAr(result: string | null | undefined): string {
 
 export function workOrderStatusLabelAr(status: string | null | undefined): string {
   return named(WORK_ORDER_STATUS_LABELS, status, "غير معروفة");
+}
+
+export function deliveryTypeLabelAr(value: string | null | undefined): string {
+  return named(DELIVERY_TYPE_LABELS, value, "غير محدد");
 }

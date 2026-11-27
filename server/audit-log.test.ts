@@ -291,4 +291,34 @@ describe("audit log filters and pages", () => {
       { field: "priority", label: "الأولوية", before: "عادي", after: "مستعجل" },
     ]);
   });
+
+  it("translates delivery values, halalas, and booleans, and keeps unknown text raw", () => {
+    expect(
+      auditFieldChanges(null, {
+        deliveryType: "partial",
+        deliveredDoorsCount: 2,
+        doorCodes: ["SD-2026-0001-D01", "SD-2026-0001-D02"],
+        isCompleted: false,
+        acceptedTotalMinor: "125000",
+        status: "issued",
+        customFlag: "warehouse_only",
+      })
+    ).toEqual([
+      { field: "acceptedTotalMinor", label: "الإجمالي التعاقدي", before: "—", after: "1,250.00 ر.س" },
+      { field: "customFlag", label: "customFlag", before: "—", after: "warehouse_only" },
+      { field: "deliveredDoorsCount", label: "عدد الأبواب المسلّمة", before: "—", after: "2" },
+      { field: "deliveryType", label: "نوع التسليم", before: "—", after: "جزئي" },
+      {
+        field: "doorCodes",
+        label: "أكواد الأبواب",
+        before: "—",
+        after: "SD-2026-0001-D01، SD-2026-0001-D02",
+      },
+      { field: "isCompleted", label: "اكتمل التسليم", before: "—", after: "لا" },
+      { field: "status", label: "الحالة", before: "—", after: "صادر" },
+    ]);
+    expect(
+      auditFieldChanges({ deliveryType: "final", isCompleted: false }, { deliveryType: "final", isCompleted: true })
+    ).toEqual([{ field: "isCompleted", label: "اكتمل التسليم", before: "لا", after: "نعم" }]);
+  });
 });
