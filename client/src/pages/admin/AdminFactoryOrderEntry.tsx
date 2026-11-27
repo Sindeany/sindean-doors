@@ -4,7 +4,8 @@
  */
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { generatePaymentIdempotencyKey, parseSarToMinor } from "@/lib/staffOrderPayment";
-import { Link, useLocation, useSearch } from "wouter";
+import { Link } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { toast } from "sonner";
 import StaffLayout from "@/components/admin/StaffLayout";
 import PageHeader from "@/components/shell/PageHeader";
@@ -270,7 +271,7 @@ export default function AdminFactoryOrderEntry() {
     retry: false,
   });
 
-  // Edit mode (phase 2): /admin/orders/new?edit=<orderId> opens the same form on a draft.
+  // Edit mode (phase 2): this same page with ?edit=<orderId> opens the form on a draft.
   const search = useSearch();
   const [, navigate] = useLocation();
   const editParam = Number(new URLSearchParams(search).get("edit"));
