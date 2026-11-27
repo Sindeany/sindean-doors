@@ -126,12 +126,20 @@ export const doorOrders = mysqlTable("door_orders", {
   }),
   /** Phase 2: written reason for the terminal cancellation. */
   cancelReason: text("cancel_reason"),
+  /**
+   * Phase 2: the staff user whose session created the order. NULL on orders created before phase 2;
+   * with salesPersonVisibility = own a sales person never sees those.
+   */
+  createdByStaffUserId: int("created_by_staff_user_id").references(() => staffUsers.id, {
+    onDelete: "restrict",
+  }),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 }, (table) => ({
   approvedBomRuleSetIdx: index("door_orders_approved_bom_rule_set_idx").on(
     table.approvedBomRuleSetId
   ),
+  createdByIdx: index("door_orders_created_by_staff_user_idx").on(table.createdByStaffUserId),
 }));
 
 export type DoorOrder = typeof doorOrders.$inferSelect;

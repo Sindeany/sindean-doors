@@ -1,0 +1,3 @@
+ALTER TABLE `door_orders` ADD `created_by_staff_user_id` int;--> statement-breakpoint
+ALTER TABLE `door_orders` ADD CONSTRAINT `door_orders_created_by_staff_user_id_staff_users_id_fk` FOREIGN KEY (`created_by_staff_user_id`) REFERENCES `staff_users`(`id`) ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX `door_orders_created_by_staff_user_idx` ON `door_orders` (`created_by_staff_user_id`);

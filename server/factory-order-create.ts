@@ -67,6 +67,7 @@ export async function insertCanonicalFactoryOrder(
     commercialStatus: "draft",
     materialState: "not_started",
     contractTotalMinor: input.contractTotalMinor ?? null,
+    createdByStaffUserId: actorStaffUserId,
     createdAt: now,
     updatedAt: now,
   });

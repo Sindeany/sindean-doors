@@ -462,6 +462,8 @@ describe("orders.create staff authorization", () => {
     });
     expect(created.success).toBe(true);
     expect(state.doorInserts[0]?.contractTotalMinor).toBe(1250050n);
+    // Phase 2: the creator is the session actor, never a client field.
+    expect(state.doorInserts[0]?.createdByStaffUserId).toBe(41);
     expect(state.audits[0]).toMatchObject({ afterJson: { contractTotalMinor: "1250050" } });
     await expect(
       caller(identity(["sales_person"], 41)).orders.create({ ...orderInput, contractTotalMinor: "12.5" })

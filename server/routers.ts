@@ -77,6 +77,7 @@ import {
 import { materialAlertsForOrders, runMaterialAutoflow, type MaterialAutoflowResult } from "./material-autoflow.js";
 import type { CommercialPolicy } from "./commercial-order-lifecycle.js";
 import { updateDraftFactoryOrder } from "./order-draft-edit.js";
+import { assertOrderVisible, orderVisibilityScope, orderVisibleTo } from "./order-visibility.js";
 
 // ── Owner Notification Helper ────────────────────────────────────────────────
 async function notifyOwner(title: string, content: string): Promise<void> {
@@ -188,6 +189,7 @@ function commercialCommandProcedure(
   return requireAnyStaffRole(roles)
     .input(commercialCommandInput)
     .mutation(async ({ input, ctx }) => {
+      await assertOrderVisible(ctx.staff, input.orderId);
       const settings = await getFactorySettings();
       const policy: CommercialPolicy = {
         materialGate: settings.productionMaterialGate,
@@ -418,6 +420,7 @@ const ordersRouter = router({
         })
     )
     .mutation(async ({ input, ctx }) => {
+      await assertOrderVisible(ctx.staff, input.orderId);
       try {
         return await db.transaction((tx) =>
           updateDraftFactoryOrder(
@@ -475,9 +478,10 @@ const ordersRouter = router({
         })
         .optional()
     )
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const statusFilter = input?.status ?? "all";
       const searchQuery = input?.search?.trim().toLowerCase() ?? "";
+      const scope = await orderVisibilityScope(ctx.staff);
 
       const rows = await db
         .select()
@@ -489,6 +493,7 @@ const ordersRouter = router({
 
       return rows
         .filter((row) => {
+          if (!orderVisibleTo(scope, row)) return false;
           if (statusFilter !== "all" && row.commercialStatus !== statusFilter) return false;
           if (searchQuery) {
             const matches =
@@ -526,6 +531,7 @@ const ordersRouter = router({
             materialAlerts: alertsByOrder.get(row.id) ?? [],
             rejectionReason: row.rejectionReason ?? null,
             rejectedAt: row.rejectedAt ?? null,
+            createdByStaffUserId: row.createdByStaffUserId ?? null,
             cancelReason: row.cancelReason ?? null,
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
@@ -535,7 +541,7 @@ const ordersRouter = router({
 
   commercialDetails: requireAnyStaffRole(["admin", "sales_coordinator", "sales_person"])
     .input(z.object({ orderId: z.number().int().positive() }).strict())
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const [order] = await db
         .select()
         .from(schema.doorOrders)
@@ -544,6 +550,9 @@ const ordersRouter = router({
 
       if (!order) {
         throw new TRPCError({ code: "NOT_FOUND", message: "الطلب غير موجود" });
+      }
+      if (!orderVisibleTo(await orderVisibilityScope(ctx.staff), order)) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "هذا الطلب ليس من طلباتك؛ يرى المندوب الطلبات التي أنشأها فقط" });
       }
 
       let bomReadiness:

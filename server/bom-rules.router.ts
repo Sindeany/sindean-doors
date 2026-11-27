@@ -18,6 +18,7 @@ import {
 import { db } from "./db.js";
 import { runRepeatableTransaction } from "./repeatable-transaction.js";
 import { requireAnyStaffRole, requireStaffRole, router } from "./trpc.js";
+import { assertOrderVisible } from "./order-visibility.js";
 
 const lineageCode = z.string().trim().min(1).max(64);
 const ruleName = z.string().trim().min(1).max(255);
@@ -223,7 +224,8 @@ export const bomRulesRouter = router({
     "production_manager",
   ])
     .input(z.object({ orderId: z.number().int().positive() }).strict())
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
+      await assertOrderVisible(ctx.staff, input.orderId);
       try {
         return await db.transaction((tx) => previewOrderBomReadiness(tx, input.orderId));
       } catch (error) {
