@@ -1,0 +1,89 @@
+# المرحلة 2: إعدادات المصنع ومسار العمل المرن — الخطة وسجل التنفيذ
+
+الفرع: `feat/phase2-workflow-settings` (من `feat/phase1-small-items` @ 76732e7).
+المبدأ: صرامة في السجلات، بساطة أمام الموظف. الأقفال الصلبة فقط: اعتماد الإدارة قبل التصنيع، والجودة + السداد المؤكد قبل خروج الأبواب. ما عدا ذلك تنبيهات، وكل سلوك متغير إعداد تملكه الإدارة.
+
+## 1. الثوابت
+
+### تتغير (بإعداد أو بنص المهمة)
+| الثابت الحالي | الموضع | بعد المرحلة 2 |
+|---|---|---|
+| الفريق لا يبدأ ولا يُتم قبل **إتمام** السابق | `evaluatePredecessors` في workOrders.router.ts | `teamSequence`: strict = كما هو؛ flexible = البدء بعد بدء السابق والإتمام بعد إتمامه؛ free = بلا شرط بدء |
+| الإنتاج التجاري يتطلب `materialState = released` | `evaluateProductionExecution` | `productionMaterialGate`: block = كما هو؛ warn = يُسمح + `startedBeforeMaterialRelease` في المهمة + حدث تدقيق + شارة؛ off = بلا قيد |
+| الفحص النهائي والإفراج التجاري والتسليم تتطلب صرف المواد | `finalInspectionBlockers`، commercial-release.ts، delivery.ts | block = كما هو؛ warn/off = لا يمنع (تنبيه فقط في warn). انظر القرار ق3 |
+| الاعتماد يُرفض إن لم توجد قواعد مواد منشورة مطبقة | `applyCommercialCommand("approve")` | block = كما هو؛ warn/off = يُعتمد بلا ربط ويظهر تنبيه "قواعد المواد غير مربوطة" |
+| الحجز يتطلب بلوغ الدفعة المقدمة | `reserveOrderInTx`، `olderProtectedGaps` | `approvalAdvanceGate = block` كما هو؛ `warn` = الحجز مفصول عن الدفعة |
+| صرف المواد يتطلب الدفعة المقدمة وإجمالي القبول | `releaseInTx` | block كما هو؛ warn = بلا شرط دفعة (يبقى شرط اكتمال الحجز) |
+| تسجيل الدفعة بعد الاعتماد وربط القواعد فقط | `recordConfirmedPayment` | يُسجَّل من المسودة حتى الاعتماد وبعده؛ الدفعة **غير مؤكدة** حتى تأكيد الإدارة |
+| كل دفعة في `order_payments` = مؤكدة | `sumConfirmedPayments` | المؤكد = ما له صف في `order_payment_confirmations` |
+| الرفض حالة نهائية `rejected` | TRANSITIONS | الرفض بسبب مكتوب يعيد إلى `draft`؛ `rejected` يبقى للصفوف القديمة فقط |
+| الإلغاء بلا سبب | TRANSITIONS | سبب مكتوب إلزامي |
+| الإفراج التجاري يتطلب السداد الكامل دائماً | `issueCommercialRelease` | `releaseBeforeFullPayment = admin_with_reason`: الإدارة وحدها بسبب ≥ 10 أحرف |
+| المندوب يرى كل الطلبات | commercialQueue/Details | `salesPersonVisibility = own` |
+
+### لا تتغير
+- قفل الجودة: لا إفراج تجاري دون اجتياز الفحص النهائي لكل أمر تشغيل نشط. لا يُتجاوز بأي إعداد.
+- إفراج تجاري واحد لكل طلب (UNIQUE على `commercial_releases.door_order_id`).
+- شرط إتمام التغليف: اكتمال مساري الخط الآلي والحلق والبرواز، في كل أوضاع التسلسل.
+- سقوف الكميات (`requiredTaskQuantity`) وفحص الجودة بعد التغليف.
+- `order_payments` إضافة فقط (مشغلات قاعدة البيانات باقية). التأكيد في جدول منفصل.
+- ثبات `accepted_total_minor` بعد تعيينه (المشغل باق)، وثبات `approved_bom_rule_set_id` و`reservation_advance_policy_id`.
+- ترتيب الأقفال: door_orders ← work_orders، وقفل المخصص المسمى للحجز.
+- لقطة المواد ثابتة؛ الخصم الفعلي (صرف المواد) نقرة واحدة من مسؤول المخزون ومرة واحدة لكل طلب.
+- الطلبات القديمة (`commercial_status IS NULL`) تسلك المسار القديم كما هو.
+
+## 2. الجداول والـ migrations
+
+ملف واحد مولّد عبر `drizzle-kit generate` ثم مراجَع يدوياً (لقطات meta متوقفة عند 0011، فالمولّد سيعيد إنتاج 0012–0015؛ تُحذف تلك الأجزاء من SQL وتبقى اللقطة الجديدة كاملة لتصحيح السلسلة).
+
+- `factory_settings` (صف واحد، `id = 1` بقيد CHECK):
+  `production_material_gate enum(block,warn,off) default warn`، `team_sequence enum(strict,flexible,free) default flexible`، `approval_advance_gate enum(block,warn) default warn`، `release_before_full_payment enum(forbidden,admin_with_reason) default admin_with_reason`، `sales_person_visibility enum(own,all) default own`، `updated_at bigint`، `updated_by_staff_user_id int null FK`.
+  الـ migration يزرع الصف بالقيم الافتراضية.
+- `order_payment_confirmations`: `payment_id` UNIQUE FK، `door_order_id` FK، `confirmed_by_staff_user_id` FK، `confirmed_at`، `note varchar(500) null`، `created_at`. مشغلات إضافة فقط (لا تعديل ولا حذف).
+  **ترحيل**: كل دفعة قائمة في `order_payments` سُجّلت سابقاً كدفعة مؤكدة، فتُزرع لها صفوف تأكيد (الموظف = من سجّلها، الملاحظة "ترحيل المرحلة 2"). بذلك لا تتغير أهلية الإفراج للطلبات القائمة.
+- `door_orders`: `created_by_staff_user_id int null FK`، `contract_total_minor bigint null`، `rejection_reason text null`، `rejected_at bigint null`، `rejected_by_staff_user_id int null FK`، `cancel_reason text null`.
+- `commercial_releases`: `released_before_full_payment boolean not null default false`، `override_reason text null`.
+- مهام أمر التشغيل (JSON في `work_orders.dept_tasks`): حقل اختياري `startedBeforeMaterialRelease` و`startedAt`. لا عمود جديد.
+
+## 3. ترتيب التنفيذ (commit لكل بند)
+0. الخطة (هذا الملف).
+1. إعدادات المصنع: الجدول، `server/factory-settings.ts`، الراوتر، الصفحة `/admin/settings/factory`، الـ migration.
+2. التسلسل المرن.
+3. المواد: تنبيه بدل قفل (production gate + QC + release + delivery + شارات).
+4. المواد تلقائياً عند الاعتماد (لقطة + حجز بعد الالتزام، idempotent) + تنبيهات + فصل الحجز عن الدفعة في warn.
+5. الدفعات: تسجيل مبكر، تأكيد الإدارة، مكتب تأكيد، الإجمالي التعاقدي في نموذج الإنشاء، شاشة الاعتماد.
+6. الإفراج قبل السداد الكامل.
+7. الرفض بسبب والعودة مسودة، وتعديل المسودة.
+8. منشئ الطلب ورؤية المندوب.
+9. صفحة قواعد المواد.
+10. صفحات المخزون بدخول الموظف.
+11. الفحص الكامل، الـ migrations المحلية، الـ rehearsal، إعادة بناء الصورة.
+
+## 4. التعارضات والقرارات
+- **ق1 — الإجمالي التعاقدي قابل للتعديل حتى الاعتماد** يتعارض مع مشغل `door_orders_accepted_total_immutable`. القرار: عمود جديد `contract_total_minor` يُدخل مع الطلب ويُعدَّل حتى الاعتماد؛ عند الاعتماد يُنسخ إلى `accepted_total_minor` (إن كان فارغاً) مع حدث `order.accepted_total.set` المعتاد، فيُقفل بالمشغل القائم. `setAcceptedTotal` يبقى للطلبات القديمة.
+- **ق2 — الاعتماد يرفض الطلب إن لم تكن قواعد المواد جاهزة** يتعارض مع "الاعتماد ينجح والتنبيه يظهر". القرار: مربوط بـ `productionMaterialGate`: block يحتفظ بالرفض (السلوك الحالي واختباراته)، warn/off يعتمد بلا ربط ويسجل سبب عدم الربط في التدقيق، ويظهر التنبيه.
+- **ق3 — صرف المواد شرط للفحص النهائي والإفراج والتسليم**. مع warn/off لا يبقى شرطاً (وإلا عاد القفل من باب آخر)؛ يظهر تنبيه "المواد لم تُصرف بعد" في الإفراج والتسليم، ويبقى زر الصرف متاحاً للمخزون حتى بعد التسليم لضبط الأرصدة. block يحتفظ بالسلوك الحالي.
+- **ق4 — الحجز وصرف المواد مربوطان بالدفعة المقدمة**. مع `approvalAdvanceGate = warn`: الحجز لا يشترط الدفعة، والطلبات الأقدم تُحمى أولويتها دون شرط الدفعة، وصرف المواد لا يشترط الدفعة ولا إجمالي القبول. السياسة الحالية تُثبَّت في `reservation_advance_policy_id` إن وُجدت (لأن `material_releases.advance_policy_id` إلزامي)؛ إن لم توجد سياسة منشورة إطلاقاً يُحجز دون تثبيت ويُرفض الصرف برسالة واضحة "انشر سياسة الدفعة المقدمة". مع block: السلوك الحالي.
+- **ق5 — "المؤكد" بعد الآن = تأكيد الإدارة**. الدفعات القديمة تُرحَّل كمؤكدة (انظر §2). سقف الدفعات: مجموع كل الدفعات (مؤكدة وغير مؤكدة) ≤ الإجمالي (التعاقدي قبل الاعتماد، المقبول بعده). تعديل الإجمالي التعاقدي لا ينزل تحت مجموع الدفعات.
+- **ق6 — الرفض يعيد إلى draft**. الحالة `rejected` تبقى في enum للصفوف القديمة. الرفض لم يعد idempotent بالحالة (الطلب المسودة لا "يُرفض" مرة ثانية). الاختبارات التي تتوقع `rejected` تُحدَّث لأن المهمة غيّرت السلوك صراحة.
+- **ق7 — الإفراج التجاري قبل السداد**: الإجراء العادي يبقى للمنسق بالسداد الكامل المؤكد. إجراء جديد `issueBeforeFullPayment` للإدارة وحدها بسبب ≥ 10 أحرف، ويُرفض مع `forbidden`. الجودة والإفراج الواحد لا يُتجاوزان.
+- **ق8 — قراءة الإعدادات**: من القاعدة عند كل قرار عبر `getFactorySettings()` (لا تخزين مؤقت). إن كان الصف مفقوداً تُستخدم القيم الافتراضية المعلنة (نفس قيم الزرع). الاختبارات القديمة المبنية على قاعدة وهمية تُثبّت الإعدادات strict/block عبر `vi.mock("./factory-settings.js")`.
+- **ق9 — رؤية المندوب**: تُفرض في commercialQueue وcommercialDetails وإجراءات الإرسال/التعديل وbomRules.previewOrderReadiness. المندوب لا يرى ولا يرسل طلب غيره.
+- **ق10 — التعديل في المسودة**: دالة واحدة `updateDraftFactoryOrder` (قابلة للتوسع في المرحلة 3) للمنسق والإدارة، وللمندوب على طلباته فقط.
+- **ق11 — التسلسل المرن والمهام القديمة**: المهام التي بدأت قبل هذه المرحلة لا تحمل `startedAt`؛ "بدأ" = الحالة `in_progress` أو `completed`.
+
+## 5. سجل التنفيذ
+(يُحدَّث مع كل commit)
+
+- [x] 0 الخطة
+- [ ] 1 إعدادات المصنع
+- [ ] 2 التسلسل المرن
+- [ ] 3 المواد تنبيه
+- [ ] 4 المواد تلقائياً
+- [ ] 5 الدفعات
+- [ ] 6 الإفراج قبل السداد
+- [ ] 7 الرفض والمسودة
+- [ ] 8 المنشئ والرؤية
+- [ ] 9 صفحة قواعد المواد
+- [ ] 10 المخزون بدخول الموظف
+- [ ] 11 التحقق الكامل
