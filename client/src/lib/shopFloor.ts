@@ -207,6 +207,35 @@ export function computeDependencyReadiness(
   return { ready: true, reasonAr: "جاهز", variant: "ready" };
 }
 
+/**
+ * Readiness of one task under the server's team-sequence setting. The server sends, for each
+ * task, why it cannot start (startBlockedReason) or complete (completeBlockedReason) right now;
+ * null means the sequence allows it. The final decision is still made by the server under lock.
+ */
+export function taskSequenceReadiness(
+  task: {
+    teamId: string;
+    status: string;
+    startBlockedReason?: string | null;
+    completeBlockedReason?: string | null;
+  },
+  allDeptTasks: Array<{ deptId: string; status: string }>
+): { ready: boolean; reasonAr: string; variant: "ready" | "in_progress" | "waiting" | "independent" } {
+  const display = computeDependencyReadiness(task.teamId, allDeptTasks);
+  if (task.status === "completed") return display;
+  if (task.status === "in_progress") {
+    if (task.completeBlockedReason) {
+      return { ready: false, reasonAr: task.completeBlockedReason, variant: "waiting" };
+    }
+    return { ready: true, reasonAr: "قيد التنفيذ — يمكن الإتمام", variant: "in_progress" };
+  }
+  if (task.startBlockedReason) {
+    return { ready: false, reasonAr: task.startBlockedReason, variant: "waiting" };
+  }
+  if (display.ready) return display;
+  return { ready: true, reasonAr: "جاهز للبدء حسب تسلسل الفرق المعتمد", variant: "ready" };
+}
+
 export const AWAITING_MATERIAL_RELEASE_LABEL = "بانتظار صرف المواد من المستودع";
 
 /** The production gate's materials message, already present on the floor queue. */

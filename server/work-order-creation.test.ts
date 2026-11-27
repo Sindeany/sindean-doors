@@ -48,6 +48,7 @@ vi.mock("./admin-sessions.js", () => ({
   validateAdminSession: vi.fn(async (token: string | undefined) => token === "legacy-admin"),
 }));
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const schema = await import("../drizzle/schema.js");
   const { getTableColumns } = await import("drizzle-orm");

@@ -2,7 +2,8 @@
  * Tests for Shop Floor Desk, 5 Factory Production Teams alignment,
  * server-enforced operational sequence, and autoDistribute.
  */
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { resetTestFactorySettings, setTestFactorySettings } from "./test-support/strict-factory-settings.js";
 import {
   FACTORY_TEAMS,
   mapDeptToTeam,
@@ -103,6 +104,7 @@ function boundNumbers(condition: unknown): number[] {
   return found;
 }
 
+vi.mock("./factory-settings.js", () => import("./test-support/strict-factory-settings.js"));
 vi.mock("./db.js", async () => {
   const schema = await import("../drizzle/schema.js");
   return {
@@ -781,5 +783,78 @@ describe("shop floor blocked-task copy", () => {
         executionBlockedReason: null,
       })
     ).toBe(dependency.reasonAr);
+  });
+});
+
+describe("team sequence setting on the floor procedures", () => {
+  afterEach(() => resetTestFactorySettings());
+
+  function task(deptId: string) {
+    return mockStore.workOrders.find((w) => w.id === 101)!.deptTasks.find((t) => t.deptId === deptId)!;
+  }
+
+  it("flexible: cutting starts once laminating has started, but cannot complete before laminating completes", async () => {
+    setTestFactorySettings({ teamSequence: "flexible" });
+    const supervisor = caller(makeStaff(["production_manager"]));
+    await expect(supervisor.workOrders.startTask({ workOrderId: 101, deptId: "cutting" })).rejects.toThrow(
+      "لم يبدأ فريق التلبيس بعد"
+    );
+    await supervisor.workOrders.startTask({ workOrderId: 101, deptId: "laminating" });
+    await expect(supervisor.workOrders.startTask({ workOrderId: 101, deptId: "cutting" })).resolves.toMatchObject({
+      success: true,
+    });
+    expect(typeof task("cutting").startedAt).toBe("number");
+    await expect(supervisor.workOrders.completeTask({ workOrderId: 101, deptId: "cutting" })).rejects.toThrow(
+      "لم يُتم فريق التلبيس عمله بعد"
+    );
+    await supervisor.workOrders.completeTask({ workOrderId: 101, deptId: "laminating" });
+    await expect(supervisor.workOrders.completeTask({ workOrderId: 101, deptId: "cutting" })).resolves.toMatchObject({
+      success: true,
+    });
+  });
+
+  it("flexible: packing starts after auto line and frame have started, and names the missing team", async () => {
+    setTestFactorySettings({ teamSequence: "flexible" });
+    const supervisor = caller(makeStaff(["production_manager"]));
+    await supervisor.workOrders.startTask({ workOrderId: 101, deptId: "frame_architrave" });
+    await expect(supervisor.workOrders.startTask({ workOrderId: 101, deptId: "packing" })).rejects.toThrow(
+      "لم يبدأ الخط الآلي بعد"
+    );
+  });
+
+  it("free: any team starts at once, yet packing still cannot complete before both paths complete", async () => {
+    setTestFactorySettings({ teamSequence: "free" });
+    const supervisor = caller(makeStaff(["production_manager"]));
+    await expect(supervisor.workOrders.startTask({ workOrderId: 101, deptId: "packing" })).resolves.toMatchObject({
+      success: true,
+    });
+    await expect(supervisor.workOrders.completeTask({ workOrderId: 101, deptId: "packing" })).rejects.toThrow(
+      "لم يُتم الخط الآلي والحلق والبرواز بعد"
+    );
+    await supervisor.workOrders.startTask({ workOrderId: 101, deptId: "auto_line" });
+    await expect(supervisor.workOrders.completeTask({ workOrderId: 101, deptId: "auto_line" })).resolves.toMatchObject({
+      success: true,
+    });
+  });
+
+  it("free: the quantity ceiling still applies", async () => {
+    setTestFactorySettings({ teamSequence: "free" });
+    const supervisor = caller(makeStaff(["production_manager"]));
+    await supervisor.workOrders.startTask({ workOrderId: 101, deptId: "auto_line" });
+    await expect(
+      supervisor.workOrders.completeTask({ workOrderId: 101, deptId: "auto_line", completedQty: 11 })
+    ).rejects.toThrow("أكبر من الكمية المطلوبة");
+  });
+
+  it("floorQueue reports start and complete reasons computed with the current mode", async () => {
+    setTestFactorySettings({ teamSequence: "flexible" });
+    const supervisor = caller(makeStaff(["production_manager"]));
+    const queue = await supervisor.workOrders.floorQueue({ teamId: "all", status: "all" });
+    const order = queue.orders.find((o) => o.id === 101)!;
+    expect(order.teamSequence).toBe("flexible");
+    const cutting = order.tasks.find((t) => t.deptId === "cutting")!;
+    expect(cutting.startBlockedReason).toContain("لم يبدأ فريق التلبيس بعد");
+    const frame = order.tasks.find((t) => t.deptId === "frame_architrave")!;
+    expect(frame.startBlockedReason).toBeNull();
   });
 });

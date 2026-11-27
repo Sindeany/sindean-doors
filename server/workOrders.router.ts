@@ -18,6 +18,9 @@ import {
 } from "./work-order-create.js";
 import { cancelWorkOrder } from "./work-order-cancel.js";
 import { frameArchitraveMeasures, isIsoDate } from "./work-order-spec.js";
+import { getFactorySettings } from "./factory-settings.js";
+import { evaluateTeamSequence, type SequenceAction } from "../shared/team-sequence.js";
+import type { TeamSequence } from "../shared/factory-settings.js";
 import {
   CONFIRMED_DIRECTIONS,
   CONFIRMED_EDGE_TYPES,
@@ -48,6 +51,10 @@ export type TaskJson = {
   notes?: string;
   /** Epoch millis recorded when the team completes the task. Absent on older tasks. */
   completedAt?: number;
+  /** Epoch millis recorded when the team starts the task. Absent on older tasks. */
+  startedAt?: number;
+  /** True when the task was started or completed while the order's materials were not yet released. */
+  startedBeforeMaterialRelease?: boolean;
 };
 
 export function mapDeptToTeam(deptId: string): string {
@@ -160,6 +167,21 @@ export function evaluatePredecessors(
   }
 
   return { ok: true };
+}
+
+/**
+ * Sequence check for one team action under the configured mode. strict keeps the exact
+ * pre-phase-2 rule and messages (evaluatePredecessors); flexible and free use the shared rule.
+ */
+export function evaluateSequenceForAction(
+  targetDeptId: string,
+  tasks: Array<{ deptId: string; status: string }>,
+  action: SequenceAction,
+  mode: TeamSequence
+): { ok: boolean; reason?: string } {
+  if (mode === "strict") return evaluatePredecessors(targetDeptId, tasks);
+  const decision = evaluateTeamSequence(targetDeptId, tasks, action, mode);
+  return decision.ok ? { ok: true } : { ok: false, reason: decision.reason };
 }
 
 export const DEMO_WORK_ORDER_SEED_DISABLED =
@@ -295,6 +317,7 @@ export const workOrdersRouter = router({
         .optional()
     )
     .query(async ({ input, ctx }) => {
+      const settings = await getFactorySettings();
       const rows = await db.query.workOrders.findMany({
         where: ne(schema.workOrders.status, "cancelled"),
         orderBy: [desc(schema.workOrders.createdAt)],
@@ -391,6 +414,8 @@ export const workOrdersRouter = router({
           }
 
           const canAct = !executionBlocked && mayPerformTeamAction(userRoles, t.deptId);
+          const startCheck = evaluateSequenceForAction(t.deptId, allDeptTasks, "start", settings.teamSequence);
+          const completeCheck = evaluateSequenceForAction(t.deptId, allDeptTasks, "complete", settings.teamSequence);
           matchedTasks.push({
             deptId: t.deptId,
             teamId: mappedTeam,
@@ -404,6 +429,10 @@ export const workOrdersRouter = router({
             dueDate: t.dueDate ?? wo.dueDate,
             notes: t.notes ?? "",
             completedAt: typeof t.completedAt === "number" ? t.completedAt : null,
+            startedAt: typeof t.startedAt === "number" ? t.startedAt : null,
+            startedBeforeMaterialRelease: t.startedBeforeMaterialRelease === true,
+            startBlockedReason: startCheck.ok ? null : (startCheck.reason ?? null),
+            completeBlockedReason: completeCheck.ok ? null : (completeCheck.reason ?? null),
             canAct,
           });
         }
@@ -445,6 +474,7 @@ export const workOrdersRouter = router({
               openingType: readOpeningType(parent?.selections),
             })),
             allDeptTasks,
+            teamSequence: settings.teamSequence,
             tasks: matchedTasks,
             createdAt: Number(wo.createdAt),
           });
@@ -480,6 +510,7 @@ export const workOrdersRouter = router({
         });
       }
 
+      const settings = await getFactorySettings();
       return await db.transaction(async (tx) => {
         // door_orders FOR UPDATE, then work_orders FOR UPDATE, then policy checks.
         const { workOrder: wo } = await lockProductionContext(tx, input.workOrderId);
@@ -503,8 +534,8 @@ export const workOrdersRouter = router({
           throw new TRPCError({ code: "CONFLICT", message: "المهمة ملغاة" });
         }
 
-        // فرض تسلسل الإنتاج الفيزيائي على الخادم
-        const predecessor = evaluatePredecessors(targetTask.deptId, tasks);
+        // فرض تسلسل الإنتاج على الخادم حسب إعداد تسلسل الفرق
+        const predecessor = evaluateSequenceForAction(targetTask.deptId, tasks, "start", settings.teamSequence);
         if (!predecessor.ok) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
@@ -513,6 +544,7 @@ export const workOrdersRouter = router({
         }
 
         targetTask.status = "in_progress";
+        if (typeof targetTask.startedAt !== "number") targetTask.startedAt = Date.now();
         tasks[taskIndex] = targetTask;
 
         const completedCount = tasks.filter((t) => t.status === "completed").length;
@@ -566,6 +598,7 @@ export const workOrdersRouter = router({
         });
       }
 
+      const settings = await getFactorySettings();
       return await db.transaction(async (tx) => {
         // door_orders FOR UPDATE, then work_orders FOR UPDATE, then policy checks.
         const { workOrder: wo } = await lockProductionContext(tx, input.workOrderId);
@@ -586,8 +619,8 @@ export const workOrdersRouter = router({
           throw new TRPCError({ code: "CONFLICT", message: "المهمة ملغاة" });
         }
 
-        // فرض تسلسل الإنتاج الفيزيائي على الخادم
-        const predecessor = evaluatePredecessors(targetTask.deptId, tasks);
+        // فرض تسلسل الإنتاج على الخادم حسب إعداد تسلسل الفرق
+        const predecessor = evaluateSequenceForAction(targetTask.deptId, tasks, "complete", settings.teamSequence);
         if (!predecessor.ok) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",

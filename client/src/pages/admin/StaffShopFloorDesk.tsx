@@ -7,7 +7,7 @@ import { trpc } from "@/lib/trpc";
 import {
   canActOnTeam,
   completeTaskInput,
-  computeDependencyReadiness,
+  taskSequenceReadiness,
   FACTORY_TEAMS,
   FactoryTeamId,
   formatTaskCompletedAt,
@@ -554,7 +554,7 @@ export default function StaffShopFloorDesk() {
                     <div className="p-4 space-y-3 divide-y divide-slate-100">
                       {ord.tasks.map((task, idx) => {
                         const teamMeta = FACTORY_TEAMS.find((t) => t.id === task.teamId);
-                        const dependency = computeDependencyReadiness(task.teamId, ord.allDeptTasks);
+                        const dependency = taskSequenceReadiness(task, ord.allDeptTasks);
                         const readiness = shopFloorReadinessDisplay({
                           reasonAr: dependency.reasonAr,
                           variant: dependency.variant,
@@ -562,15 +562,13 @@ export default function StaffShopFloorDesk() {
                         });
                         const disabledReason = shopFloorDisabledReason({
                           canAct: task.canAct,
-                          dependencyReady: task.status === "in_progress" ? true : dependency.ready,
+                          dependencyReady: dependency.ready,
                           dependencyReasonAr: dependency.reasonAr,
                           executionBlocked: ord.executionBlocked,
                           executionBlockedReason: ord.executionBlockedReason,
                         });
                         const actionBlocked =
-                          task.status === "in_progress"
-                            ? !task.canAct
-                            : task.status !== "completed" && (!task.canAct || !dependency.ready);
+                          task.status !== "completed" && (!task.canAct || !dependency.ready);
 
                         return (
                           <div key={task.deptId} className={`pt-3 first:pt-0 space-y-3`}>
@@ -747,8 +745,8 @@ export default function StaffShopFloorDesk() {
                                         notes: "",
                                       })
                                     }
-                                    disabled={!task.canAct || completeTaskMutation.isPending}
-                                    title={!task.canAct ? disabledReason ?? undefined : undefined}
+                                    disabled={!task.canAct || !dependency.ready || completeTaskMutation.isPending}
+                                    title={disabledReason ?? undefined}
                                     className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs"
                                   >
                                     <Check className="w-3.5 h-3.5" />

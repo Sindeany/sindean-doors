@@ -77,7 +77,7 @@
 
 - [x] 0 الخطة
 - [x] 1 إعدادات المصنع — `factory_settings` + migration `0016_factory_settings` (يزرع الصف)، `server/factory-settings.ts`، راوتر `factorySettings` (get/current/save)، صفحة `/admin/settings/factory`، تبويب "الإدارة" في قائمة الموظفين.
-- [ ] 2 التسلسل المرن
+- [x] 2 التسلسل المرن — `shared/team-sequence.ts` (قاعدة نقية مشتركة)، `evaluateSequenceForAction` في workOrders.router (strict يفوض للدالة القديمة حرفياً)، floorQueue يعيد سبب منع البدء/الإتمام لكل مهمة، أرضية المصنع تعرض السبب وتعطل زر الإتمام أيضاً. قرار: free بلا شروط بدء ولا شروط إتمام إلا للتغليف.
 - [ ] 3 المواد تنبيه
 - [ ] 4 المواد تلقائياً
 - [ ] 5 الدفعات
