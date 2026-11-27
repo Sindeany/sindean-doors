@@ -62,4 +62,40 @@ describe("packing sticker data", () => {
     expect(serialized).not.toContain("customerName");
     expect(serialized).not.toContain("address");
   });
+
+  it("prints the Arabic catalog name for the color and keeps unknown values as stored", () => {
+    const catalog = [
+      {
+        id: "door_color",
+        enabled: true,
+        groups: [
+          {
+            id: "color_choice",
+            label: "اختر اللون",
+            enabled: true,
+            type: "color_swatches",
+            values: [{ id: "beige", label: "بيج" }],
+          },
+        ],
+      },
+    ];
+    const stickers = buildPackingStickers({
+      canonicalNumber: "SD-2026-0008",
+      totalDoors: 3,
+      catalog,
+      doors: [
+        { doorNumber: 1, doorId: "SD-2026-0008-D01", width: 80, height: 200, color: "beige" },
+        { doorNumber: 2, doorId: "SD-2026-0008-D02", width: 80, height: 200, color: "not_in_catalog" },
+        { doorNumber: 3, doorId: "SD-2026-0008-D03", width: 80, height: 200, color: "أبيض" },
+      ],
+    });
+    expect(stickers.map((sticker) => sticker.color)).toEqual(["بيج", "not_in_catalog", "أبيض"]);
+
+    const withoutCatalog = buildPackingStickers({
+      canonicalNumber: "SD-2026-0008",
+      totalDoors: 1,
+      doors: [{ doorNumber: 1, doorId: "SD-2026-0008-D01", color: "beige" }],
+    });
+    expect(withoutCatalog[0].color).toBe("beige");
+  });
 });

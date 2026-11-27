@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
-import { catalogValueLabel } from "@/lib/catalogLabels";
+import { catalogValueLabel, catalogValueLabelKeepingNote } from "@/lib/catalogLabels";
 import { materialLineStockView } from "@/lib/materialRelease";
 
 const colorCatalog = [
@@ -37,6 +37,15 @@ describe("catalog value label", () => {
   it("returns the catalog name for a known key and the key itself when it is unknown", () => {
     expect(catalogValueLabel(colorCatalog, "beige")).toBe("بيج");
     expect(catalogValueLabel(colorCatalog, "not_in_catalog")).toBe("not_in_catalog");
+  });
+});
+
+describe("catalog value label keeping a note", () => {
+  it("names the value before the note and leaves the note and unknown values as written", () => {
+    expect(catalogValueLabelKeepingNote(colorCatalog, "beige (نفس لون الباب)")).toBe("بيج (نفس لون الباب)");
+    expect(catalogValueLabelKeepingNote(colorCatalog, "beige، Standard")).toBe("بيج، Standard");
+    expect(catalogValueLabelKeepingNote(colorCatalog, "Standard")).toBe("Standard");
+    expect(catalogValueLabelKeepingNote(colorCatalog, "غير محدد")).toBe("غير محدد");
   });
 });
 

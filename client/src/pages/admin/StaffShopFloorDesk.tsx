@@ -23,6 +23,7 @@ import {
   canPrintPackingStickers,
   type PackingSticker,
 } from "@/lib/packingSticker";
+import { catalogValueLabelKeepingNote } from "@/lib/catalogLabels";
 import QRCode from "qrcode";
 import StaffLayout from "@/components/admin/StaffLayout";
 import PageHeader from "@/components/shell/PageHeader";
@@ -132,6 +133,12 @@ export default function StaffShopFloorDesk() {
       refetchInterval: 12000,
     }
   );
+
+  // Catalog names for stored values (colors, frame and architrave types)
+  const catalogQuery = trpc.productOptions.get.useQuery(undefined, {
+    retry: false,
+    staleTime: 60_000,
+  });
 
   // 3b. Rework Tickets Query
   const reworkQuery = trpc.rework.listByTeam.useQuery(
@@ -633,7 +640,9 @@ export default function StaffShopFloorDesk() {
                                     ).map(([label, value]) => (
                                       <div key={label} className="flex items-baseline justify-between gap-2 border-b border-slate-100 py-0.5">
                                         <dt className="text-slate-500">{label}</dt>
-                                        <dd className="font-semibold text-slate-900">{value}</dd>
+                                        <dd className="font-semibold text-slate-900">
+                                          {catalogValueLabelKeepingNote(catalogQuery.data, value)}
+                                        </dd>
                                       </div>
                                     ))}
                                   </dl>
@@ -668,6 +677,7 @@ export default function StaffShopFloorDesk() {
                                         canonicalNumber: ord.canonicalNumber ?? "",
                                         totalDoors: ord.totalDoors,
                                         doors: ord.registeredDoors ?? [],
+                                        catalog: catalogQuery.data,
                                       });
                                       void (async () => {
                                         const qr: Record<string, string> = {};

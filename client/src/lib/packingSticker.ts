@@ -4,6 +4,8 @@
  * phone, or address. The QR payload is the door id as plain text.
  */
 
+import { catalogValueLabel } from "@shared/catalog-labels";
+
 export type PackingStickerDoor = {
   doorNumber: number;
   doorId: string;
@@ -33,6 +35,12 @@ function cleanText(value: unknown): string | null {
   return trimmed ? trimmed : null;
 }
 
+function catalogText(catalog: unknown, value: unknown): string | null {
+  const text = cleanText(value);
+  if (!text) return null;
+  return catalog == null ? text : catalogValueLabel(catalog, text);
+}
+
 function directionLabel(value: unknown): string | null {
   const raw = cleanText(value);
   if (!raw || ABSENT_DIRECTION.has(raw.toLowerCase())) return null;
@@ -55,6 +63,8 @@ export function buildPackingStickers(input: {
   canonicalNumber: string;
   totalDoors: number;
   doors: readonly PackingStickerDoor[];
+  /** Raw product-options catalog. Catalog value ids print with their Arabic names; unknown values print as stored. */
+  catalog?: unknown;
 }): PackingSticker[] {
   const numbered = input.doors.filter(
     (door) => Number.isInteger(door.doorNumber) && door.doorNumber > 0 && door.doorId.trim() !== ""
@@ -77,8 +87,8 @@ export function buildPackingStickers(input: {
         positionLabel: `باب ${door.doorNumber} من ${total}`,
         doorId,
         sizeLabel: width != null && height != null ? `${width} × ${height} سم` : "غير محدد",
-        color: cleanText(door.color) ?? "غير محدد",
-        openingType: cleanText(door.openingType),
+        color: catalogText(input.catalog, door.color) ?? "غير محدد",
+        openingType: catalogText(input.catalog, door.openingType),
         direction: directionLabel(door.direction),
         qrText: doorId,
       };

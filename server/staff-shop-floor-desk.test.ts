@@ -286,7 +286,7 @@ beforeEach(() => {
           deptId: "frame_architrave",
           quantity: 10,
           unit: "طقم",
-          specs: "حلق WPC مقاس 15 سم + برور 7 سم",
+          specs: "حلق WPC مقاس 15 سم + برواز 7 سم",
           status: "issued",
           completedQty: 0,
           notes: "",
