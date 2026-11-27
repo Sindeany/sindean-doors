@@ -3,6 +3,7 @@
 // إدارة التسليم الكلي والجزئي للأبواب الفردية وفق وثائق المصنع
 // صلاحية التنفيذ محصورة بمدير الإنتاج (production_manager)
 // ============================================================
+import { formatMinorAsSar } from "@/lib/staffOrderPayment";
 import { useState, useMemo, useEffect } from "react";
 import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -465,6 +466,12 @@ export default function StaffDeliveryDesk() {
                         </div>
                       </div>
                     </div>
+
+                    {status.financials.releasedBeforeFullPayment && (
+                      <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs font-bold text-amber-900" data-testid="delivery-released-before-payment">
+                        أُفرج قبل السداد — المتبقي على العميل: {formatMinorAsSar(status.financials.remainingMinor)} ر.س
+                      </div>
+                    )}
 
                     {/* Ineligibility Warning Banner */}
                     {!status.canDeliver && (

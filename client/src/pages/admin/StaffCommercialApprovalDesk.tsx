@@ -533,6 +533,17 @@ export default function StaffCommercialApprovalDesk() {
                           </div>
                         )}
 
+                        {activeOrder.earlyRelease && (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-amber-900" data-testid="order-released-before-payment">
+                            <div className="font-bold">
+                              أُفرج قبل السداد — المتبقي: {formatMinorAsSar(activeOrder.earlyRelease.remainingMinor)} ر.س
+                            </div>
+                            {activeOrder.earlyRelease.reason && (
+                              <div className="text-[11px]">السبب: {activeOrder.earlyRelease.reason}</div>
+                            )}
+                          </div>
+                        )}
+
                         {activeOrder.money && (
                           <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2" data-testid="approval-money">
                             <div className="font-bold text-slate-900">المبالغ قبل الاعتماد</div>

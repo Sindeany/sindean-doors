@@ -135,6 +135,14 @@ export type CommercialReleaseEligibility = {
   releasedAt: number | null;
   releasedByStaffUserId: number | null;
   canIssue: boolean;
+  /**
+   * Phase 2: every condition except full payment is met, so an admin may release early with a
+   * written reason when releaseBeforeFullPayment = admin_with_reason. QC is never waived.
+   */
+  canIssueBeforeFullPayment: boolean;
+  /** Set once released: true when the admin released before full confirmed payment. */
+  releasedBeforeFullPayment: boolean;
+  overrideReason: string | null;
   ineligibilityReasons: string[];
   /** Non-blocking notes (e.g. materials not yet released while productionMaterialGate = warn). */
   warnings: string[];
@@ -237,11 +245,11 @@ export async function readCommercialReleaseEligibility(
   const remaining = accepted != null && totalPaid < accepted ? accepted - totalPaid : 0n;
   const remainingStr = minorToString(remaining);
 
-  if (accepted != null && !fullyPaid) {
-    ineligibilityReasons.push(
-      `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${formatHalalasAsSar(remaining)})`
-    );
-  }
+  const paymentReason =
+    accepted != null && !fullyPaid
+      ? `لم يكتمل سداد كامل المبلغ المستحق (المتبقي: ${formatHalalasAsSar(remaining)})`
+      : null;
+  if (paymentReason) ineligibilityReasons.push(paymentReason);
 
   const wos = await reader
     .select({
@@ -336,6 +344,11 @@ export async function readCommercialReleaseEligibility(
   const isQcAllPassed = activeWos.length > 0 && passedCount === activeWos.length;
 
   const canIssue = ineligibilityReasons.length === 0 && !alreadyReleased;
+  const canIssueBeforeFullPayment =
+    !alreadyReleased &&
+    paymentReason != null &&
+    ineligibilityReasons.length === 1 &&
+    ineligibilityReasons[0] === paymentReason;
 
   return {
     orderId,
@@ -354,6 +367,9 @@ export async function readCommercialReleaseEligibility(
     releasedAt: existingRelease?.releasedAt ?? null,
     releasedByStaffUserId: existingRelease?.releasedByStaffUserId ?? null,
     canIssue,
+    canIssueBeforeFullPayment,
+    releasedBeforeFullPayment: Boolean(existingRelease?.releasedBeforeFullPayment),
+    overrideReason: existingRelease?.overrideReason ?? null,
     ineligibilityReasons,
     warnings,
     financials: {
@@ -390,7 +406,9 @@ export async function issueCommercialRelease(
   dbInstance: MySql2Database<typeof schema>,
   staffActor: StaffIdentity,
   input: { orderId: number; idempotencyKey: string; notes?: string },
-  materialGate: MaterialGateMode = "block"
+  materialGate: MaterialGateMode = "block",
+  /** Phase 2: admin release before full confirmed payment, with the written reason. */
+  override?: { reason: string }
 ): Promise<{
   id: number;
   doorOrderId: number;
@@ -401,11 +419,20 @@ export async function issueCommercialRelease(
   paidTotalMinor: string;
   notes: string | null;
   isRetry: boolean;
+  releasedBeforeFullPayment?: boolean;
 }> {
-  // 1. Role verification: sales_coordinator strictly required
-  if (!staffActor.roles.includes("sales_coordinator")) {
+  // 1. Role verification: sales_coordinator for the normal release; admin alone for the early one.
+  if (override) {
+    if (!staffActor.roles.includes("admin")) {
+      throw new CommercialReleaseError("FORBIDDEN", "الإفراج قبل السداد الكامل من صلاحية الإدارة وحدها");
+    }
+    if (typeof override.reason !== "string" || override.reason.trim().length < 10) {
+      throw new CommercialReleaseError("BAD_REQUEST", "سبب الإفراج قبل السداد مطلوب (10 أحرف على الأقل)");
+    }
+  } else if (!staffActor.roles.includes("sales_coordinator")) {
     throw new CommercialReleaseError("FORBIDDEN", "إصدار إذن الصرف التجاري مخصص لمنسق المبيعات حصراً");
   }
+  const overrideReason = override ? override.reason.trim() : null;
 
   // 2. Validate canonical UUIDv4 idempotency key
   assertCanonicalUuid(input.idempotencyKey);
@@ -575,7 +602,8 @@ export async function issueCommercialRelease(
       if (totalPaid == null) {
         throw new CommercialReleaseError("CONFLICT", "تعذر التحقق من مجموع الدفعات المؤكدة للطلب");
       }
-      if (totalPaid < accepted) {
+      const releasedBeforeFullPayment = totalPaid < accepted;
+      if (releasedBeforeFullPayment && !override) {
         const remaining = accepted - totalPaid;
         throw new CommercialReleaseError(
           "CONFLICT",
@@ -593,6 +621,8 @@ export async function issueCommercialRelease(
         notes: input.notes?.trim() || null,
         acceptedTotalMinor: accepted,
         paidTotalMinor: totalPaid,
+        releasedBeforeFullPayment,
+        overrideReason: releasedBeforeFullPayment ? overrideReason : null,
         createdAt: now,
       });
 
@@ -613,6 +643,13 @@ export async function issueCommercialRelease(
           acceptedTotalMinor: accepted.toString(),
           paidTotalMinor: totalPaid.toString(),
           materialState: order.materialState,
+          ...(releasedBeforeFullPayment
+            ? {
+                releasedBeforeFullPayment: true,
+                remainingMinor: (accepted - totalPaid).toString(),
+                reason: overrideReason,
+              }
+            : {}),
           qcInspectionIds: qualifyingQcIds,
           workOrderIds: activeWos.map((w) => w.id),
         },
@@ -628,6 +665,7 @@ export async function issueCommercialRelease(
         paidTotalMinor: minorToString(totalPaid),
         notes: input.notes?.trim() || null,
         isRetry: false,
+        releasedBeforeFullPayment,
       };
     });
   } catch (error) {

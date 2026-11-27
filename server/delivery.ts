@@ -149,6 +149,8 @@ export type OrderDeliveryStatus = {
     totalPaidMinor: string;
     remainingMinor: string;
     fullyPaid: boolean;
+    /** Admin released before full confirmed payment; the remaining balance is still owed. */
+    releasedBeforeFullPayment: boolean;
   };
   qc: {
     isAllPassed: boolean;
@@ -243,6 +245,7 @@ export async function readOrderDeliveryStatus(
       id: schema.commercialReleases.id,
       releasedAt: schema.commercialReleases.releasedAt,
       releasedByStaffUserId: schema.commercialReleases.releasedByStaffUserId,
+      releasedBeforeFullPayment: schema.commercialReleases.releasedBeforeFullPayment,
     })
     .from(schema.commercialReleases)
     .where(eq(schema.commercialReleases.doorOrderId, orderId))
@@ -251,6 +254,8 @@ export async function readOrderDeliveryStatus(
   if (!release) {
     ineligibilityReasons.push("لم يصدر إذن صرف تجاري معتمد لهذا الطلب");
   }
+  // An admin release before full payment (phase 2) already accepted the open balance.
+  const releasedBeforeFullPayment = Boolean(release?.releasedBeforeFullPayment);
 
   // 3. Payment Status
   const accepted = parseExactMinor(order.acceptedTotalMinor);
@@ -264,7 +269,7 @@ export async function readOrderDeliveryStatus(
 
   if (accepted == null || accepted <= 0n) {
     ineligibilityReasons.push("لم يتم تحديد إجمالي تعاقدي مقبول للطلب");
-  } else if (!fullyPaid) {
+  } else if (!fullyPaid && !releasedBeforeFullPayment) {
     ineligibilityReasons.push(
       `لم يكتمل سداد كامل المبلغ المستحق للطلب (المتبقي: ${formatHalalasAsSar(remaining)})`
     );
@@ -442,6 +447,7 @@ export async function readOrderDeliveryStatus(
       totalPaidMinor: paidStr,
       remainingMinor: remainingStr,
       fullyPaid,
+      releasedBeforeFullPayment,
     },
     qc: {
       isAllPassed: isAllQcPassed,
@@ -774,7 +780,7 @@ export async function recordDelivery(
   }
 
   const totalPaid = (await sumConfirmedPayments(tx as any, orderId)) ?? 0n;
-  if (totalPaid < accepted) {
+  if (totalPaid < accepted && !(release as { releasedBeforeFullPayment?: unknown }).releasedBeforeFullPayment) {
     const remaining = accepted - totalPaid;
     throw new DeliveryDomainError(
       "PRECONDITION_FAILED",

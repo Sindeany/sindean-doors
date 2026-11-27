@@ -1752,6 +1752,10 @@ export const commercialReleases = mysqlTable(
     notes: text("notes"),
     acceptedTotalMinor: bigint("accepted_total_minor", { mode: "bigint" }).notNull(),
     paidTotalMinor: bigint("paid_total_minor", { mode: "bigint" }).notNull(),
+    /** Phase 2: admin released before the confirmed payments reached the accepted total. */
+    releasedBeforeFullPayment: boolean("released_before_full_payment").notNull().default(false),
+    /** Phase 2: the admin's written reason (10+ characters) when releasedBeforeFullPayment. */
+    overrideReason: text("override_reason"),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (table) => ({
@@ -1767,9 +1771,10 @@ export const commercialReleases = mysqlTable(
       columns: [table.releasedByStaffUserId],
       foreignColumns: [staffUsers.id],
     }).onDelete("restrict"),
+    // Full payment is required unless the admin released early with a recorded reason.
     paidCk: check(
       "commercial_releases_paid_ck",
-      sql`${table.acceptedTotalMinor} > 0 AND ${table.paidTotalMinor} >= ${table.acceptedTotalMinor}`
+      sql`\`accepted_total_minor\` > 0 AND (\`paid_total_minor\` >= \`accepted_total_minor\` OR (\`released_before_full_payment\` = 1 AND \`override_reason\` IS NOT NULL))`
     ),
   })
 );

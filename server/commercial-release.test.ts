@@ -86,6 +86,8 @@ type MockCommercialRelease = {
   notes: string | null;
   acceptedTotalMinor: bigint;
   paidTotalMinor: bigint;
+  releasedBeforeFullPayment?: boolean;
+  overrideReason?: string | null;
   createdAt: number;
 };
 
@@ -206,8 +208,16 @@ vi.mock("./db.js", async () => {
                 notes: vals.notes ?? null,
                 acceptedTotalMinor: vals.acceptedTotalMinor,
                 paidTotalMinor: vals.paidTotalMinor,
+                releasedBeforeFullPayment: Boolean(vals.releasedBeforeFullPayment),
+                overrideReason: vals.overrideReason ?? null,
                 createdAt: vals.createdAt,
               };
+              // Mirrors commercial_releases_paid_ck.
+              if (!(rec.paidTotalMinor >= rec.acceptedTotalMinor || (rec.releasedBeforeFullPayment && rec.overrideReason))) {
+                const err: any = new Error("Check constraint 'commercial_releases_paid_ck' is violated.");
+                err.errno = 3819;
+                throw err;
+              }
               store.commercialReleases.push(rec);
               return [{ insertId: newId }];
             }
@@ -1068,4 +1078,83 @@ describe("Commercial Release Engine (0012)", () => {
     ).rejects.toThrow("لم يخضع للفحص النهائي للجودة");
   });
 });
+
+  describe("release before full payment (phase 2)", () => {
+    afterEach(() => resetTestFactorySettings());
+    const REASON = "عميل حكومي بخطاب اعتماد مالي موقّع";
+
+    function partiallyPaid() {
+      setupReadyOrder(1);
+      store.orderPayments[0].amountMinor = 2000000n; // 20,000 of 50,000 SAR
+    }
+
+    it("lets an admin release early with a written reason, audited, flagged, and visible as remaining", async () => {
+      setTestFactorySettings({ releaseBeforeFullPayment: "admin_with_reason" });
+      partiallyPaid();
+      const admin = caller(makeStaff(["admin"]));
+      const elig = await admin.commercialRelease.eligibility({ orderId: 1 });
+      expect(elig.canIssue).toBe(false);
+      expect(elig.canIssueBeforeFullPayment).toBe(true);
+      const result = await admin.commercialRelease.issueBeforeFullPayment({
+        orderId: 1,
+        idempotencyKey: VALID_UUID,
+        reason: REASON,
+      });
+      expect(result.releasedBeforeFullPayment).toBe(true);
+      expect(store.commercialReleases[0]).toMatchObject({ releasedBeforeFullPayment: true, overrideReason: REASON });
+      const audit = store.auditEvents.find((event) => event.eventType === "order.commercial_release.issued");
+      expect(audit?.afterJson).toMatchObject({
+        releasedBeforeFullPayment: true,
+        reason: REASON,
+        remainingMinor: "3000000",
+      });
+      const after = await admin.commercialRelease.getByOrderId({ orderId: 1 });
+      expect(after).toMatchObject({ releasedBeforeFullPayment: true, overrideReason: REASON });
+    });
+
+    it("refuses when the setting is forbidden, for a coordinator, and for a short reason", async () => {
+      partiallyPaid();
+      setTestFactorySettings({ releaseBeforeFullPayment: "forbidden" });
+      await expect(
+        caller(makeStaff(["admin"])).commercialRelease.issueBeforeFullPayment({ orderId: 1, idempotencyKey: VALID_UUID, reason: REASON })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      setTestFactorySettings({ releaseBeforeFullPayment: "admin_with_reason" });
+      await expect(
+        caller(makeStaff(["sales_coordinator"])).commercialRelease.issueBeforeFullPayment({
+          orderId: 1,
+          idempotencyKey: VALID_UUID,
+          reason: REASON,
+        })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(
+        caller(makeStaff(["admin"])).commercialRelease.issueBeforeFullPayment({ orderId: 1, idempotencyKey: VALID_UUID, reason: "قصير" })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(store.commercialReleases).toHaveLength(0);
+    });
+
+    it("never waives final QC, and the order is released only once", async () => {
+      setTestFactorySettings({ releaseBeforeFullPayment: "admin_with_reason" });
+      partiallyPaid();
+      store.qcInspections[0].result = "fail";
+      const admin = caller(makeStaff(["admin"]));
+      expect((await admin.commercialRelease.eligibility({ orderId: 1 })).canIssueBeforeFullPayment).toBe(false);
+      await expect(
+        admin.commercialRelease.issueBeforeFullPayment({ orderId: 1, idempotencyKey: VALID_UUID, reason: REASON })
+      ).rejects.toThrow("لم يجتز الفحص النهائي للجودة");
+      store.qcInspections[0].result = "pass";
+      await admin.commercialRelease.issueBeforeFullPayment({ orderId: 1, idempotencyKey: VALID_UUID, reason: REASON });
+      await expect(
+        admin.commercialRelease.issueBeforeFullPayment({ orderId: 1, idempotencyKey: VALID_UUID_2, reason: REASON })
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(store.commercialReleases).toHaveLength(1);
+    });
+
+    it("keeps the coordinator's normal release refusing an unpaid order", async () => {
+      setTestFactorySettings({ releaseBeforeFullPayment: "admin_with_reason" });
+      partiallyPaid();
+      await expect(
+        caller(makeStaff(["sales_coordinator"])).commercialRelease.issue({ orderId: 1, idempotencyKey: VALID_UUID })
+      ).rejects.toThrow("لم يكتمل سداد كامل المبلغ المستحق");
+    });
+  });
 });

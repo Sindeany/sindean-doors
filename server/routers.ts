@@ -498,10 +498,32 @@ const ordersRouter = router({
       const detailSettings = await getFactorySettings();
       const detailAlerts = await materialAlertsForOrders([order], detailSettings.approvalAdvanceGate);
       let money: Awaited<ReturnType<typeof readApprovalMoney>> | null = null;
+      let earlyRelease: { releasedAt: number; reason: string | null; remainingMinor: string | null } | null = null;
       try {
         money = await db.transaction((tx) => readApprovalMoney(tx, order));
+        const [release] = await db.transaction((tx) =>
+          tx
+            .select({
+              releasedAt: schema.commercialReleases.releasedAt,
+              releasedBeforeFullPayment: schema.commercialReleases.releasedBeforeFullPayment,
+              overrideReason: schema.commercialReleases.overrideReason,
+            })
+            .from(schema.commercialReleases)
+            .where(eq(schema.commercialReleases.doorOrderId, order.id))
+            .limit(1)
+        );
+        if (release?.releasedBeforeFullPayment) {
+          const total = money.totalMinor == null ? null : BigInt(money.totalMinor);
+          const confirmed = money.confirmedMinor == null ? null : BigInt(money.confirmedMinor);
+          earlyRelease = {
+            releasedAt: Number(release.releasedAt),
+            reason: release.overrideReason ?? null,
+            remainingMinor:
+              total != null && confirmed != null ? (total > confirmed ? total - confirmed : 0n).toString() : null,
+          };
+        }
       } catch {
-        money = null;
+        money = money ?? null;
       }
       return {
         id: order.id,
@@ -528,6 +550,7 @@ const ordersRouter = router({
         materialAlerts: detailAlerts.get(order.id) ?? [],
         contractTotalMinor: order.contractTotalMinor != null ? order.contractTotalMinor.toString() : null,
         money,
+        earlyRelease,
         approvalAdvanceGate: detailSettings.approvalAdvanceGate,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,

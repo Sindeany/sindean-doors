@@ -61,6 +61,43 @@ export const commercialReleaseRouter = router({
       }
     }),
 
+  /**
+   * Admin release before full confirmed payment (releaseBeforeFullPayment = admin_with_reason).
+   * Written reason of 10+ characters, audited. QC, production, door counts and the one-release
+   * rule are checked exactly as for the normal release.
+   */
+  issueBeforeFullPayment: requireStaffRole("admin")
+    .input(
+      z
+        .object({
+          orderId,
+          idempotencyKey,
+          reason: z.string().trim().min(10, "سبب الإفراج قبل السداد مطلوب (10 أحرف على الأقل)").max(1000),
+          notes: z.string().max(1000).optional(),
+        })
+        .strict()
+    )
+    .mutation(async ({ input, ctx }) => {
+      const settings = await getFactorySettings();
+      if (settings.releaseBeforeFullPayment !== "admin_with_reason") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "الإفراج قبل السداد الكامل ممنوع في إعدادات المصنع",
+        });
+      }
+      try {
+        return await issueCommercialRelease(
+          db,
+          ctx.staff,
+          { orderId: input.orderId, idempotencyKey: input.idempotencyKey, notes: input.notes },
+          settings.productionMaterialGate,
+          { reason: input.reason }
+        );
+      } catch (error) {
+        rethrow(error);
+      }
+    }),
+
   eligibility: requireAnyStaffRole(["admin", "sales_coordinator"])
     .input(z.object({ orderId }).strict())
     .query(async ({ input }) => {
@@ -90,6 +127,8 @@ export const commercialReleaseRouter = router({
         notes: release.notes,
         acceptedTotalMinor: release.acceptedTotalMinor.toString(),
         paidTotalMinor: release.paidTotalMinor.toString(),
+        releasedBeforeFullPayment: Boolean(release.releasedBeforeFullPayment),
+        overrideReason: release.overrideReason ?? null,
         createdAt: release.createdAt,
       };
     }),

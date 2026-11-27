@@ -127,6 +127,13 @@
       "when": 1795792650903,
       "tag": "0017_payment_confirmations",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "5",
+      "when": 1795794346947,
+      "tag": "0018_release_before_full_payment",
+      "breakpoints": true
     }
   ]
 }

@@ -324,6 +324,25 @@ describe("recordDelivery domain engine", () => {
     );
   });
 
+  it("phase 2: delivers an order the admin released before full payment", async () => {
+    const tx = createMockTx({
+      payments: [{ id: 1, amountMinor: "100000" }],
+      release: { ...baseRelease, releasedBeforeFullPayment: true, overrideReason: "خطاب اعتماد مالي موقّع" },
+    });
+    const result = await recordDelivery(
+      tx,
+      {
+        orderId: 10,
+        doorIds: [101],
+        recipientName: "سعد القحطاني",
+        recipientPhone: "0500000000",
+        idempotencyKey: "test-idemp-early-123456",
+      },
+      { userId: 2 }
+    );
+    expect(result.isExisting).toBe(false);
+  });
+
   it("rejects delivery if final QC is not passed on any active work order", async () => {
     const tx = createMockTx({
       qcInspections: [{ id: 1, result: "fail" }],

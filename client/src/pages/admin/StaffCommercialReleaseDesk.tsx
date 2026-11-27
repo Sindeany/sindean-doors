@@ -105,6 +105,25 @@ export default function StaffCommercialReleaseDesk() {
     }
   );
 
+  // Phase 2: admin release before full confirmed payment (setting releaseBeforeFullPayment).
+  const isAdmin = Boolean(meQuery.data?.roles?.includes("admin"));
+  const settingsQuery = trpc.factorySettings.current.useQuery(undefined, {
+    enabled: access === "allowed",
+    refetchOnWindowFocus: false,
+  });
+  const earlyReleaseAllowed = settingsQuery.data?.releaseBeforeFullPayment === "admin_with_reason";
+  const [earlyReason, setEarlyReason] = useState("");
+  const earlyMutation = trpc.commercialRelease.issueBeforeFullPayment.useMutation({
+    onSuccess: (data) => {
+      toast.success(`تم الإفراج قبل السداد الكامل وحُفظ السبب (إذن #${data.id})`);
+      setEarlyReason("");
+      utils.commercialRelease.queue.invalidate();
+      utils.commercialRelease.eligibility.invalidate();
+      utils.commercialRelease.getByOrderId.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "تعذر الإفراج قبل السداد"),
+  });
+
   // 5. Issue mutation
   const issueMutation = trpc.commercialRelease.issue.useMutation({
     onSuccess: (data) => {
@@ -602,6 +621,46 @@ export default function StaffCommercialReleaseDesk() {
                             <span className="text-emerald-800 font-semibold">ملاحظات:</span> {release.notes}
                           </div>
                         )}
+                        {release.releasedBeforeFullPayment && (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-1" data-testid="released-before-payment">
+                            <div className="font-bold">
+                              أُفرج قبل السداد — المتبقي على العميل: {formatHalalasToSar(elig.financials.remainingMinor)}
+                            </div>
+                            {release.overrideReason && <div>سبب الإدارة: {release.overrideReason}</div>}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!elig.alreadyReleased && elig.canIssueBeforeFullPayment && isAdmin && earlyReleaseAllowed && (
+                      <div className="bg-amber-50 rounded-xl border border-amber-300 p-5 space-y-3" data-testid="early-release-panel">
+                        <h4 className="text-sm font-bold text-amber-900">إفراج قبل السداد الكامل (الإدارة)</h4>
+                        <p className="text-xs text-amber-900/80">
+                          كل الشروط مكتملة عدا السداد. المتبقي: {formatHalalasToSar(elig.financials.remainingMinor)}. اكتب سبباً واضحاً
+                          (10 أحرف على الأقل)؛ يُحفظ في التدقيق ويظهر على الطلب.
+                        </p>
+                        <textarea
+                          value={earlyReason}
+                          onChange={(event) => setEarlyReason(event.target.value)}
+                          rows={2}
+                          maxLength={1000}
+                          className="w-full rounded-md border border-amber-300 bg-white p-2 text-xs"
+                          placeholder="مثال: عميل حكومي باعتماد مالي موقّع، والسداد خلال 30 يوماً"
+                        />
+                        <Button
+                          disabled={earlyReason.trim().length < 10 || earlyMutation.isPending}
+                          onClick={() =>
+                            activeOrderId &&
+                            earlyMutation.mutate({
+                              orderId: activeOrderId,
+                              idempotencyKey: getKeyForOrder(activeOrderId),
+                              reason: earlyReason.trim(),
+                            })
+                          }
+                          className="bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold"
+                        >
+                          إفراج قبل السداد بسبب مكتوب
+                        </Button>
                       </div>
                     )}
 
