@@ -466,7 +466,7 @@ async function main(): Promise<void> {
     const later = await codeOf(reservation.reserveOrder(staffId, happy.orders[0]!.id, now));
     assert(later === "CONFLICT", "reserve after release succeeded");
     const cancelCode = await codeOf(
-      db.transaction((tx) => lifecycle.applyCommercialCommand(tx, "cancel", happy.orders[0]!.id, staffId, now))
+      db.transaction((tx) => lifecycle.applyCommercialCommand(tx, "cancel", happy.orders[0]!.id, staffId, now, undefined, { reason: "rehearsal cancel reason" }))
     );
     const cancelState = await one<{ commercial: string; state: string }>(
       `SELECT commercial_status AS commercial, material_state AS state FROM door_orders WHERE id = ?`,

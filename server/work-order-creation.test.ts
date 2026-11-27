@@ -1488,8 +1488,8 @@ describe("create racing with commercial cancel and reject", () => {
       ...baseInput,
       manufactureConfirmations: GROUPS.map((g) => ({ ...g })),
     } as never);
-  const cancelOp = () => admin().orders.cancel({ orderId: 1 });
-  const rejectOp = () => admin().orders.reject({ orderId: 1 });
+  const cancelOp = () => admin().orders.cancel({ orderId: 1, reason: "سبب اختبار الإلغاء" });
+  const rejectOp = () => admin().orders.reject({ orderId: 1, reason: "سبب اختبار الرفض" });
   const auditTypes = () => h.tables.audit_events.map((e) => e.eventType);
 
   it("create first: the order cancel is refused because the work order now exists, and nothing else is written", async () => {
@@ -1519,13 +1519,14 @@ describe("create racing with commercial cancel and reject", () => {
     expect(h.writes).not.toContain("insert:order_doors");
   });
 
-  it("reject first: the work order is refused against the rejected order and writes nothing", async () => {
+  it("reject first: the work order is refused against the order sent back to draft and writes nothing", async () => {
     seedOrder({ commercialStatus: "admin_review" });
     const [rejected, created] = await inOrder([rejectOp, createOp]);
     expect(rejected.ok).toBe(true);
     expect(created.ok).toBe(false);
-    expect(created.error).toMatchObject({ code: "CONFLICT", message: "لا يمكن ربط أمر تشغيل بطلب تجاري مرفوض" });
-    expect(h.tables.door_orders[0]).toMatchObject({ commercialStatus: "rejected" });
+    // Phase 2: a rejection returns the order to draft; an unapproved order never gets a work order.
+    expect(created.error).toMatchObject({ code: "CONFLICT" });
+    expect(h.tables.door_orders[0]).toMatchObject({ commercialStatus: "draft" });
     expect(workOrderRows()).toHaveLength(0);
     expect(auditTypes()).toEqual(["order.commercial.rejected"]);
   });

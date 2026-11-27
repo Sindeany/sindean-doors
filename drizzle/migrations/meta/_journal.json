@@ -134,6 +134,13 @@
       "when": 1795794346947,
       "tag": "0018_release_before_full_payment",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "5",
+      "when": 1795794833926,
+      "tag": "0019_order_rejection_cancel_reasons",
+      "breakpoints": true
     }
   ]
 }

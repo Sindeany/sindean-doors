@@ -67,7 +67,23 @@ export type CommercialPolicy = {
   advanceGate: "block" | "warn";
 };
 
-export const STRICT_COMMERCIAL_POLICY: CommercialPolicy = { materialGate: "block", advanceGate: "block" };
+/**
+ * Default for callers that pass no policy (scripts, rehearsals): exactly the behaviour before
+ * phase 2 — BOM rules required at approval, and approval itself did not look at the advance
+ * (only reservation did). The routers always pass the policy read from factory_settings.
+ */
+export const STRICT_COMMERCIAL_POLICY: CommercialPolicy = { materialGate: "block", advanceGate: "warn" };
+
+/** Minimum length of the written reason a rejection or a cancellation requires. */
+export const COMMAND_REASON_MIN_LENGTH = 5;
+export const REJECT_REASON_REQUIRED = "سبب الرفض مطلوب (5 أحرف على الأقل)";
+export const CANCEL_REASON_REQUIRED = "سبب الإلغاء مطلوب (5 أحرف على الأقل)";
+
+function normalizedReason(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length >= COMMAND_REASON_MIN_LENGTH ? trimmed.slice(0, 2000) : null;
+}
 
 /** Audit key recorded on approval when the order was approved without a BOM rule-set binding. */
 export const BOM_BINDING_ISSUE_KEY = "bomBindingIssue";
@@ -105,9 +121,11 @@ const TRANSITIONS: Record<CommercialCommand, Transition> = {
     to: "approved",
     eventType: "order.commercial.approved",
   },
+  // Phase 2: a rejection returns the order to the coordinator as a draft, with the written reason.
+  // The "rejected" status remains only on rows rejected before phase 2.
   reject: {
     from: "admin_review",
-    to: "rejected",
+    to: "draft",
     eventType: "order.commercial.rejected",
   },
   cancel: {
@@ -118,9 +136,9 @@ const TRANSITIONS: Record<CommercialCommand, Transition> = {
 };
 
 export class CommercialOrderError extends Error {
-  readonly code: "NOT_FOUND" | "CONFLICT";
+  readonly code: "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST" | "FORBIDDEN";
 
-  constructor(code: "NOT_FOUND" | "CONFLICT", message: string) {
+  constructor(code: "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST" | "FORBIDDEN", message: string) {
     super(message);
     this.name = "CommercialOrderError";
     this.code = code;
@@ -216,12 +234,21 @@ export async function applyCommercialCommand(
   orderId: number,
   actorStaffUserId: number,
   now = Date.now(),
-  policy: CommercialPolicy = STRICT_COMMERCIAL_POLICY
+  policy: CommercialPolicy = STRICT_COMMERCIAL_POLICY,
+  options: { reason?: string | null } = {}
 ): Promise<CommercialCommandResult> {
   if (!Number.isInteger(actorStaffUserId) || actorStaffUserId <= 0) {
     throw new CommercialOrderError("CONFLICT", "هوية الموظف غير صالحة");
   }
   const transition = TRANSITIONS[command];
+  // Rejection and cancellation always carry a written reason.
+  const reason = normalizedReason(options.reason);
+  if (command === "reject" && reason == null) {
+    throw new CommercialOrderError("BAD_REQUEST", REJECT_REASON_REQUIRED);
+  }
+  if (command === "cancel" && reason == null) {
+    throw new CommercialOrderError("BAD_REQUEST", CANCEL_REASON_REQUIRED);
+  }
   const [order] = await tx
     .select({
       id: schema.doorOrders.id,
@@ -256,7 +283,7 @@ export async function applyCommercialCommand(
   if (!isMaterialState(order.materialState)) {
     throw new CommercialOrderError("CONFLICT", "حالة المواد غير معروفة");
   }
-  if (order.commercialStatus === transition.to) {
+  if (order.commercialStatus === transition.to && command !== "reject") {
     const [prior] = await tx
       .select({ id: schema.auditEvents.id })
       .from(schema.auditEvents)
@@ -284,7 +311,10 @@ export async function applyCommercialCommand(
     };
   }
   if (order.commercialStatus !== transition.from) {
-    throw new CommercialOrderError("CONFLICT", "انتقال الحالة التجارية غير مسموح");
+    throw new CommercialOrderError(
+      "CONFLICT",
+      command === "reject" ? "لا يُرفض إلا طلب في المراجعة الإدارية" : "انتقال الحالة التجارية غير مسموح"
+    );
   }
   if (command === "approve" && order.materialState !== "not_started") {
     throw new CommercialOrderError(
@@ -400,6 +430,7 @@ export async function applyCommercialCommand(
           requiredAdvanceMinor: money.requiredAdvanceMinor,
         }
       : {}),
+    ...(reason != null ? { reason } : {}),
   };
 
   await tx
@@ -410,6 +441,10 @@ export async function applyCommercialCommand(
       ...(approvedBomRuleSetId !== undefined ? { approvedBomRuleSetId } : {}),
       ...(command === "approve" ? { priorityAt: order.priorityAt ?? now } : {}),
       ...(acceptedFromContract !== undefined ? { acceptedTotalMinor: acceptedFromContract } : {}),
+      ...(command === "reject"
+        ? { rejectionReason: reason, rejectedAt: now, rejectedByStaffUserId: actorStaffUserId }
+        : {}),
+      ...(command === "cancel" ? { cancelReason: reason } : {}),
       updatedAt: now,
     })
     .where(eq(schema.doorOrders.id, order.id));

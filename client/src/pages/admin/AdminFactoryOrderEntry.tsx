@@ -4,7 +4,7 @@
  */
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { generatePaymentIdempotencyKey, parseSarToMinor } from "@/lib/staffOrderPayment";
-import { Link } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { toast } from "sonner";
 import StaffLayout from "@/components/admin/StaffLayout";
 import PageHeader from "@/components/shell/PageHeader";
@@ -19,6 +19,7 @@ import {
   applyCatalogDefaults,
   canMarkFactoryOrderUrgent,
   emptyFactoryOrderForm,
+  formFromOrderDetails,
   factoryOrderPageAccess,
   factoryOrderSuccessView,
   selectedChoiceIds,
@@ -269,6 +270,20 @@ export default function AdminFactoryOrderEntry() {
     retry: false,
   });
 
+  // Edit mode (phase 2): /admin/orders/new?edit=<orderId> opens the same form on a draft.
+  const search = useSearch();
+  const [, navigate] = useLocation();
+  const editParam = Number(new URLSearchParams(search).get("edit"));
+  const editOrderId = Number.isInteger(editParam) && editParam > 0 ? editParam : null;
+  const isEditing = editOrderId != null;
+  const editAccess =
+    isEditing && meQuery.data?.roles?.some((role) => ["sales_person", "sales_coordinator", "admin"].includes(role));
+  const draftQuery = trpc.orders.commercialDetails.useQuery(
+    { orderId: editOrderId ?? 0 },
+    { enabled: Boolean(editAccess), retry: false, refetchOnWindowFocus: false }
+  );
+  const [prefilled, setPrefilled] = useState(false);
+
   const [form, setForm] = useState<FactoryOrderFormInput>(emptyFactoryOrderForm);
   const [totalEditedManually, setTotalEditedManually] = useState(false);
   const [errors, setErrors] = useState<FactoryOrderFieldError[]>([]);
@@ -298,6 +313,26 @@ export default function AdminFactoryOrderEntry() {
     return map;
   }, [errors]);
 
+  useEffect(() => {
+    if (!isEditing || prefilled || !draftQuery.data) return;
+    setForm(formFromOrderDetails(draftQuery.data));
+    setTotalEditedManually(true);
+    setPrefilled(true);
+  }, [isEditing, prefilled, draftQuery.data]);
+
+  const updateDraft = trpc.orders.updateDraft.useMutation({
+    onSuccess: (result) => {
+      toast.success(
+        result.applied ? `تم حفظ تعديلات الطلب ${result.canonicalNumber ?? ""}` : "لا توجد تغييرات للحفظ"
+      );
+      navigate(`/admin/orders/approval?orderId=${result.orderId}`);
+    },
+    onError: (error) => {
+      setSubmitError(error.message);
+      toast.error(error.message);
+    },
+  });
+
   const createOrder = trpc.orders.create.useMutation({
     onSuccess: (result) => {
       const view = factoryOrderSuccessView(result);
@@ -323,6 +358,20 @@ export default function AdminFactoryOrderEntry() {
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (isEditing) {
+      if (!editAccess || editOrderId == null) return;
+      const validatedEdit = validateFactoryOrderForm(form, {
+        allowUrgent: canMarkFactoryOrderUrgent(meQuery.data?.roles) || draftQuery.data?.priority === "urgent",
+      });
+      if (!validatedEdit.ok) {
+        setErrors(validatedEdit.errors);
+        return;
+      }
+      setErrors([]);
+      setSubmitError(null);
+      updateDraft.mutate({ orderId: editOrderId, ...validatedEdit.payload });
+      return;
+    }
     if (access !== "allowed") return;
     const validated = validateFactoryOrderForm(form, {
       allowUrgent: canMarkFactoryOrderUrgent(meQuery.data?.roles),
@@ -386,7 +435,20 @@ export default function AdminFactoryOrderEntry() {
 
   return (
     <StaffLayout>
-      <PageHeader title={copy.title} description={copy.subtitle} />
+      <PageHeader
+        title={isEditing ? "تعديل مسودة الطلب" : copy.title}
+        description={isEditing ? "نفس حقول نموذج الإنشاء. يُحفظ التعديل في التدقيق (قبل/بعد) ثم يُعاد إرسال الطلب للمراجعة." : copy.subtitle}
+      />
+      {isEditing && draftQuery.data && draftQuery.data.commercialStatus !== "draft" && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          لا يُعدَّل إلا الطلب في حالة المسودة. حالة هذا الطلب: {draftQuery.data.commercialStatus}.
+        </div>
+      )}
+      {isEditing && draftQuery.data?.rejectionReason && draftQuery.data.commercialStatus === "draft" && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900" data-testid="edit-rejection-reason">
+          <span className="font-bold">سبب الرفض من الإدارة:</span> {draftQuery.data.rejectionReason}
+        </div>
+      )}
       <div className="space-y-4">
         {access === "loading" && <p className="text-sm text-gray-500">{copy.loading}</p>}
 
@@ -464,7 +526,7 @@ export default function AdminFactoryOrderEntry() {
           </div>
         )}
 
-        {access === "allowed" && !success && (
+        {((access === "allowed" && !isEditing) || (isEditing && editAccess && prefilled && draftQuery.data?.commercialStatus === "draft")) && !success && (
           <form className="space-y-4" onSubmit={onSubmit} noValidate data-testid="factory-order-form">
 
             <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
@@ -671,7 +733,7 @@ export default function AdminFactoryOrderEntry() {
                   placeholder="مثال: 12500.00"
                 />
               </Field>
-              {isCoordinator && (
+              {isCoordinator && !isEditing && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="دفعة مقدمة مستلمة (ر.س) — اختياري">
                     <Input
@@ -726,8 +788,18 @@ export default function AdminFactoryOrderEntry() {
               </div>
             )}
 
-            <Button type="submit" disabled={createOrder.isPending} aria-busy={createOrder.isPending}>
-              {createOrder.isPending ? copy.submitting : copy.submit}
+            <Button
+              type="submit"
+              disabled={createOrder.isPending || updateDraft.isPending}
+              aria-busy={createOrder.isPending || updateDraft.isPending}
+            >
+              {isEditing
+                ? updateDraft.isPending
+                  ? "جارٍ حفظ التعديلات..."
+                  : "حفظ تعديلات المسودة"
+                : createOrder.isPending
+                  ? copy.submitting
+                  : copy.submit}
             </Button>
           </form>
         )}

@@ -867,7 +867,7 @@ async function main(): Promise<void> {
     } catch (error) {
       replaceFailed = errnoOf(error) === 1644;
     }
-    await db.transaction((tx) => lifecycle.applyCommercialCommand(tx, "cancel", t9Order, staffId));
+    await db.transaction((tx) => lifecycle.applyCommercialCommand(tx, "cancel", t9Order, staffId, Date.now(), undefined, { reason: "rehearsal cancel reason" }));
     const [t9Rows] = await appPool.query(
       `SELECT commercial_status AS status, approved_bom_rule_set_id AS binding
        FROM door_orders WHERE id = ?`,

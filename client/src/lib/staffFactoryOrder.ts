@@ -607,3 +607,65 @@ export function factoryOrderSuccessView(result: {
     lifecycleTransition: null,
   };
 }
+
+/**
+ * Edit mode (phase 2): the same form, prefilled from an existing draft. Values are shown exactly as
+ * stored; the server re-validates everything in orders.updateDraft.
+ */
+export function formFromOrderDetails(details: {
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string | null;
+  productId: string;
+  productName: string;
+  totalDoors: number | null;
+  selections: unknown;
+  subSelections?: unknown;
+  dimensions: unknown;
+  basePrice: number;
+  totalPrice: number;
+  notes: string | null;
+  priority: string | null;
+  contractTotalMinor?: string | null;
+}): FactoryOrderFormInput {
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const selections: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record(details.selections))) {
+    if (typeof value === "string") selections[key] = value;
+  }
+  const subSelections: Record<string, Record<string, string>> = {};
+  for (const [groupId, group] of Object.entries(record(details.subSelections))) {
+    const next: Record<string, string> = {};
+    for (const [subId, value] of Object.entries(record(group))) {
+      if (typeof value === "string") next[subId] = value;
+    }
+    subSelections[groupId] = next;
+  }
+  const dimensions: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record(details.dimensions))) {
+    if (typeof value === "number" || typeof value === "string") dimensions[key] = String(value);
+  }
+  const contract = details.contractTotalMinor;
+  let contractTotalSar = "";
+  if (contract && /^\d+$/.test(contract)) {
+    const digits = contract.padStart(3, "0");
+    contractTotalSar = `${digits.slice(0, -2)}.${digits.slice(-2)}`;
+  }
+  return {
+    customerName: details.customerName,
+    customerPhone: details.customerPhone,
+    customerEmail: details.customerEmail ?? "",
+    productId: details.productId,
+    productName: details.productName,
+    totalDoors: String(details.totalDoors ?? 1),
+    selections,
+    subSelections,
+    dimensions,
+    basePrice: String(details.basePrice),
+    totalPrice: String(details.totalPrice),
+    notes: details.notes ?? "",
+    urgent: details.priority === "urgent",
+    contractTotalSar,
+  };
+}

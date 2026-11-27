@@ -658,7 +658,7 @@ async function main(): Promise<void> {
     const cancelId = cancelWorld.orders[0]!.id;
     const cancelRace = await Promise.allSettled([
       reservation.reserveOrder(staffId, cancelId, now),
-      db.transaction((tx) => lifecycle.applyCommercialCommand(tx, "cancel", cancelId, staffId, now)),
+      db.transaction((tx) => lifecycle.applyCommercialCommand(tx, "cancel", cancelId, staffId, now, undefined, { reason: "rehearsal cancel reason" })),
     ]);
     const cancelRow = await one<{ status: string; lineCount: number; active: number }>(
       `SELECT o.commercial_status AS status,

@@ -76,6 +76,7 @@ import {
 } from "./advance-payment.js";
 import { materialAlertsForOrders, runMaterialAutoflow, type MaterialAutoflowResult } from "./material-autoflow.js";
 import type { CommercialPolicy } from "./commercial-order-lifecycle.js";
+import { updateDraftFactoryOrder } from "./order-draft-edit.js";
 
 // ── Owner Notification Helper ────────────────────────────────────────────────
 async function notifyOwner(title: string, content: string): Promise<void> {
@@ -157,7 +158,28 @@ function getStatusForStage(stage: string): "confirmed" | "manufacturing" | "ship
 
 const commercialCommandInput = z.object({
   orderId: z.number().int().positive(),
+  /** Required (5+ characters) for reject and cancel; ignored by the other commands. */
+  reason: z.string().max(2000).optional(),
 });
+
+/** The fields of the factory order form. Shared by creation and draft editing. */
+const factoryOrderFields = {
+  customerName: z.string().min(1),
+  customerPhone: z.string().min(1),
+  customerEmail: z.string().email().optional().or(z.literal("")),
+  productId: z.string(),
+  productName: z.string(),
+  totalDoors: z.number().int().positive().default(1),
+  selections: z.record(z.string(), z.string()),
+  subSelections: z.record(z.string(), z.unknown()),
+  dimensions: z.record(z.string(), z.unknown()).optional(),
+  basePrice: z.number().default(0),
+  totalPrice: z.number().default(0),
+  notes: z.string().optional(),
+  priority: z.enum(["normal", "urgent"]).optional(),
+  /** Contract total in halalas (same rules as setAcceptedTotal). Editable until approval. */
+  contractTotalMinor: z.union([z.string(), z.number()]).optional(),
+};
 
 function commercialCommandProcedure(
   roles: readonly ["sales_person" | "sales_coordinator" | "admin", ...("sales_person" | "sales_coordinator" | "admin")[]],
@@ -185,7 +207,10 @@ function commercialCommandProcedure(
         let approved;
         try {
           approved = await runRepeatableTransaction(
-            (tx) => applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy),
+            (tx) =>
+              applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy, {
+                reason: input.reason,
+              }),
             isDeadlockError
           );
         } catch (error) {
@@ -213,13 +238,13 @@ function commercialCommandProcedure(
       try {
         try {
           return await db.transaction((tx) =>
-            applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy)
+            applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy, { reason: input.reason })
           );
         } catch (error) {
           if (!isDeadlockError(error)) throw error;
         }
         return await db.transaction((tx) =>
-          applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy)
+          applyCommercialCommand(tx, command, input.orderId, ctx.staff.userId, Date.now(), policy, { reason: input.reason })
         );
       } catch (error) {
         mapError(error);
@@ -233,21 +258,7 @@ const ordersRouter = router({
   create: requireAnyStaffRole(["sales_person", "sales_coordinator"])
     .input(
       z.object({
-        customerName: z.string().min(1),
-        customerPhone: z.string().min(1),
-        customerEmail: z.string().email().optional().or(z.literal("")),
-        productId: z.string(),
-        productName: z.string(),
-        totalDoors: z.number().int().positive().default(1),
-        selections: z.record(z.string(), z.string()),
-        subSelections: z.record(z.string(), z.unknown()),
-        dimensions: z.record(z.string(), z.unknown()).optional(),
-        basePrice: z.number().default(0),
-        totalPrice: z.number().default(0),
-        notes: z.string().optional(),
-        priority: z.enum(["normal", "urgent"]).optional(),
-        /** Contract total in halalas (same rules as setAcceptedTotal). Editable until approval. */
-        contractTotalMinor: z.union([z.string(), z.number()]).optional(),
+        ...factoryOrderFields,
         /** Optional advance received with the order (coordinator only). Recorded unconfirmed. */
         initialPayment: z
           .object({
@@ -388,6 +399,57 @@ const ordersRouter = router({
       };
     }),
 
+  /**
+   * Edit a draft with the same fields as the creation form (phase 2). One write path:
+   * updateDraftFactoryOrder. A sales person edits only their own orders.
+   */
+  updateDraft: requireAnyStaffRole(["sales_person", "sales_coordinator", "admin"])
+    .input(
+      z
+        .object({ orderId: z.number().int().positive(), ...factoryOrderFields })
+        .superRefine((value, ctx) => {
+          for (const issue of factoryConfigIssues({
+            selections: value.selections,
+            subSelections: value.subSelections,
+            dimensions: value.dimensions,
+          })) {
+            ctx.addIssue({ code: "custom", message: issue.message, path: [issue.field] });
+          }
+        })
+    )
+    .mutation(async ({ input, ctx }) => {
+      try {
+        return await db.transaction((tx) =>
+          updateDraftFactoryOrder(
+            tx,
+            input.orderId,
+            {
+              customerName: input.customerName,
+              customerPhone: input.customerPhone,
+              customerEmail: input.customerEmail || null,
+              productId: input.productId,
+              productName: input.productName,
+              totalDoors: input.totalDoors ?? 1,
+              selections: input.selections,
+              subSelections: input.subSelections,
+              dimensions: input.dimensions ?? null,
+              basePrice: input.basePrice,
+              totalPrice: input.totalPrice,
+              notes: input.notes || null,
+              priority: input.priority ?? "normal",
+              contractTotalMinor: input.contractTotalMinor,
+            },
+            { userId: ctx.staff.userId, roles: ctx.staff.roles }
+          )
+        );
+      } catch (error) {
+        if (error instanceof CommercialOrderError) {
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
+        throw error;
+      }
+    }),
+
   submitForCoordinatorReview: commercialCommandProcedure(
     ["sales_person", "sales_coordinator"],
     "submit_for_coordinator_review"
@@ -462,6 +524,9 @@ const ordersRouter = router({
             manufacturingProblems: manufacturingApprovalProblems(row, specContext),
             legacyNotes: legacyFrameColorNotes(row, specContext),
             materialAlerts: alertsByOrder.get(row.id) ?? [],
+            rejectionReason: row.rejectionReason ?? null,
+            rejectedAt: row.rejectedAt ?? null,
+            cancelReason: row.cancelReason ?? null,
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
           };
@@ -551,6 +616,11 @@ const ordersRouter = router({
         contractTotalMinor: order.contractTotalMinor != null ? order.contractTotalMinor.toString() : null,
         money,
         earlyRelease,
+        rejectionReason: order.rejectionReason ?? null,
+        rejectedAt: order.rejectedAt ?? null,
+        cancelReason: order.cancelReason ?? null,
+        subSelections:
+          typeof order.subSelections === "string" ? JSON.parse(order.subSelections || "{}") : order.subSelections,
         approvalAdvanceGate: detailSettings.approvalAdvanceGate,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,

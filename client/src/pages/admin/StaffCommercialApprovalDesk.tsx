@@ -154,9 +154,25 @@ export default function StaffCommercialApprovalDesk() {
     },
   });
 
+  // Phase 2: rejection and cancellation need a written reason; rejection returns the order to draft.
+  const [reasonMode, setReasonMode] = useState<"reject" | "cancel" | null>(null);
+  const [reasonText, setReasonText] = useState("");
+  const cancelOrder = trpc.orders.cancel.useMutation({
+    onSuccess: (data) => {
+      toast.warning(`تم إلغاء الطلب ${data?.canonicalNumber ?? ""} نهائياً`);
+      setReasonMode(null);
+      setReasonText("");
+      utils.orders.commercialQueue.invalidate();
+      utils.orders.commercialDetails.invalidate();
+    },
+    onError: (err) => toast.error(err.message || "فشل إلغاء الطلب"),
+  });
+
   const rejectOrder = trpc.orders.reject.useMutation({
     onSuccess: (data) => {
-      toast.warning(`تم رفض الطلب ${data?.canonicalNumber ?? ""}`);
+      toast.warning(`أُعيد الطلب ${data?.canonicalNumber ?? ""} إلى المسودة مع سبب الرفض`);
+      setReasonMode(null);
+      setReasonText("");
       utils.orders.commercialQueue.invalidate();
       utils.orders.commercialDetails.invalidate();
     },
@@ -329,6 +345,11 @@ export default function StaffCommercialApprovalDesk() {
                           </span>
                         </div>
                         <div className="text-xs text-slate-700 font-medium truncate">{ord.customerName}</div>
+                        {ord.commercialStatus === "draft" && ord.rejectionReason && (
+                          <div className="text-[11px] font-bold text-rose-700 truncate" data-testid="queue-rejection-reason">
+                            مرفوض — {ord.rejectionReason}
+                          </div>
+                        )}
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
                           <span>
                             {ord.productName}
@@ -609,11 +630,58 @@ export default function StaffCommercialApprovalDesk() {
 
                     {/* ── Actions Bar ─────────────────────────────── */}
                     <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                      {reasonMode && (
+                        <div className="w-full rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-2" data-testid="reason-dialog">
+                          <label className="block text-xs font-bold text-rose-900" htmlFor="command-reason">
+                            {reasonMode === "reject"
+                              ? "سبب الرفض (يظهر للمنسق ويُعاد الطلب مسودة)"
+                              : "سبب الإلغاء النهائي"}
+                          </label>
+                          <textarea
+                            id="command-reason"
+                            value={reasonText}
+                            onChange={(event) => setReasonText(event.target.value)}
+                            rows={2}
+                            maxLength={2000}
+                            className="w-full rounded-md border border-rose-200 bg-white p-2 text-xs"
+                          />
+                          <div className="flex gap-2">
+                            <Button
+                              size="sm"
+                              disabled={reasonText.trim().length < 5 || isBusy || cancelOrder.isPending}
+                              onClick={() =>
+                                reasonMode === "reject"
+                                  ? rejectOrder.mutate({ orderId: activeOrder.id, reason: reasonText.trim() })
+                                  : cancelOrder.mutate({ orderId: activeOrder.id, reason: reasonText.trim() })
+                              }
+                              className="bg-rose-700 hover:bg-rose-800 text-white text-xs"
+                            >
+                              {reasonMode === "reject" ? "تأكيد الرفض" : "تأكيد الإلغاء"}
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => setReasonMode(null)} className="text-xs">
+                              تراجع
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
                       {/* State 1: DRAFT */}
+                      {activeOrder.commercialStatus === "draft" && activeOrder.rejectionReason && (
+                        <div className="w-full rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900" data-testid="draft-rejection-reason">
+                          <span className="font-bold">أعادته الإدارة بسبب:</span> {activeOrder.rejectionReason}
+                        </div>
+                      )}
                       {activeOrder.commercialStatus === "draft" && (
                         <div className="w-full flex items-center justify-between gap-3">
-                          <div className="text-xs text-slate-500">
-                            المسودة مكتملة. يلزم إرسالها لمراجعة منسق المبيعات للمتابعة.
+                          <div className="text-xs text-slate-500 flex items-center gap-2">
+                            <span>المسودة قابلة للتعديل، ثم تُرسل لمراجعة منسق المبيعات.</span>
+                            <Link
+                              href={`/admin/orders/new?edit=${activeOrder.id}`}
+                              className="text-blue-700 underline font-bold"
+                              data-testid="action-edit-draft"
+                            >
+                              تعديل الطلب
+                            </Link>
                           </div>
                           <Button
                             data-testid="action-submit-coordinator"
@@ -660,7 +728,10 @@ export default function StaffCommercialApprovalDesk() {
                             <Button
                               variant="outline"
                               data-testid="action-reject"
-                              onClick={() => rejectOrder.mutate({ orderId: activeOrder.id })}
+                              onClick={() => {
+                                setReasonMode("reject");
+                                setReasonText("");
+                              }}
                               disabled={isBusy || !isAdmin}
                               className="border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold gap-1"
                             >
@@ -700,12 +771,28 @@ export default function StaffCommercialApprovalDesk() {
                             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                             <span>الطلب معتمد تجارياً بنجاح وجاهز لمكتب الدفعات وحجز المواد.</span>
                           </div>
-                          <Link href="/admin/orders/payments" data-testid="go-to-payments-btn">
-                            <Button size="sm" className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold gap-1">
-                              <CreditCard className="w-3.5 h-3.5" />
-                              <span>مكتب الدفعات</span>
-                            </Button>
-                          </Link>
+                          <div className="flex items-center gap-2">
+                            <Link href="/admin/orders/payments" data-testid="go-to-payments-btn">
+                              <Button size="sm" className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold gap-1">
+                                <CreditCard className="w-3.5 h-3.5" />
+                                <span>مكتب الدفعات</span>
+                              </Button>
+                            </Link>
+                            {isAdmin && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                data-testid="action-cancel"
+                                onClick={() => {
+                                  setReasonMode("cancel");
+                                  setReasonText("");
+                                }}
+                                className="border-rose-300 text-rose-700 text-xs"
+                              >
+                                إلغاء الطلب
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       )}
 

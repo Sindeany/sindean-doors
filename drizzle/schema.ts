@@ -115,6 +115,17 @@ export const doorOrders = mysqlTable("door_orders", {
    * NULL on every order created before phase 2.
    */
   contractTotalMinor: bigint("contract_total_minor", { mode: "bigint" }),
+  /**
+   * Phase 2: the admin's written reason when the order was last sent back to draft by a rejection.
+   * Kept after resubmission so the coordinator still sees why; the audit keeps every rejection.
+   */
+  rejectionReason: text("rejection_reason"),
+  rejectedAt: bigint("rejected_at", { mode: "number" }),
+  rejectedByStaffUserId: int("rejected_by_staff_user_id").references(() => staffUsers.id, {
+    onDelete: "restrict",
+  }),
+  /** Phase 2: written reason for the terminal cancellation. */
+  cancelReason: text("cancel_reason"),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 }, (table) => ({

@@ -296,6 +296,9 @@ function orderTx() {
                 row.approvedBomRuleSetId =
                   values.approvedBomRuleSetId == null ? null : Number(values.approvedBomRuleSetId);
               }
+              for (const key of ["rejectionReason", "rejectedAt", "rejectedByStaffUserId", "cancelReason"]) {
+                if (key in values) (row as Record<string, unknown>)[key] = values[key];
+              }
             },
           };
         },
@@ -603,7 +606,7 @@ describe("commercial state machine", () => {
       code: "CONFLICT",
     });
     seed({ commercialStatus: "approved", materialState: "pending_materials" });
-    await expect(admin.orders.reject({ orderId: 7 })).rejects.toMatchObject({
+    await expect(admin.orders.reject({ orderId: 7, reason: "سبب اختبار الرفض" })).rejects.toMatchObject({
       code: "CONFLICT",
     });
     seed({ commercialStatus: "rejected" });
@@ -622,12 +625,12 @@ describe("commercial state machine", () => {
     expect(state.orders.get(7)?.commercialStatus).toBeNull();
   });
 
-  it("rejects from admin review without changing material state", async () => {
+  it("phase 2: rejects from admin review back to draft without changing material state", async () => {
     seed({ commercialStatus: "admin_review" });
     await expect(
-      caller(staff(["admin"])).orders.reject({ orderId: 7 })
+      caller(staff(["admin"])).orders.reject({ orderId: 7, reason: "سبب اختبار الرفض" })
     ).resolves.toMatchObject({
-      commercialStatus: "rejected",
+      commercialStatus: "draft",
       materialState: "not_started",
       canonicalNumber: "SD-2026-000007",
     });
@@ -636,20 +639,20 @@ describe("commercial state machine", () => {
   it("cancels only before material reservation", async () => {
     const admin = caller(staff(["admin"]));
     seed({ commercialStatus: "approved", materialState: "pending_materials" });
-    await expect(admin.orders.cancel({ orderId: 7 })).resolves.toMatchObject({
+    await expect(admin.orders.cancel({ orderId: 7, reason: "سبب اختبار الإلغاء" })).resolves.toMatchObject({
       commercialStatus: "cancelled",
       materialState: "not_started",
     });
     seed({ commercialStatus: "approved", materialState: "not_started" });
     state.audits.length = 0;
-    await expect(admin.orders.cancel({ orderId: 7 })).resolves.toMatchObject({
+    await expect(admin.orders.cancel({ orderId: 7, reason: "سبب اختبار الإلغاء" })).resolves.toMatchObject({
       commercialStatus: "cancelled",
       materialState: "not_started",
     });
     for (const materialState of ["partially_reserved", "fully_reserved", "released"]) {
       seed({ commercialStatus: "approved", materialState });
       state.audits.length = 0;
-      await expect(admin.orders.cancel({ orderId: 7 })).rejects.toMatchObject({
+      await expect(admin.orders.cancel({ orderId: 7, reason: "سبب اختبار الإلغاء" })).rejects.toMatchObject({
         code: "CONFLICT",
       });
       expect(state.orders.get(7)?.commercialStatus).toBe("approved");
@@ -761,9 +764,9 @@ describe("approval material invariant and audit idempotency", () => {
 
   it("does not stamp priorityAt on rejection", async () => {
     seed({ commercialStatus: "admin_review", priorityAt: null });
-    await caller(staff(["admin"])).orders.reject({ orderId: 7 });
+    await caller(staff(["admin"])).orders.reject({ orderId: 7, reason: "سبب اختبار الرفض" });
     expect(state.orders.get(7)?.priorityAt).toBeNull();
-    expect(state.orders.get(7)?.commercialStatus).toBe("rejected");
+    expect(state.orders.get(7)?.commercialStatus).toBe("draft");
   });
 
   it("rejects cancellation after reservation history", async () => {
@@ -773,7 +776,7 @@ describe("approval material invariant and audit idempotency", () => {
       priorityAt: 50,
     });
     state.reservationOrderIds = [7];
-    await expect(caller(staff(["admin"])).orders.cancel({ orderId: 7 })).rejects.toMatchObject({
+    await expect(caller(staff(["admin"])).orders.cancel({ orderId: 7, reason: "سبب اختبار الإلغاء" })).rejects.toMatchObject({
       code: "CONFLICT",
     });
     expect(state.orders.get(7)?.commercialStatus).toBe("approved");
@@ -786,7 +789,7 @@ describe("approval material invariant and audit idempotency", () => {
     state.workOrders = [{ id: 1, orderId: 7, woNumber: "SD-2026-0001-WO1", status: "issued" }];
 
     seed({ commercialStatus: "approved", materialState: "not_started" });
-    await expect(admin.orders.cancel({ orderId: 7 })).rejects.toMatchObject({
+    await expect(admin.orders.cancel({ orderId: 7, reason: "سبب اختبار الإلغاء" })).rejects.toMatchObject({
       code: "CONFLICT",
       message: expect.stringContaining("أوامر تشغيل نشطة"),
     });
@@ -794,7 +797,7 @@ describe("approval material invariant and audit idempotency", () => {
     expect(state.audits).toHaveLength(0);
 
     seed({ commercialStatus: "admin_review", materialState: "not_started" });
-    await expect(admin.orders.reject({ orderId: 7 })).rejects.toMatchObject({
+    await expect(admin.orders.reject({ orderId: 7, reason: "سبب اختبار الرفض" })).rejects.toMatchObject({
       code: "CONFLICT",
       message: expect.stringContaining("أوامر تشغيل نشطة"),
     });
@@ -809,14 +812,14 @@ describe("approval material invariant and audit idempotency", () => {
     const admin = caller(staff(["admin"]));
     state.workOrders = [{ id: 1, orderId: 7, woNumber: "SD-2026-0001-WO1", status: "cancelled" }];
     seed({ commercialStatus: "approved", materialState: "not_started" });
-    await expect(admin.orders.cancel({ orderId: 7 })).resolves.toMatchObject({
+    await expect(admin.orders.cancel({ orderId: 7, reason: "سبب اختبار الإلغاء" })).resolves.toMatchObject({
       commercialStatus: "cancelled",
     });
     state.workOrders = [];
     seed({ commercialStatus: "admin_review", materialState: "not_started" });
     state.audits.length = 0;
-    await expect(admin.orders.reject({ orderId: 7 })).resolves.toMatchObject({
-      commercialStatus: "rejected",
+    await expect(admin.orders.reject({ orderId: 7, reason: "سبب اختبار الرفض" })).resolves.toMatchObject({
+      commercialStatus: "draft",
     });
   });
 
@@ -945,8 +948,8 @@ describe("commercial approval BOM readiness", () => {
     expect(state.payments).toEqual([{ id: 1, doorOrderId: 7, amountMinor: 1000n }]);
     expect(state.audits.some((row) => row.eventType === "order.commercial.approved")).toBe(false);
     expect(state.items[0]?.currentQty).toBe(80);
-    await expect(admin().orders.reject({ orderId: 7 })).resolves.toMatchObject({
-      commercialStatus: "rejected",
+    await expect(admin().orders.reject({ orderId: 7, reason: "سبب اختبار الرفض" })).resolves.toMatchObject({
+      commercialStatus: "draft",
     });
     expect(state.payments).toHaveLength(1);
     expect(state.orders.get(7)?.dimensions).toEqual({ width: 90.5 });
@@ -1134,4 +1137,60 @@ describe("approval when BOM rules cannot be bound (productionMaterialGate)", () 
     expect(result.binding).toBe("not_bound");
     expect(state.orders.get(7)?.approvedBomRuleSetId).toBeNull();
   });
+});
+
+describe("phase 2: rejection back to draft and cancellation with a written reason", () => {
+  const admin = () => caller(staff(["admin"], 55));
+
+  it("requires a reason to reject, then returns the order to draft with the reason stored and audited", async () => {
+    seed({ commercialStatus: "admin_review" });
+    await expect(admin().orders.reject({ orderId: 7 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(admin().orders.reject({ orderId: 7, reason: " لا " })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(state.orders.get(7)?.commercialStatus).toBe("admin_review");
+    await expect(admin().orders.reject({ orderId: 7, reason: "المقاس لا يطابق المخطط" })).resolves.toMatchObject({
+      applied: true,
+      commercialStatus: "draft",
+    });
+    const row = state.orders.get(7) as Record<string, unknown>;
+    expect(row.rejectionReason).toBe("المقاس لا يطابق المخطط");
+    expect(row.rejectedByStaffUserId).toBe(55);
+    expect(state.audits.at(-1)).toMatchObject({
+      eventType: "order.commercial.rejected",
+      beforeJson: { commercialStatus: "admin_review" },
+      afterJson: { commercialStatus: "draft", reason: "المقاس لا يطابق المخطط" },
+    });
+  });
+
+  it("does not reject a draft a second time and lets the coordinator resubmit", async () => {
+    seed({ commercialStatus: "admin_review" });
+    await admin().orders.reject({ orderId: 7, reason: "المقاس لا يطابق المخطط" });
+    await expect(admin().orders.reject({ orderId: 7, reason: "مرة ثانية للاختبار" })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(
+      caller(staff(["sales_coordinator"], 42)).orders.submitForCoordinatorReview({ orderId: 7 })
+    ).resolves.toMatchObject({ commercialStatus: "coordinator_review" });
+  });
+
+  it("requires a reason to cancel and stores it", async () => {
+    seed({ commercialStatus: "approved", materialState: "pending_materials" });
+    await expect(admin().orders.cancel({ orderId: 7 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(admin().orders.cancel({ orderId: 7, reason: "العميل ألغى التعاقد" })).resolves.toMatchObject({
+      commercialStatus: "cancelled",
+    });
+    expect((state.orders.get(7) as Record<string, unknown>).cancelReason).toBe("العميل ألغى التعاقد");
+  });
+
+  it.each<StaffRole>(["sales_coordinator", "sales_person", "stock_manager", "production_manager"])(
+    "refuses rejection and cancellation to %s",
+    async (role) => {
+      seed({ commercialStatus: "admin_review" });
+      await expect(
+        caller(staff([role], 60)).orders.reject({ orderId: 7, reason: "سبب طويل بما يكفي" })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(
+        caller(staff([role], 60)).orders.cancel({ orderId: 7, reason: "سبب طويل بما يكفي" })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+  );
 });
