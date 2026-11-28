@@ -398,10 +398,14 @@ describe("client IP handling", () => {
     expect(statuses).toEqual([401, 401, 401, 401, 401, 429, 429]);
   });
 
-  it("resolveTrustProxyHops defaults to one hop and rejects bad values", () => {
-    expect(resolveTrustProxyHops(undefined)).toBe(1);
-    expect(resolveTrustProxyHops("")).toBe(1);
-    expect(resolveTrustProxyHops("0")).toBe(0);
+  it("resolveTrustProxyHops defaults to one hop in production and rejects bad values", () => {
+    expect(resolveTrustProxyHops(undefined, "production")).toBe(1);
+    expect(resolveTrustProxyHops("", "production")).toBe(1);
+    expect(resolveTrustProxyHops(undefined, "development")).toBe(0);
+    expect(resolveTrustProxyHops(undefined, "test")).toBe(0);
+    expect(resolveTrustProxyHops(undefined, undefined)).toBe(0);
+    expect(resolveTrustProxyHops("0", "production")).toBe(0);
+    expect(resolveTrustProxyHops("1", "development")).toBe(1);
     expect(resolveTrustProxyHops("2")).toBe(2);
     expect(resolveTrustProxyHops("true")).toBe(1);
     expect(resolveTrustProxyHops("99")).toBe(1);

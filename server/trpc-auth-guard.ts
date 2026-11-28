@@ -210,11 +210,17 @@ export function createTrpcAuthGuard(options: AuthGuardOptions = {}): Router {
 }
 
 /**
- * Number of trusted reverse-proxy hops in front of the app (Coolify/Traefik = 1).
- * Set TRUST_PROXY_HOPS=0 when the app is exposed directly, so forwarded headers are ignored.
+ * Number of trusted reverse-proxy hops in front of the app.
+ * Unset: 1 in production (one Coolify/Traefik hop, so req.ip is the client),
+ * 0 otherwise (a directly exposed process ignores X-Forwarded-For).
+ * Set TRUST_PROXY_HOPS=0 in production too when nothing proxies the app.
+ * Values outside 0..5 fall back to 1.
  */
-export function resolveTrustProxyHops(raw: string | undefined): number {
-  if (raw === undefined || raw.trim() === "") return 1;
+export function resolveTrustProxyHops(
+  raw: string | undefined,
+  nodeEnv: string | undefined = process.env.NODE_ENV
+): number {
+  if (raw === undefined || raw.trim() === "") return nodeEnv === "production" ? 1 : 0;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed >= 0 && parsed <= 5 ? parsed : 1;
 }

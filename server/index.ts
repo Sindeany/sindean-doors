@@ -10,6 +10,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import { appRouter } from "./routers.js";
+import { createGeneralApiLimiter } from "./api-rate-limit.js";
 import { handleImageUpload } from "./upload-handler.js";
 import { mountTrpcApi } from "./trpc-http.js";
 import { resolveTrustProxyHops } from "./trpc-auth-guard.js";
@@ -19,8 +20,8 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  // Hops of trusted reverse proxy (Coolify/Traefik = 1). Client IPs used by rate
-  // limiting come from this setting only; set TRUST_PROXY_HOPS=0 if exposed directly.
+  // Unset TRUST_PROXY_HOPS: 1 hop in production (Coolify/Traefik), 0 otherwise.
+  // req.ip is the client only when this matches the proxies actually in front.
   app.set("trust proxy", resolveTrustProxyHops(process.env.TRUST_PROXY_HOPS));
 
   // Guard against unhandled URIError on malformed requests
@@ -49,23 +50,18 @@ async function startServer() {
   const shouldSkipRateLimit = () =>
     process.env.NODE_ENV === "test" && process.env.E2E_TEST === "true";
 
-  // Rate Limiting - General API
-  const generalLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 100, // limit each IP to 100 requests per windowMs
-    message: {
-      error: "Too many requests, please try again later.",
-      retryAfter: "15 minutes",
-    },
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: shouldSkipRateLimit,
-  });
+  // Cookies before the general limiter so a session can be verified. The cookie
+  // value is not a rate-limit key until validateStaffSession / validateAdminSession.
+  app.use(cookieParser());
+
+  // General API: verified staff/admin sessions get their own bucket (3000 / 15 min).
+  // Anonymous callers, including customers and distributors, stay on the client IP (300 / 15 min).
+  const generalLimiter = createGeneralApiLimiter({ skip: shouldSkipRateLimit });
 
   // Auth rate limiting is applied per tRPC procedure in mountTrpcApi (trpc-auth-guard.ts).
   // Express path mounts such as "/api/trpc/staffAuth" do not match "/api/trpc/staffAuth.login".
 
-  // Rate Limiting - Upload endpoint
+  // Rate Limiting - Upload endpoint (unchanged: 10 / minute / IP, on top of the general limit)
   const uploadLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute
     max: 10, // limit each IP to 10 uploads per minute
@@ -85,7 +81,6 @@ async function startServer() {
 
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: true, limit: "10mb" }));
-  app.use(cookieParser());
 
   // Serve uploaded images (dev only)
   const uploadsDir = path.resolve(__dirname, "..", "uploads");

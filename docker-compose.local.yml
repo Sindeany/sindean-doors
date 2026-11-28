@@ -2,7 +2,8 @@
 # Local override for docker-compose.staging.yml
 # Usage:
 #   docker compose -p sindian-local -f docker-compose.staging.yml -f docker-compose.local.yml --env-file .env.local-staging ...
-# Names and host ports only. Image, command, environment, and privileges stay as in staging.
+# Names and host ports, plus TRUST_PROXY_HOPS=0 because this publish has no Traefik.
+# Image, command, and privileges stay as in staging.
 # ==============================================================================
 
 services:
@@ -10,6 +11,9 @@ services:
     container_name: sindian-local-app
     ports:
       - "127.0.0.1:3010:3000"
+    # Published directly on the host. There is no Traefik hop, so ignore X-Forwarded-For.
+    environment:
+      - TRUST_PROXY_HOPS=0
 
   db:
     container_name: sindian-local-mysql
