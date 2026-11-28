@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import StaffLayout from "@/components/admin/StaffLayout";
 import PageHeader from "@/components/shell/PageHeader";
 import OrderSpecificationPanel, { specificationSourceFor } from "@/components/admin/OrderSpecificationPanel";
+import { approvedMaterialsHeadline, CONTRACT_TOTAL_FIXED_ON_APPROVAL_AR } from "@/lib/approvalMaterials";
 import { formatMinorAsSar } from "@/lib/staffOrderPayment";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -621,7 +622,7 @@ export default function StaffCommercialApprovalDesk() {
                             <div className="text-slate-500 text-[11px]">
                               {activeOrder.acceptedTotalMinor
                                 ? "تم تثبيت الإجمالي التعاقدي في النظام المالي"
-                                : "يُثبَّت الإجمالي التعاقدي من مكتب الدفعات بإجراء واعٍ من منسق المبيعات"}
+                                : CONTRACT_TOTAL_FIXED_ON_APPROVAL_AR}
                             </div>
                           </div>
                         </div>
@@ -769,7 +770,14 @@ export default function StaffCommercialApprovalDesk() {
                         <div className="w-full bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2 text-emerald-800 text-xs font-bold">
                             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-                            <span>الطلب معتمد تجارياً بنجاح وجاهز لمكتب الدفعات وحجز المواد.</span>
+                            <span data-testid="approved-materials-status">
+                              الطلب معتمد تجارياً. حالة المواد:{" "}
+                              {approvedMaterialsHeadline({
+                                materialState: activeOrder.materialState,
+                                materialAlerts: activeOrder.materialAlerts,
+                                bomReady: activeOrder.bomReadiness?.ready ?? null,
+                              })}
+                            </span>
                           </div>
                           <div className="flex items-center gap-2">
                             <Link href="/admin/orders/payments" data-testid="go-to-payments-btn">
