@@ -1,34 +1,21 @@
 /**
  * Disposable MySQL rehearsal for Material Release.
- * Never migrates or writes sindian_doors.
+ * Runs only on the local staging server inside sindian_rh_material_release (see rehearsal-target.ts).
+ * Reads sindian_doors_staging for a before/after snapshot and never writes it.
  */
 import { readFileSync } from "node:fs";
-import { execSync } from "node:child_process";
 import mysql from "mysql2/promise";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
+import { disposableUrl, localRehearsalEndpoint, redact, serverUrl, type RehearsalEndpoint } from "./rehearsal-target.ts";
 
-const REAL = "sindian_doors";
-const NAME = "sindian_phase2b4c3c1_release";
+const NAME = "sindian_rh_material_release";
+let endpointForRedaction: RehearsalEndpoint | null = null;
 
-function databaseName(url: string): string {
-  const path = url.split("?")[0] ?? url;
-  return decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
-}
-
-function swapDatabase(url: string, name: string): string {
-  const queryAt = url.indexOf("?");
-  const base = queryAt === -1 ? url : url.slice(0, queryAt);
-  const query = queryAt === -1 ? "" : url.slice(queryAt);
-  return `${base.slice(0, base.lastIndexOf("/") + 1)}${name}${query}`;
-}
-
-function loadDatabaseUrl(): string {
-  const env = readFileSync(new URL("../.env", import.meta.url), "utf8");
-  const line = env.split(/\r?\n/).find((entry) => entry.startsWith("DATABASE_URL="));
-  if (!line) throw new Error("DATABASE_URL missing");
-  return line.slice("DATABASE_URL=".length).trim().replace("@localhost:", "@127.0.0.1:");
+function journalCount(): number {
+  return (JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8")) as { entries: unknown[] }).entries
+    .length;
 }
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -49,32 +36,24 @@ async function count(conn: mysql.Connection | mysql.Pool, query: string): Promis
 
 async function realSnapshot(conn: mysql.Connection) {
   return {
-    migrations: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.__drizzle_migrations"),
-    orders: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.door_orders"),
-    items: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.inventory_items"),
-    txs: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.inventory_transactions"),
-    staff: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.staff_users"),
-    currentQty: await count(conn, "SELECT COALESCE(SUM(current_qty),0) AS c FROM sindian_doors.inventory_items"),
-    reservedQty: await count(conn, "SELECT COALESCE(SUM(reserved_qty),0) AS c FROM sindian_doors.inventory_items"),
-    lines: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.reservation_lines"),
-    captures: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors.door_orders WHERE reservation_advance_policy_id IS NOT NULL"),
-    releases: await count(conn, "SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'sindian_doors' AND table_name = 'material_releases'"),
+    migrations: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.__drizzle_migrations"),
+    orders: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.door_orders"),
+    items: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.inventory_items"),
+    txs: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.inventory_transactions"),
+    staff: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.staff_users"),
+    currentQty: await count(conn, "SELECT COALESCE(SUM(current_qty),0) AS c FROM sindian_doors_staging.inventory_items"),
+    reservedQty: await count(conn, "SELECT COALESCE(SUM(reserved_qty),0) AS c FROM sindian_doors_staging.inventory_items"),
+    lines: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.reservation_lines"),
+    captures: await count(conn, "SELECT COUNT(*) AS c FROM sindian_doors_staging.door_orders WHERE reservation_advance_policy_id IS NOT NULL"),
+    releases: await count(conn, "SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'sindian_doors_staging' AND table_name = 'material_releases'"),
   };
 }
 
 async function main(): Promise<void> {
-  const containers = execSync(
-    "docker ps -a --filter name=sindian-mysql --filter name=hasaad-mysql --format \"{{.Names}} {{.Status}}\"",
-    { encoding: "utf8" }
-  );
-  assert(containers.includes("sindian-mysql Up"), "sindian-mysql is not running");
-  assert(!/hasaad-mysql Up/.test(containers), "hasaad-mysql must stay stopped");
-
-  const realUrl = loadDatabaseUrl();
-  assert(databaseName(realUrl) === REAL, "refusing non-local database");
-  const rehearsalUrl = swapDatabase(realUrl, NAME);
-  assert(databaseName(rehearsalUrl) === NAME, "rehearsal database name mismatch");
-  const admin = await mysql.createConnection(realUrl);
+  const endpoint = localRehearsalEndpoint();
+  endpointForRedaction = endpoint;
+  const rehearsalUrl = disposableUrl(endpoint, NAME);
+  const admin = await mysql.createConnection(serverUrl(endpoint));
   const before = await realSnapshot(admin);
   await admin.query(`DROP DATABASE IF EXISTS \`${NAME}\``);
   await admin.query(`CREATE DATABASE \`${NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
@@ -92,7 +71,7 @@ async function main(): Promise<void> {
     probe.release();
     await migPool.end();
     migPool = null;
-    assert(first === 9 && second === 9, `migrate counts ${first}/${second}`);
+    assert(first === journalCount() && second === first, `migrate counts ${first}/${second}`);
     report.migrate = { first, second };
 
     process.env.DATABASE_URL = rehearsalUrl;
@@ -155,10 +134,16 @@ async function main(): Promise<void> {
           [order.canonical, order.priorityAt, now, now]
         ));
         if (order.paid !== false) {
-          await exec(
+          const paymentId = insertId(await exec(
             `INSERT INTO order_payments (door_order_id, amount_minor, recorded_by_staff_user_id, received_at, created_at)
              VALUES (?, 100000, ?, ?, ?)`,
             [orderId, staffId, now, now]
+          ));
+          // Phase 2: a payment counts as paid only once admin confirms it.
+          await exec(
+            `INSERT INTO order_payment_confirmations (payment_id, door_order_id, confirmed_by_staff_user_id, confirmed_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [paymentId, orderId, staffId, now, now]
           );
         }
         const lineageId = insertId(await exec(
@@ -595,6 +580,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.stack ?? error.message : error);
+  console.error(redact(error instanceof Error ? error.stack ?? error.message : String(error), endpointForRedaction));
   process.exitCode = 1;
 });

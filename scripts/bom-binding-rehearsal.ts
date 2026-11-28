@@ -1,6 +1,7 @@
 /**
  * Disposable MySQL rehearsal for BOM binding migration 0010 and publication races.
- * Refuses to migrate or write sindian_doors.
+ * Runs only on the local staging server inside sindian_rh_* databases (see rehearsal-target.ts).
+ * Reads sindian_doors_staging for a before/after snapshot and never writes it.
  *
  * T1–T9 run here against the installed drizzle-orm/mysql2 migrator and the
  * domain procedures. T10 is the existing vitest suite.
@@ -12,31 +13,19 @@ import mysql from "mysql2/promise";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
+import { disposableUrl, localRehearsalEndpoint, redact, serverUrl, type RehearsalEndpoint } from "./rehearsal-target.ts";
 
-const REAL_DATABASE = "sindian_doors";
-const FRESH_DATABASE = "sindian_batch4b_binding";
-const UPGRADE_DATABASE = "sindian_batch4b_upgrade";
+const REAL_DATABASE = "sindian_doors_staging";
+const FRESH_DATABASE = "sindian_rh_bom_binding";
+const UPGRADE_DATABASE = "sindian_rh_bom_upgrade";
+let endpointForRedaction: RehearsalEndpoint | null = null;
+
+function journalCount(): number {
+  return (JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8")) as { entries: unknown[] }).entries
+    .length;
+}
 
 type Report = Record<string, unknown>;
-
-function databaseName(url: string): string {
-  const path = url.split("?")[0] ?? url;
-  return decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
-}
-
-function swapDatabase(url: string, name: string): string {
-  const queryAt = url.indexOf("?");
-  const base = queryAt === -1 ? url : url.slice(0, queryAt);
-  const query = queryAt === -1 ? "" : url.slice(queryAt);
-  return `${base.slice(0, base.lastIndexOf("/") + 1)}${name}${query}`;
-}
-
-function loadDatabaseUrl(): string {
-  const env = readFileSync(new URL("../.env", import.meta.url), "utf8");
-  const line = env.split(/\r?\n/).find((entry) => entry.startsWith("DATABASE_URL="));
-  if (!line) throw new Error("DATABASE_URL missing");
-  return line.slice("DATABASE_URL=".length).trim().replace("@localhost:", "@127.0.0.1:");
-}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -136,31 +125,27 @@ function fixedRule(itemId: number, quantity: number) {
 }
 
 async function main(): Promise<void> {
-  const realUrl = loadDatabaseUrl();
-  assert(databaseName(realUrl) === REAL_DATABASE, "DATABASE_URL is not sindian_doors");
-  const freshUrl = swapDatabase(realUrl, FRESH_DATABASE);
-  const upgradeUrl = swapDatabase(realUrl, UPGRADE_DATABASE);
-  assert(databaseName(freshUrl) === FRESH_DATABASE, "fresh database name drifted");
-  assert(databaseName(upgradeUrl) === UPGRADE_DATABASE, "upgrade database name drifted");
+  const endpoint = localRehearsalEndpoint();
+  endpointForRedaction = endpoint;
+  const freshUrl = disposableUrl(endpoint, FRESH_DATABASE);
+  const upgradeUrl = disposableUrl(endpoint, UPGRADE_DATABASE);
 
-  const admin = await mysql.createConnection(realUrl);
+  const admin = await mysql.createConnection(serverUrl(endpoint));
   const before = {
-    migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.__drizzle_migrations"),
+    migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.__drizzle_migrations"),
     latest: await count(
       admin,
-      "SELECT created_at AS c FROM sindian_doors.__drizzle_migrations ORDER BY created_at DESC LIMIT 1"
+      "SELECT created_at AS c FROM sindian_doors_staging.__drizzle_migrations ORDER BY created_at DESC LIMIT 1"
     ),
-    orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.door_orders"),
-    payments: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.order_payments"),
+    orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.door_orders"),
+    payments: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.order_payments"),
     bindingColumn: await count(
       admin,
       `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = 'sindian_doors' AND TABLE_NAME = 'door_orders'
+       WHERE TABLE_SCHEMA = 'sindian_doors_staging' AND TABLE_NAME = 'door_orders'
          AND COLUMN_NAME = 'approved_bom_rule_set_id'`
     ),
   };
-  assert(before.bindingColumn === 0, "real database already has approved_bom_rule_set_id");
-  assert(before.latest === 1792810000000, `real migration level is not 0009 (${before.latest})`);
 
   await admin.query(`DROP DATABASE IF EXISTS \`${FRESH_DATABASE}\``);
   await admin.query(`DROP DATABASE IF EXISTS \`${UPGRADE_DATABASE}\``);
@@ -173,15 +158,16 @@ async function main(): Promise<void> {
 
   const report: Report = { before, realDatabase: REAL_DATABASE };
   let appPool: mysql.Pool | null = null;
+  let observer: mysql.Connection | null = null;
   try {
     const upgradeOnly = mkdtempSync(join(tmpdir(), "sindian-0009-"));
     cpSync(join(process.cwd(), "drizzle", "migrations"), upgradeOnly, { recursive: true });
-    rmSync(join(upgradeOnly, "0010_order_bom_rule_binding.sql"));
-    rmSync(join(upgradeOnly, "meta", "0010_snapshot.json"));
+    // Stop the upgrade database at 0009: drizzle applies only migrations newer than the last
+    // applied one, so 0010 must not be preceded by any later migration.
     const journal = JSON.parse(readFileSync(join(upgradeOnly, "meta", "_journal.json"), "utf8")) as {
-      entries: Array<{ tag: string }>;
+      entries: Array<{ tag: string; idx: number }>;
     };
-    journal.entries = journal.entries.filter((entry) => entry.tag !== "0010_order_bom_rule_binding");
+    journal.entries = journal.entries.filter((entry) => entry.idx < 10);
     writeFileSync(join(upgradeOnly, "meta", "_journal.json"), JSON.stringify(journal, null, 2));
 
     const upgradePool = mysql.createPool(upgradeUrl);
@@ -216,7 +202,7 @@ async function main(): Promise<void> {
     );
     const after = (afterRows as Array<Record<string, unknown>>)[0];
     const beforeRow = (beforeUpgrade[0] as Array<Record<string, unknown>>)[0];
-    assert(upgradeMigrations === 11, `upgrade migration count ${upgradeMigrations}`);
+    assert(upgradeMigrations === journalCount(), `upgrade migration count ${upgradeMigrations}`);
     assert(after?.binding == null, "historical order was backfilled");
     assert(after?.customerName === beforeRow?.customerName, "historical customer changed");
     assert(String(after?.acceptedTotal) === String(beforeRow?.acceptedTotal), "historical total changed");
@@ -239,7 +225,7 @@ async function main(): Promise<void> {
     const first = await count(freshPool, "SELECT COUNT(*) AS c FROM __drizzle_migrations");
     await migrate(drizzle(freshPool), { migrationsFolder: "drizzle/migrations" });
     const second = await count(freshPool, "SELECT COUNT(*) AS c FROM __drizzle_migrations");
-    assert(first === 11 && second === 11, `fresh migrate ${first} then ${second}`);
+    assert(first === journalCount() && second === first, `fresh migrate ${first} then ${second}`);
     const indexCount = await count(
       freshPool,
       `SELECT COUNT(*) AS c FROM information_schema.STATISTICS
@@ -280,7 +266,7 @@ async function main(): Promise<void> {
     const lifecycle = await import("../server/commercial-order-lifecycle.ts");
     appPool = dbMod.pool;
     const { db } = dbMod;
-    const observer = await mysql.createConnection(freshUrl);
+    observer = await mysql.createConnection(freshUrl);
     const [isolationRows] = await observer.query("SELECT @@transaction_isolation AS isolation");
     const isolation = (isolationRows as Array<{ isolation: string }>)[0]?.isolation;
     assert(isolation === "REPEATABLE-READ", `isolation ${isolation}`);
@@ -334,11 +320,13 @@ async function main(): Promise<void> {
               dimensions, base_price, total_price, status, total_doors, payment_status_order,
               canonical_number, commercial_status, material_state, accepted_total_minor,
               approved_bom_rule_set_id, created_at, updated_at)
-           VALUES ('بروفة', '050', ?, ?, '{}', '{}', ?, 0, 0, 'new', 1, 'unpaid', ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES ('بروفة', '050', ?, ?, ?, '{}', ?, 0, 0, 'new', 1, 'unpaid', ?, ?, ?, ?, ?, ?, ?)`,
           [
             options.productId,
             options.productId,
-            JSON.stringify(options.dimensions ?? {}),
+            // Approval requires the manufacturing-mandatory spec (width, leaf height, door and frame color).
+            JSON.stringify({ color_choice: "beige", frame_color: "same_as_door" }),
+            JSON.stringify({ width: 90, door_leaf_height: 210, ...(options.dimensions ?? {}) }),
             options.canonical,
             options.status,
             options.materialState,
@@ -1446,23 +1434,31 @@ async function main(): Promise<void> {
     };
 
     await observer.end();
+    observer = null;
     report.isolation = isolation;
+  } catch (error) {
+    report.scenarioError = redact(
+      error instanceof Error ? error.stack ?? error.message : String(error),
+      endpointForRedaction
+    );
+    throw error;
   } finally {
-    if (appPool) await appPool.end();
+    await observer?.end().catch(() => undefined);
+    if (appPool) await appPool.end().catch(() => undefined);
     await admin.query(`DROP DATABASE IF EXISTS \`${FRESH_DATABASE}\``);
     await admin.query(`DROP DATABASE IF EXISTS \`${UPGRADE_DATABASE}\``);
     const after = {
-      migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.__drizzle_migrations"),
+      migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.__drizzle_migrations"),
       latest: await count(
         admin,
-        "SELECT created_at AS c FROM sindian_doors.__drizzle_migrations ORDER BY created_at DESC LIMIT 1"
+        "SELECT created_at AS c FROM sindian_doors_staging.__drizzle_migrations ORDER BY created_at DESC LIMIT 1"
       ),
-      orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.door_orders"),
-      payments: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.order_payments"),
+      orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.door_orders"),
+      payments: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.order_payments"),
       bindingColumn: await count(
         admin,
         `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = 'sindian_doors' AND TABLE_NAME = 'door_orders'
+         WHERE TABLE_SCHEMA = 'sindian_doors_staging' AND TABLE_NAME = 'door_orders'
            AND COLUMN_NAME = 'approved_bom_rule_set_id'`
       ),
       freshLeft: await count(
@@ -1483,7 +1479,7 @@ async function main(): Promise<void> {
       after.latest === before.latest &&
       after.orders === before.orders &&
       after.payments === before.payments &&
-      after.bindingColumn === 0 &&
+      after.bindingColumn === before.bindingColumn &&
       after.freshLeft === 0 &&
       after.upgradeLeft === 0;
     report.realUnchanged = unchanged;
@@ -1493,6 +1489,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(redact(error instanceof Error ? error.stack ?? error.message : String(error), endpointForRedaction));
   process.exitCode = 1;
 });

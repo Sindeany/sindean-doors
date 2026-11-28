@@ -1,33 +1,27 @@
 /**
  * Disposable MySQL rehearsal for reservation phase 2B-4C-3B-2.
- * Refuses to migrate or write sindian_doors.
+ * Runs only on the local staging server inside sindian_rh_reservation (see rehearsal-target.ts).
+ * Reads sindian_doors_staging for a before/after snapshot and never writes it.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import mysql from "mysql2/promise";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
+import {
+  disposableUrl,
+  localRehearsalEndpoint,
+  redact,
+  serverUrl,
+  type RehearsalEndpoint,
+} from "./rehearsal-target.ts";
 
-const REAL_DATABASE = "sindian_doors";
-const REHEARSAL_DATABASE = "sindian_phase2b4c3b2_reservation";
+const REHEARSAL_DATABASE = "sindian_rh_reservation";
+let endpointForRedaction: RehearsalEndpoint | null = null;
 
-function databaseName(url: string): string {
-  const path = url.split("?")[0] ?? url;
-  return decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
-}
-
-function swapDatabase(url: string, name: string): string {
-  const queryAt = url.indexOf("?");
-  const base = queryAt === -1 ? url : url.slice(0, queryAt);
-  const query = queryAt === -1 ? "" : url.slice(queryAt);
-  return `${base.slice(0, base.lastIndexOf("/") + 1)}${name}${query}`;
-}
-
-function loadDatabaseUrl(): string {
-  const env = readFileSync(new URL("../.env", import.meta.url), "utf8");
-  const line = env.split(/\r?\n/).find((entry) => entry.startsWith("DATABASE_URL="));
-  if (!line) throw new Error("DATABASE_URL missing");
-  return line.slice("DATABASE_URL=".length).trim();
+function journalCount(): number {
+  return (JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8")) as { entries: unknown[] }).entries
+    .length;
 }
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -47,19 +41,18 @@ async function count(conn: mysql.Connection, query: string): Promise<number> {
 }
 
 async function main(): Promise<void> {
-  const realUrl = loadDatabaseUrl().replace("@localhost:", "@127.0.0.1:");
-  assert(databaseName(realUrl) === REAL_DATABASE, "DATABASE_URL is not the expected real database");
-  const rehearsalUrl = swapDatabase(realUrl, REHEARSAL_DATABASE);
-  assert(databaseName(rehearsalUrl) === REHEARSAL_DATABASE, "rehearsal url is not disposable");
+  const endpoint = localRehearsalEndpoint();
+  endpointForRedaction = endpoint;
+  const rehearsalUrl = disposableUrl(endpoint, REHEARSAL_DATABASE);
 
-  const admin = await mysql.createConnection(realUrl);
+  const admin = await mysql.createConnection(serverUrl(endpoint));
   const before = {
-    migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.__drizzle_migrations"),
-    orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.door_orders"),
-    items: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.inventory_items"),
+    migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.__drizzle_migrations"),
+    orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.door_orders"),
+    items: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.inventory_items"),
     reservationTables: await count(
       admin,
-      "SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'sindian_doors' AND table_name = 'reservation_lines'"
+      "SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'sindian_doors_staging' AND table_name = 'reservation_lines'"
     ),
   };
   await admin.query(`DROP DATABASE IF EXISTS \`${REHEARSAL_DATABASE}\``);
@@ -88,7 +81,7 @@ async function main(): Promise<void> {
     probe.release();
     await migPool.end();
     assert(first === second, `migrate twice changed count ${first} -> ${second}`);
-    assert(first === 8, `expected migrations 0000-0007, got ${first}`);
+    assert(first === journalCount(), `expected ${journalCount()} migrations, got ${first}`);
     assert((fkRows as Array<{ deleteRule: string }>)[0]?.deleteRule === "RESTRICT", "policy fk missing");
     report.migrate = { first, second, fk: "RESTRICT" };
 
@@ -172,11 +165,20 @@ async function main(): Promise<void> {
           )
         );
         if (order.paid !== false) {
+          const paymentId = insertId(
+            await exec(
+              `INSERT INTO order_payments
+                 (door_order_id, amount_minor, recorded_by_staff_user_id, received_at, created_at)
+               VALUES (?, 100000, ?, ?, ?)`,
+              [orderId, staffId, now, now]
+            )
+          );
+          // Phase 2: a payment counts as paid only once admin confirms it.
           await exec(
-            `INSERT INTO order_payments
-               (door_order_id, amount_minor, recorded_by_staff_user_id, received_at, created_at)
-             VALUES (?, 100000, ?, ?, ?)`,
-            [orderId, staffId, now, now]
+            `INSERT INTO order_payment_confirmations
+               (payment_id, door_order_id, confirmed_by_staff_user_id, confirmed_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [paymentId, orderId, staffId, now, now]
           );
         }
         const lineageId = insertId(
@@ -717,12 +719,12 @@ async function main(): Promise<void> {
     await appPool?.end().catch(() => undefined);
     await admin.query(`DROP DATABASE IF EXISTS \`${REHEARSAL_DATABASE}\``);
     const after = {
-      migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.__drizzle_migrations"),
-      orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.door_orders"),
-      items: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors.inventory_items"),
+      migrations: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.__drizzle_migrations"),
+      orders: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.door_orders"),
+      items: await count(admin, "SELECT COUNT(*) AS c FROM sindian_doors_staging.inventory_items"),
       reservationTables: await count(
         admin,
-        "SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'sindian_doors' AND table_name = 'reservation_lines'"
+        "SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'sindian_doors_staging' AND table_name = 'reservation_lines'"
       ),
     };
     const [dropped] = await admin.query(
@@ -745,7 +747,7 @@ main().catch((error) => {
     error instanceof AggregateError
       ? error.errors.map((item) => (item instanceof Error ? `${item.name}: ${item.message}` : String(item))).join("\n")
       : "";
-  const text = `${error instanceof Error ? error.message : String(error)}\n${details}\n${error instanceof Error ? error.stack ?? "" : ""}`;
+  const text = redact(`${error instanceof Error ? error.message : String(error)}\n${details}\n${error instanceof Error ? error.stack ?? "" : ""}`, endpointForRedaction);
   writeFileSync(new URL("./reservation-rehearsal-error.txt", import.meta.url), text);
   console.error(text);
   process.exitCode = 1;

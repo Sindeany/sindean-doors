@@ -3,7 +3,8 @@
  *
  * This process never reads the application DATABASE_URL and never opens
  * sindian_doors. It connects only to an explicit loopback URL whose published
- * port belongs to the isolated container `sindian-payment-rehearsal`.
+ * port belongs to the isolated local staging container `sindian-local-mysql`
+ * (see rehearsal-target.ts), and never opens sindian_doors_staging.
  * CREATE DATABASE and DROP DATABASE run only for names this process created.
  */
 import { execSync } from "node:child_process";
@@ -17,14 +18,15 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
 
 const BLOCKED = "MYSQL REHEARSAL BLOCKED — UNSAFE TEST TARGET";
-const ALLOWED_CONTAINER = "sindian-payment-rehearsal";
+const ALLOWED_CONTAINER = "sindian-local-mysql";
 const FORBIDDEN_CONTAINERS = new Set(["sindian-mysql", "hasaad-mysql"]);
 const FORBIDDEN_DATABASE = "sindian_doors";
-const ENV_KEY = "PAYMENT_REHEARSAL_DATABASE_URL";
+const LAB_DATABASE = "sindian_doors_staging";
+const ENV_KEY = "REHEARSAL_MYSQL_URL";
 
 const runId = crypto.randomBytes(8).toString("hex");
-const mainName = `sindian_pay_rehearsal_${runId}`;
-const upgradeName = `sindian_pay_rehearsal_${runId}_up`;
+const mainName = `sindian_rh_pay_${runId}`;
+const upgradeName = `sindian_rh_pay_${runId}_up`;
 const owned = new Set<string>();
 let createdUser: string | null = null;
 
@@ -100,14 +102,14 @@ function namePattern(name: string): boolean {
 }
 
 function quoteNew(name: string): string {
-  if (!namePattern(name) || name === FORBIDDEN_DATABASE || owned.has(name)) {
+  if (!namePattern(name) || name === FORBIDDEN_DATABASE || name === LAB_DATABASE || owned.has(name)) {
     failClosed(`refusing to create database name ${name}`);
   }
   return `\`${name}\``;
 }
 
 function quoteOwned(name: string): string {
-  if (!owned.has(name) || !namePattern(name) || name === FORBIDDEN_DATABASE) {
+  if (!owned.has(name) || !namePattern(name) || name === FORBIDDEN_DATABASE || name === LAB_DATABASE) {
     failClosed(`refusing destructive SQL for ${name}`);
   }
   return `\`${name}\``;
@@ -119,7 +121,7 @@ function quoteRunUser(name: string): string {
 }
 
 const REHEARSAL_HOST = "127.0.0.1";
-const REHEARSAL_PORT = 3317;
+const REHEARSAL_PORT = 3318;
 
 export type RehearsalTcpTarget = {
   host: typeof REHEARSAL_HOST;
@@ -129,7 +131,7 @@ export type RehearsalTcpTarget = {
 };
 
 /**
- * Accepts only mysql://user:password@127.0.0.1:3317/ with no database path,
+ * Accepts only mysql://user:password@127.0.0.1:3318/ with no database path,
  * query string, fragment, or transport override. Does not open a connection.
  */
 export function inspectRehearsalTarget(
@@ -290,22 +292,15 @@ async function main(): Promise<void> {
     await createOwned(admin, mainName);
     await createOwned(admin, upgradeName);
 
-    const rehearsalUser = `pr_${runId}`;
-    const userPassword = crypto.randomBytes(18).toString("base64url");
-    const userAccount = quoteRunUser(rehearsalUser);
-    await admin.query(`CREATE USER ${userAccount} IDENTIFIED BY ?`, [userPassword]);
-    createdUser = rehearsalUser;
-    for (const name of [mainName, upgradeName]) {
-      await admin.query(`GRANT ALL PRIVILEGES ON ${quoteOwned(name)}.* TO ${userAccount}`);
-    }
-    await admin.query("FLUSH PRIVILEGES");
+    // The rehearsal account is already confined to sindian_rh_* databases (plus read-only
+    // access to the lab database), so app pools reuse it rather than a per-run user.
 
     const journal = JSON.parse(readFileSync("drizzle/migrations/meta/_journal.json", "utf8")) as {
       entries: Array<{ idx: number }>;
     };
     const fullCount = journal.entries.length;
-    const upgradeOptions = ownedPoolOptions(target, createdUser, userPassword, upgradeName);
-    const mainOptions = ownedPoolOptions(target, createdUser, userPassword, mainName);
+    const upgradeOptions = ownedPoolOptions(target, target.user, target.password, upgradeName);
+    const mainOptions = ownedPoolOptions(target, target.user, target.password, mainName);
 
     console.log("\n[Upgrade] 0010 with historical NULL keys, then 0011");
     const tempDir = mkdtempSync(join(tmpdir(), "sindian-mig-0010-"));
@@ -394,7 +389,9 @@ async function main(): Promise<void> {
       await migPool.end();
     }
 
-    process.env.DATABASE_URL = ownedDatabaseUrl(createdUser, userPassword, mainName);
+    process.env.DATABASE_URL = ownedDatabaseUrl(target.user, target.password, mainName);
+    // Attach the InnoDB cause to mapped conflicts so scenario B can prove deadlock vs mismatch.
+    process.env.PAYMENT_REHEARSAL_DIAGNOSTICS = "1";
     const dbMod = await import("../server/db.ts");
     const advanceMod = await import("../server/advance-payment.ts");
     const pool = dbMod.pool;
