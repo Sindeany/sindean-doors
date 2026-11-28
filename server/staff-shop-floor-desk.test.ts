@@ -440,8 +440,8 @@ describe("Work Order Auto Distribute (5 Approved Teams)", () => {
     // Packing finishes on the final due date
     expect(pack.dueDate).toBe("2026-11-15");
 
-    // Cutting specs mention temporary sticker (R23)
-    expect(cut.specs).toContain("R23");
+    expect(cut.specs).toContain("ملصق القص المؤقت");
+    expect(cut.specs).not.toMatch(/\(R\d+\)/);
 
     // Auto line specs mention ABS
     expect(auto.specs).toContain("ABS");

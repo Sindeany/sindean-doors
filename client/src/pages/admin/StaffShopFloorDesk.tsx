@@ -24,6 +24,7 @@ import {
   type PackingSticker,
 } from "@/lib/packingSticker";
 import { catalogValueLabelKeepingNote } from "@/lib/catalogLabels";
+import { stripInternalRuleMarks } from "@shared/task-text";
 import QRCode from "qrcode";
 import StaffLayout from "@/components/admin/StaffLayout";
 import MaterialWarningBadge from "@/components/admin/MaterialWarningBadge";
@@ -624,7 +625,8 @@ export default function StaffShopFloorDesk() {
                                 </div>
 
                                 <p className="text-xs text-slate-700 font-medium leading-relaxed pt-1">
-                                  {task.specs || "تنفيذ الأبواب والمواصفات حسب أمر التشغيل"}
+                                  {stripInternalRuleMarks(task.specs || "") ||
+                                    "تنفيذ الأبواب والمواصفات حسب أمر التشغيل"}
                                 </p>
 
                                 {task.teamId === "frame_architrave" && ord.frameMeasures && (
@@ -653,12 +655,12 @@ export default function StaffShopFloorDesk() {
                                   </dl>
                                 )}
 
-                                {task.notes && (
+                                {task.notes && stripInternalRuleMarks(task.notes) && (
                                   <div className="text-[11px] text-amber-900 bg-amber-50 px-2.5 py-1.5 rounded border border-amber-200 mt-1 space-y-0.5">
                                     <div className="font-bold">
                                       ملاحظة {teamMeta?.nameAr ?? task.deptId}
                                     </div>
-                                    <div>{task.notes}</div>
+                                    <div>{stripInternalRuleMarks(task.notes)}</div>
                                     {formatTaskCompletedAt(task.completedAt) && (
                                       <div className="text-amber-800">
                                         وقت الإتمام: {formatTaskCompletedAt(task.completedAt)}

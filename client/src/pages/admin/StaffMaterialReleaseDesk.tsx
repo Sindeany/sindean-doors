@@ -234,7 +234,7 @@ export default function StaffMaterialReleaseDesk() {
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
                   <Input
-                    placeholder="بحث برقم الطلب الموحد، العميل، أو الجوال..."
+                    placeholder="بحث برقم الطلب الموحد أو العميل..."
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     className="pr-9 text-xs"
@@ -380,8 +380,7 @@ export default function StaffMaterialReleaseDesk() {
                           {details.order.customerName}
                         </h2>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          {details.order.productName} — عدد {details.order.totalDoors} أبواب | هاتف:{" "}
-                          <span dir="ltr">{details.order.customerPhone || "—"}</span>
+                          {details.order.productName} — عدد {details.order.totalDoors} أبواب
                         </p>
                       </div>
 

@@ -391,7 +391,7 @@ export function autoDistribute(
       deptId: "cutting",
       quantity: totalDoors,
       unit: "باب",
-      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت (R23)",
+      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت",
       assignedTo: "القص",
       startDate: cutStart,
       dueDate: cutEnd,

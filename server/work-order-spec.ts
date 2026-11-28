@@ -627,7 +627,7 @@ export function buildDeptTasks(args: {
       ...base,
       deptId: "cutting",
       unit: "باب",
-      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت (R23)",
+      specs: "قص الدرف حسب مقاسات فتحات العميل · طباعة ملصق القص المؤقت",
       assignedTo: "القص",
       startDate: lamEnd,
       dueDate: cutEnd,

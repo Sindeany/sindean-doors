@@ -11,6 +11,7 @@ import { trpc } from "@/lib/trpc";
 import { staffRoleLabelAr } from "@/lib/staffRoles";
 import { arabicDoorCount } from "@/lib/arabicDoorCount";
 import { classifyProductionWorklistOrder } from "@/lib/productionWorklist";
+import { FACTORY_TEAMS } from "@/lib/shopFloor";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wrench,
@@ -1008,14 +1009,9 @@ export default function AdminWorkOrders() {
               className="h-9 px-3 text-sm border border-gray-200 rounded-xl bg-white text-gray-700"
             >
               <option value="all">كل الأقسام</option>
-              {(
-                Object.entries(DEPARTMENTS) as [
-                  DeptId,
-                  (typeof DEPARTMENTS)[DeptId],
-                ][]
-              ).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v.labelAr}
+              {FACTORY_TEAMS.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.nameAr}
                 </option>
               ))}
             </select>
