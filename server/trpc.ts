@@ -123,6 +123,32 @@ export const adminProcedure = t.procedure.use(requireAdminSession);
 /** Legacy admin session plus the same Origin check used by other cookie mutations. */
 export const adminOriginProcedure = originCheckedProcedure.use(requireAdminSession);
 
+/**
+ * Legacy admin session, or a staff session that holds one of `roles`.
+ * For procedures that do not need a staff actor (catalog reads and item metadata).
+ * ctx.staff is set only on the staff path; an admin-session call carries no staff identity.
+ * Both paths run the Origin check.
+ */
+export function adminSessionOrStaffRole(roles: readonly StaffRole[]) {
+  if (roles.length === 0) {
+    throw new Error("adminSessionOrStaffRole needs at least one role");
+  }
+  const allowed = new Set(roles);
+  return originCheckedProcedure.use(async ({ ctx, next }) => {
+    if (ctx.adminToken && (await validateAdminSession(ctx.adminToken))) {
+      return next({ ctx: { ...ctx, staff: undefined as StaffIdentity | undefined } });
+    }
+    const staff = await validateStaffSession(ctx.staffToken);
+    if (!staff) {
+      throw new TRPCError({ code: "UNAUTHORIZED", message: "يرجى تسجيل الدخول" });
+    }
+    if (!staff.roles.some((role) => allowed.has(role))) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "ليست لديك صلاحية هذا الإجراء" });
+    }
+    return next({ ctx: { ...ctx, staff: staff as StaffIdentity | undefined } });
+  });
+}
+
 // ── User procedure (cookie-based, Batch 2) ───────────────────────────────────
 export const userProcedure = t.procedure.use(async ({ ctx, next }) => {
   validateRequestOrigin(ctx.req);

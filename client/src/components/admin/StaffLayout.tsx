@@ -16,6 +16,8 @@ import {
   SlidersHorizontal,
   BadgeCheck,
   Layers,
+  Warehouse,
+  ScanLine,
 } from "lucide-react";
 import AppShell from "@/components/shell/AppShell";
 import { ShellNavGroup, ShellNavLink, ShellSidebar } from "@/components/shell/ShellSidebar";
@@ -40,6 +42,8 @@ const DESK_ICONS: Record<string, React.ReactNode> = {
   "advance-policy": <Percent className="w-5 h-5" />,
   "commercial-release": <FileCheck2 className="w-5 h-5" />,
   "material-release": <PackageCheck className="w-5 h-5" />,
+  inventory: <Warehouse className="w-5 h-5" />,
+  stocktaking: <ScanLine className="w-5 h-5" />,
   "shop-floor": <Factory className="w-5 h-5" />,
   qc: <ShieldCheck className="w-5 h-5" />,
   delivery: <Truck className="w-5 h-5" />,

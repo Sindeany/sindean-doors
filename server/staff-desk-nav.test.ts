@@ -18,8 +18,15 @@ describe("staff desk navigation by role", () => {
     ]);
   });
 
-  it("shows only material release to the warehouse role", () => {
-    expect(visibleStaffDeskIds(["stock_manager"])).toEqual(["material-release"]);
+  it("shows material release and the stock pages to the warehouse role", () => {
+    expect(visibleStaffDeskIds(["stock_manager"])).toEqual(["material-release", "inventory", "stocktaking"]);
+  });
+
+  it("keeps the stock pages away from sales, production and department roles", () => {
+    for (const role of ["sales_person", "sales_coordinator", "production_manager", "packing", "cutting"]) {
+      expect(visibleStaffDeskIds([role])).not.toContain("inventory");
+      expect(visibleStaffDeskIds([role])).not.toContain("stocktaking");
+    }
   });
 
   it("shows production desks and the admin-session work-order link to the production manager", () => {
@@ -45,6 +52,8 @@ describe("staff desk navigation by role", () => {
       "advance-policy",
       "commercial-release",
       "material-release",
+      "inventory",
+      "stocktaking",
       "shop-floor",
       "qc",
       "delivery",

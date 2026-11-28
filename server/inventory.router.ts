@@ -10,8 +10,17 @@ import {
 import { z } from "zod/v4";
 import { db, schema } from "./db.js";
 import { eq, desc } from "drizzle-orm";
-import { router, adminProcedure, requireStaffRole } from "./trpc.js";
+import { router, adminProcedure, adminSessionOrStaffRole, requireStaffRole } from "./trpc.js";
+
 import { assertDemoSeedAllowed } from "./demo-seed-guard.js";
+
+/**
+ * Stock pages under staff login: the legacy admin session, or a staff session with
+ * stock_manager or admin. Movements and stocktake stay stock_manager staff only because
+ * they need a staff actor; seed and the retired consume route stay admin session only.
+ */
+export const INVENTORY_DESK_ROLES = ["stock_manager", "admin"] as const;
+const inventoryDeskProcedure = adminSessionOrStaffRole(INVENTORY_DESK_ROLES);
 
 // ─── Zod schemas ─────────────────────────────────────────────
 const categoryEnum = z.enum([
@@ -202,7 +211,7 @@ function calcStatus(qty: number, minQty: number): "in_stock" | "low_stock" | "cr
 export const inventoryRouter = router({
 
   // جلب كل المواد مع حركاتها
-  list: adminProcedure.query(async () => {
+  list: inventoryDeskProcedure.query(async () => {
     const items = await db.query.inventoryItems.findMany({
       orderBy: [desc(schema.inventoryItems.updatedAt)],
     });
@@ -232,7 +241,7 @@ export const inventoryRouter = router({
   }),
 
   // إنشاء مادة جديدة (currentQty = 0 — الرصيد الافتتاحي عبر حركة مخزون)
-  create: adminProcedure
+  create: inventoryDeskProcedure
     .input(itemCreateInput)
     .mutation(async ({ input }) => {
       const now = Date.now();
@@ -246,7 +255,7 @@ export const inventoryRouter = router({
     }),
 
   // تحديث البيانات الوصفية. تغيير الوحدة يُرفض إذا كان سيعيد تفسير رصيد أو سجل.
-  update: adminProcedure
+  update: inventoryDeskProcedure
     .input(z.object({ id: z.number().int() }).merge(itemUpdateInput))
     .mutation(async ({ input }) => {
       const { id, ...data } = input;
@@ -288,7 +297,7 @@ export const inventoryRouter = router({
   // and Material Release take that same row lock before they write, so this
   // check cannot race those writers. Child reads stay non-locking; a later FK
   // failure rolls the item delete back.
-  delete: adminProcedure
+  delete: inventoryDeskProcedure
     .input(z.object({ id: z.number().int() }))
     .mutation(async ({ input }) => {
       try {

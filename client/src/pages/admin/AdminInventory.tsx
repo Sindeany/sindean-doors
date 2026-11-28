@@ -5,7 +5,7 @@
 import { useState, useMemo, useEffect } from "react";
 import { Link } from "wouter";
 import { useLanguage } from "@/contexts/LanguageContext";
-import AdminLayout from "@/components/admin/AdminLayout";
+import StockDeskLayout from "@/components/admin/StockDeskLayout";
 import { trpc } from "@/lib/trpc";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -322,13 +322,19 @@ export default function AdminInventory() {
 
   const handleDelete = (id: string) => {
     const numericId = typeof id === "number" ? id : parseInt(id);
-    if (!isNaN(numericId)) deleteMutation.mutate({ id: numericId });
-    toast.success("تم حذف المادة");
+    if (isNaN(numericId)) return;
+    deleteMutation.mutate(
+      { id: numericId },
+      {
+        onSuccess: () => toast.success("تم حذف المادة"),
+        onError: (err) => toast.error(err.message),
+      }
+    );
   };
 
   // ─── Render ───────────────────────────────────────────────────
   return (
-    <AdminLayout title={lang === "zh" ? "库存管理" : lang === "en" ? "Inventory Management" : "إدارة المخزون"} subtitle={lang === "zh" ? "追踪原材料与库存" : lang === "en" ? "Track raw materials and stock levels" : "تتبع المواد الخام والمستلزمات"}>
+    <StockDeskLayout title={lang === "zh" ? "库存管理" : lang === "en" ? "Inventory Management" : "إدارة المخزون"} subtitle={lang === "zh" ? "追踪原材料与库存" : lang === "en" ? "Track raw materials and stock levels" : "تتبع المواد الخام والمستلزمات"}>
       <div className="min-h-screen bg-gray-50 p-6" dir="rtl">        {isLoading && (
           <div className="flex items-center justify-center py-20 text-gray-400">
             <RefreshCw className="w-6 h-6 animate-spin ml-2" />
@@ -613,7 +619,7 @@ export default function AdminInventory() {
           onSave={(tx) => { handleTransaction(txItem.item, tx); setTxItem(null); }}
         />
       )}
-    </AdminLayout>
+    </StockDeskLayout>
   );
 }
 

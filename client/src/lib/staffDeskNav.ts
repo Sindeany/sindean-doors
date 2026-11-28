@@ -77,6 +77,16 @@ export function canSeeWorkOrdersNav(roles: readonly string[] | null | undefined)
   return roles.includes("production_manager") || roles.includes("admin");
 }
 
+/**
+ * Inventory and stocktaking pages: stock_manager or admin staff session (the legacy admin
+ * session also opens them through AdminLayout). Server: inventory.list/create/update/delete
+ * accept the same roles; movements and stocktake approval stay stock_manager only.
+ */
+export function canUseStockDesk(roles: readonly string[] | null | undefined): boolean {
+  if (!roles) return false;
+  return roles.includes("stock_manager") || roles.includes("admin");
+}
+
 /** Factory settings page: admin staff session only. */
 export function canOpenFactorySettings(roles: readonly string[] | null | undefined): boolean {
   if (!roles) return false;
@@ -127,6 +137,20 @@ export const STAFF_DESKS: readonly StaffDeskDefinition[] = [
     labelAr: "صرف المواد",
     path: "/admin/inventory/material-release",
     allow: canUseMaterialReleaseDesk,
+  },
+  {
+    id: "inventory",
+    group: "warehouse",
+    labelAr: "إدارة المخزون",
+    path: "/admin/inventory",
+    allow: canUseStockDesk,
+  },
+  {
+    id: "stocktaking",
+    group: "warehouse",
+    labelAr: "الجرد الدوري",
+    path: "/admin/stocktaking",
+    allow: canUseStockDesk,
   },
   {
     id: "shop-floor",

@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import AdminLayout from "@/components/admin/AdminLayout";
+import StockDeskLayout from "@/components/admin/StockDeskLayout";
 import { trpc } from "@/lib/trpc";
 import { staffIdentityFromServer } from "@/lib/staffIdentity";
 import type { MaterialCategory } from "@/pages/admin/AdminInventory";
@@ -376,7 +376,7 @@ export default function AdminStocktaking() {
   }
 
   return (
-    <AdminLayout title={lang === "zh" ? "定期盘点" : lang === "en" ? "Periodic Stocktaking" : "الجرد الدوري"}>
+    <StockDeskLayout title={lang === "zh" ? "定期盘点" : lang === "en" ? "Periodic Stocktaking" : "الجرد الدوري"}>
       <div className="space-y-6">
 
         {/* ── حالة التحميل ──────────────────────────────────── */}
@@ -734,6 +734,6 @@ export default function AdminStocktaking() {
 
         </>)}
       </div>
-    </AdminLayout>
+    </StockDeskLayout>
   );
 }
