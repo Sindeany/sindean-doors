@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../drizzle/schema.js";
 import { listBomLineages, previewRuleSetForOrder, readBomRuleSet } from "./bom-rules.js";
 import { BOM_RULE_KIND_LABELS, wastePercentToFraction } from "../client/src/lib/bomRules.js";
@@ -126,8 +126,13 @@ describe("BOM rules page read models", () => {
 });
 
 describe("BOM rules page access", () => {
+  // Importing the whole router tree is slow under a full parallel run; keep it out of the case timeout.
+  let appRouter: typeof import("./routers.js").appRouter;
+  beforeAll(async () => {
+    ({ appRouter } = await import("./routers.js"));
+  }, 60_000);
+
   it.each<StaffRole>(["sales_coordinator", "stock_manager", "production_manager"])("refuses %s", async (role) => {
-    const { appRouter } = await import("./routers.js");
     const identity: StaffIdentity = { userId: 9, sessionId: 1, name: "x", loginName: "x", roles: [role], expiresAt: Date.now() + 60_000 };
     validateStaffSession.mockImplementation(async () => identity);
     const api = appRouter.createCaller({ staffToken: "t" });
